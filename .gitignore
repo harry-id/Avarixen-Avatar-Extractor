@@ -1,36 +1,21 @@
-# Environment variables
-.env
-.env.*
-!.env.example
-
 # Dependencies
 node_modules/
 
-# Downloaded avatar assets
-downloads/*
+# Local secrets / runtime config
+.env
+
+# Runtime cache and scratch
+downloads/
+temp/
 
 # Logs
 *.log
-backend/downloads/*
+*.log.*
 
-# Backup files
-*.backup
-*.save
-
-# Editor swap files
+# OS / editor files
+.DS_Store
+Thumbs.db
 *.swp
-*.swo
-
-# Test assets
-frontend/test-avatar*
-frontend/test-texture*
-textures/
-
-# Local export test files (mounted into Waydroid)
-temp/
-
-# Host deployment script (lives on the server, not in git)
-startup.sh
-
-# Build artifacts
-backend/backend.tar.gz
+*~
+.idea/
+.vscode/
