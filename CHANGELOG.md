@@ -16,6 +16,7 @@ All notable changes to Avarixen Avatar Extractor are documented here.
 
 ### Fixed
 - `DOWNLOADS_TTL_HOURS=0` now disables the cache age sweep (previously it fell back to the 24-hour default).
+- `.env` values (such as `RATE_LIMIT_MAX` / `DOWNLOAD_RATE_LIMIT_MAX`) are now loaded from `backend/.env` by absolute path regardless of the directory the server is launched from (previously `dotenv` looked in the launch cwd, so `node backend/server.js` from the repo root silently ignored the file and rate limits stayed at defaults). The effective rate limits are logged at startup, and AAE's own limiter 429 responses now carry a machine-readable `code` (`rate_limited` / `download_rate_limited`) distinct from upstream Roblox failures.
 
 ### Removed
 - The raw origin IP address from the `tools/` example files (`.env.example`, `convert-bench.sh`).
