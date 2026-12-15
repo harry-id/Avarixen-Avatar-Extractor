@@ -14,7 +14,7 @@ const {
 
 const RESEARCH = path.join(
     __dirname,
-    "fixtures/avatar-asset-types.json"
+    "../../docs/research/roblox-asset-types/avatar-asset-types.json"
 );
 
 const assets = (...ids) => ids.map((id) => ({ assetType: { id, name: `type-${id}` } }));

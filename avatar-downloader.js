@@ -716,7 +716,7 @@ module.exports = function (app, options = {}) {
         ? options.minFreeDiskBytes
         : parseNonNegativeNumber(process.env.MIN_FREE_DISK_BYTES, 512 * 1024 * 1024);
     const getFreeDiskBytes = options.getFreeDiskBytes || getAvailableBytes;
-    const downloadsRoot = options.downloadsRoot || path.join(__dirname, "downloads");
+    const downloadsRoot = options.downloadsRoot || path.join(__dirname, "../downloads");
     const downloadLimiter = options.downloadLimiter || createAdmissionLimiter({
         maxConcurrent: parsePositiveNumber(process.env.MAX_CONCURRENT_DOWNLOADS, DEFAULT_MAX_CONCURRENT_DOWNLOADS),
         maxQueue: parseNonNegativeNumber(process.env.MAX_DOWNLOAD_QUEUE, DEFAULT_MAX_DOWNLOAD_QUEUE),

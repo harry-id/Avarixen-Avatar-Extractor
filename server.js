@@ -1,4 +1,18 @@
-require("dotenv").config();
+// Load backend/.env by explicit path (next to this file, independent of the
+// launch cwd) BEFORE requiring anything that reads process.env at require()
+// time. Real process environment wins over the file; the file wins over
+// built-in defaults. See env.js.
+const { loadEnvFile } = require("./env");
+const envLoad = loadEnvFile();
+if (envLoad.loaded) {
+    console.log(
+        `[config] loaded ${envLoad.appliedKeys.length} variable(s) from ${envLoad.filePath}`
+    );
+} else {
+    console.log(
+        `[config] no env file at ${envLoad.filePath}; using process environment and defaults`
+    );
+}
 
 // Apply the development preset (NODE_ENV=development only) before any env var
 // is read, so its defaults take effect for unset variables. Explicit variables
@@ -34,8 +48,7 @@ const {
 const { getClientIp } = require("./client-identity");
 
 const app = express();
-// Pterodactyl injects SERVER_PORT; fall back to it when PORT is unset.
-const PORT = process.env.PORT || process.env.SERVER_PORT || 3000;
+const PORT = process.env.PORT || 3000;
 const HOST = resolveHost(process.env.HOST);
 const isProduction = process.env.NODE_ENV === "production";
 
@@ -216,7 +229,7 @@ if (logRequests) {
 // Serve cached avatar files (OBJ/MTL/textures) for the 3D preview and the
 // client-side OBJ download. In production this lets the GitHub Pages frontend
 // load assets from the API origin (api.harrycore.web.id).
-const downloadsDir = path.join(__dirname, "downloads");
+const downloadsDir = path.join(__dirname, "../downloads");
 
 // Revalidate assets (no-cache) so re-downloaded avatars aren't served stale;
 // short max-age keeps repeat loads fast.
@@ -332,6 +345,9 @@ app.use("/api", (req, res, next) => {
         res.set("Retry-After", String(retryAfter));
         return res.status(429).json({
             success: false,
+            // Machine-readable source: this is AAE's own limiter, never an
+            // upstream Roblox 429 (those surface as 502 upstream failures).
+            code: "rate_limited",
             message: t(lang, "rate_limited")
         });
     }
@@ -349,6 +365,13 @@ const downloadRateWindowMs = parsePositiveNumber(
 const downloadRateMax = parsePositiveNumber(
     process.env.DOWNLOAD_RATE_LIMIT_MAX,
     10
+);
+// Log the effective tuning values (post .env-file, preset, and parse
+// fallbacks) so a value that did not take effect is visible at startup
+// instead of silently rate-limiting at defaults. Values only, no secrets.
+console.log(
+    `[config] rate limits: RATE_LIMIT_MAX=${rateMax}/${rateWindowMs}ms, ` +
+    `DOWNLOAD_RATE_LIMIT_MAX=${downloadRateMax}/${downloadRateWindowMs}ms (per client IP)`
 );
 const downloadRateBuckets = new Map();
 
@@ -386,6 +409,7 @@ app.use("/api/roblox/download", (req, res, next) => {
         res.set("Retry-After", String(retryAfter));
         return res.status(429).json({
             success: false,
+            code: "download_rate_limited",
             message: t(lang, "download.rate_limited")
         });
     }

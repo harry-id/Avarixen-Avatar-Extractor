@@ -6,7 +6,8 @@ const { NodeIO } = require("@gltf-transform/core");
 const JSZip = require("jszip");
 const { getLang, t } = require("./i18n");
 const { buildFbx } = require("./fbx-exporter");
-const { convertAvatar, getPartInfo } = require("./auto-rig");
+const { convertAvatar, getPartInfo, readCachedAvatarMeta } = require("./auto-rig");
+const { deriveHasLayeredClothing } = require("./avatar-assets");
 const { createConversionLimiter } = require("./conversion-limiter");
 const { createAdmissionLimiter } = require("./admission-limiter");
 const { parseNonNegativeNumber, parsePositiveNumber } = require("./config");
@@ -310,7 +311,7 @@ module.exports = function (app, options = {}) {
             });
         }
 
-        const assetDir = path.join(__dirname, "downloads", userId);
+        const assetDir = path.join(__dirname, "../downloads", userId);
 
         try {
             await fs.access(path.join(assetDir, "avatar.obj"));
@@ -432,14 +433,17 @@ module.exports = function (app, options = {}) {
             Math.min(4, Number.parseInt(req.query.subdivision, 10) || 0)
         );
         const moreJoints = parseBool(req.query.moreJoints);
-        // "Bend accessories" (default off) skins multi-part R15 clothing so it
-        // deforms with the body; off keeps every accessory rigid.
-        const bendAccessories =
+        // "Bend accessories" skins multi-part R15 clothing so it deforms
+        // with the body; off keeps every accessory rigid. Default: off,
+        // EXCEPT auto-enabled below (inside the cache lock) when the
+        // avatar's metadata gate reports layered clothing. An explicit
+        // ?bendAccessories=0/1 always wins.
+        let bendAccessories =
             req.query.bendAccessories === undefined
                 ? false
                 : parseBool(req.query.bendAccessories);
 
-        const assetDir = path.join(__dirname, "downloads", userId);
+        const assetDir = path.join(__dirname, "../downloads", userId);
         const objPath = path.join(assetDir, "avatar.obj");
 
         // Fail fast when this user's cache is already locked (a download or
@@ -489,6 +493,16 @@ module.exports = function (app, options = {}) {
             // Reading the cache refreshes its mtime so an avatar in active use
             // is not evicted by the age/quota sweep. Best-effort: never fails.
             await touchEntry(assetDir);
+
+            // Auto-enable clothing bending for layered-clothing avatars
+            // when the caller did not pass bendAccessories explicitly.
+            // Read under the per-user lock so avatar.json is stable.
+            if (req.query.bendAccessories === undefined && !bendAccessories) {
+                const meta = readCachedAvatarMeta(assetDir);
+                if (deriveHasLayeredClothing(meta && meta.assets) === true) {
+                    bendAccessories = true;
+                }
+            }
 
         // Declared here (outside the try) so the catch can read why the run
         // aborted (deadline vs client disconnect).

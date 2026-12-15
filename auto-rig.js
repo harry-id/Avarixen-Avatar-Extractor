@@ -963,24 +963,36 @@ function computeJoints(partMapping, boxes, offsetX, offsetY, offsetZ, rigType, m
     const headBox = boxes[partMapping.Head];
     const rootX = torsoBox ? torsoBox.cx : 0;
     const rootZ = torsoBox ? torsoBox.cz : 0;
-    const rootY = lowerTorsoBox ? lowerTorsoBox.ymin : (r6TorsoBox ? r6TorsoBox.ymin : (headBox ? headBox.ymin : 0));
-    const rootName = rigType === "R6" ? "HumanoidRootPart" : "Root";
+    // Root pivot matches Roblox RootJoint: at the torso center for R6
+    // (HumanoidRootPart coincides with Torso there); for R15 it sits at the
+    // bottom of LowerTorso (RootRigAttachment). Both rigs name the bone
+    // HumanoidRootPart (part-name convention, not the Motor6D joint name).
+    const rootY = rigType === "R6"
+        ? (r6TorsoBox ? r6TorsoBox.cy : (headBox ? headBox.ymin : 0))
+        : (lowerTorsoBox ? lowerTorsoBox.ymin : (r6TorsoBox ? r6TorsoBox.cy : (headBox ? headBox.ymin : 0)));
+    const rootName = "HumanoidRootPart";
     J[rootName] = sub([rootX, rootY, rootZ]);
     if (rigType === "R6") {
         if (partMapping.Torso) J.Torso = sub(center(get("Torso")));
-
-        if (moreJoints && r6TorsoBox) {
-            // Waist pivot above the hip (not coincident with the root) so the
-            // upper body can bend without creating a zero-length root bone.
-            J.Waist = sub([
-                r6TorsoBox.cx,
-                r6TorsoBox.ymin + r6TorsoBox.sy * 0.3,
-                r6TorsoBox.cz
-            ]);
-        }
+        // No synthetic Waist in R6: Roblox R6 has only RootJoint at the
+        // torso center, and the Torso bone now originates there too (the
+        // HumanoidRootPart root pivot is also torso.cy), so upper-body
+        // bending pivots at Neck/Shoulders exactly as in Roblox.
     } else {
-        if (partMapping.UpperTorso) J.UpperTorso = sub(center(get("UpperTorso")));
         if (partMapping.LowerTorso) J.LowerTorso = sub(center(get("LowerTorso")));
+        if (partMapping.UpperTorso && partMapping.LowerTorso) {
+            // Waist pivot at the Lower/Upper interface (Roblox
+            // WaistRigAttachment); the UpperTorso bone originates there,
+            // not at its part center.
+            J.Waist = sub([
+                (lowerTorsoBox.cx + upperTorsoBox.cx) / 2,
+                (lowerTorsoBox.ymax + upperTorsoBox.ymin) / 2,
+                (lowerTorsoBox.cz + upperTorsoBox.cz) / 2
+            ]);
+            J.UpperTorso = [...J.Waist];
+        } else if (partMapping.UpperTorso) {
+            J.UpperTorso = sub(center(get("UpperTorso")));
+        }
     }
     if (partMapping.Head) {
         J.Head = sub(center(get("Head")));
@@ -989,6 +1001,49 @@ function computeJoints(partMapping, boxes, offsetX, offsetY, offsetZ, rigType, m
             J.Neck = sub([headBox.cx, headBox.ymin, headBox.cz]);
         }
     }
+    const OPPOSITE_FACE = {
+        top: "bottom",
+        bottom: "top",
+        left: "right",
+        right: "left"
+    };
+
+    // Midpoint of the two facing face-points between adjacent segment
+    // boxes. Roblox Motor6D/RigAttachment pivots sit inside the overlap
+    // between segments (e.g. block R15 elbow y=3.04 between UpperArm bottom
+    // 2.79 and LowerArm top 3.30), which this reproduces; using only the
+    // parent box's face put elbows/knees ~0.2 studs too distal. Averaging
+    // all three axes also aligns the pivot in Z on scaled/Rthro bodies.
+    const midpointFacing = (parentBox, childBox) => {
+        const f = facingFace(parentBox, childBox);
+        const a = facePoint(parentBox, f);
+        const b = facePoint(childBox, OPPOSITE_FACE[f]);
+        return [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2];
+    };
+
+    // Body-type class from UpperTorso proportions (sx/sy), fitted to the
+    // roblox_generated fixtures: block 1.25, mesh_2012 0.97, mesh_2016 1.02,
+    // rthro 0.72, skinned 0.79. Shoulder/Hip RigAttachment offsets (relative
+    // to torso center/size) differ by class; ratios below reproduce the
+    // fixture pivots within ~0.02 studs for block/rthro/skinned.
+    const bodyClass = (() => {
+        if (!upperTorsoBox || !upperTorsoBox.sy) return "mesh";
+        const ratio = upperTorsoBox.sx / upperTorsoBox.sy;
+        if (ratio >= 1.1) return "block";
+        if (ratio >= 0.88) return "mesh";
+        return "scaled";
+    })();
+    const SHOULDER_RATIOS = {
+        block: { x: 1.0, y: 0.352, z: 0 },
+        mesh: { x: 1.0, y: 0.292, z: 0.03 },
+        scaled: { x: 0.76, y: 0.28, z: 0.18 }
+    }[bodyClass];
+    const HIP_RATIOS = {
+        block: { x: 0.5, yFromBottom: 0 },
+        mesh: { x: 0.595, yFromBottom: -0.005 },
+        scaled: { x: 0.545, yFromBottom: 0.297 }
+    }[bodyClass];
+
     const limbChains = [
         ["LeftUpperArm", "LeftLowerArm", "LeftHand", "Left Arm"],
         ["RightUpperArm", "RightLowerArm", "RightHand", "Right Arm"],
@@ -1004,9 +1059,14 @@ function computeJoints(partMapping, boxes, offsetX, offsetY, offsetZ, rigType, m
 
         if (rigType === "R6" && r6Box && !upperBox) {
             const isArm = r6Box.cy > r6TorsoBox.cy - 0.5;
-            const attachX = r6Box.cx;
-            const attachY = isArm ? r6TorsoBox.ymax : r6TorsoBox.ymin;
             const side = r6Name.split(" ")[0];
+            // Roblox R6 Motor6D pivots: Shoulder at the torso edge, a quarter
+            // of the torso height below the top ([±1, 3.5, 0] on block);
+            // Hip at the torso edge and bottom ([±1, 2, 0] on block).
+            const attachX = side === "Left" ? r6TorsoBox.xmin : r6TorsoBox.xmax;
+            const attachY = isArm
+                ? r6TorsoBox.cy + r6TorsoBox.sy * 0.25
+                : r6TorsoBox.ymin;
 
             J[r6Name] = sub([attachX, attachY, r6TorsoBox.cz]);
 
@@ -1040,30 +1100,49 @@ function computeJoints(partMapping, boxes, offsetX, offsetY, offsetZ, rigType, m
             if (upperBox) {
                 const torsoRef = upperTorsoBox || lowerTorsoBox;
                 const isArm = torsoRef ? upperBox.cy > torsoRef.cy - 0.5 : true;
-                const attachBox = isArm
-                    ? (upperTorsoBox || torsoRef)
-                    : (lowerTorsoBox || torsoRef);
 
-                if (attachBox) {
-                    const side = upperBox.cx < 0 ? 'left' : 'right';
-                    // Arms attach at the shoulder (torso side); legs hang from
-                    // the center of the upper leg so the leg bone points
-                    // straight down instead of angling in from the hip edge.
-                    const attachX = isArm
-                        ? (side === 'left' ? attachBox.xmin : attachBox.xmax)
-                        : upperBox.cx;
-                    const attachY = isArm ? attachBox.ymax : upperBox.ymax;
-                    const attachZ = isArm ? attachBox.cz : upperBox.cz;
-                    J[upperName] = sub([attachX, attachY, attachZ]);
+                if (isArm && upperTorsoBox) {
+                    // Shoulder pivot from the body's RigAttachment ratios
+                    // (see bodyClass above), not the raw torso top/edge:
+                    // block [±1, cy+0.352sy, cz], scaled bodies inset in x
+                    // and shifted in +z.
+                    const side = upperName.startsWith("Left") ? -1 : 1;
+                    J[upperName] = sub([
+                        upperTorsoBox.cx + side * SHOULDER_RATIOS.x * upperTorsoBox.sx / 2,
+                        upperTorsoBox.cy + SHOULDER_RATIOS.y * upperTorsoBox.sy,
+                        upperTorsoBox.cz + SHOULDER_RATIOS.z * upperTorsoBox.sz
+                    ]);
+                } else if (!isArm && lowerTorsoBox) {
+                    // Hip pivot from LowerTorso ratios: block at its bottom
+                    // edge, scaled bodies raised into the torso. Within the
+                    // scaled class, Rthro vs skinned hip insets differ
+                    // (x/half 0.508 vs 0.579 in fixtures); LowerTorso sx/sy
+                    // separates them (Rthro 1.52, skinned 1.39).
+                    const side = upperName.startsWith("Left") ? -1 : 1;
+                    const ltRatio = lowerTorsoBox.sy
+                        ? lowerTorsoBox.sx / lowerTorsoBox.sy
+                        : 0;
+                    const hip = bodyClass === "scaled"
+                        ? (ltRatio >= 1.45
+                            ? { x: 0.508, yFromBottom: 0.288 }
+                            : { x: 0.579, yFromBottom: 0.305 })
+                        : HIP_RATIOS;
+                    J[upperName] = sub([
+                        lowerTorsoBox.cx + side * hip.x * lowerTorsoBox.sx / 2,
+                        lowerTorsoBox.ymin + hip.yFromBottom * lowerTorsoBox.sy,
+                        lowerTorsoBox.cz
+                    ]);
+                } else if (torsoRef) {
+                    // Fallback when the expected torso part is missing:
+                    // previous top-center-of-limb placement.
+                    J[upperName] = sub([upperBox.cx, upperBox.ymax, upperBox.cz]);
                 }
             }
             if (upperBox && lowerBox) {
-                const f = facingFace(upperBox, lowerBox);
-                J[lowerName] = sub(facePoint(upperBox, f));
+                J[lowerName] = sub(midpointFacing(upperBox, lowerBox));
             }
             if (lowerBox && endBox) {
-                const f = facingFace(lowerBox, endBox);
-                J[endName] = sub(facePoint(lowerBox, f));
+                J[endName] = sub(midpointFacing(lowerBox, endBox));
             }
             if (upperBox && !lowerBox && endBox) {
                 // A missing middle segment (e.g. a merged/missing forearm):
@@ -1923,7 +2002,23 @@ const LIMB_BONES = {
     "Left Arm": ["Left Arm", "Left LowerArm", "Left Hand"],
     "Right Arm": ["Right Arm", "Right LowerArm", "Right Hand"],
     "Left Leg": ["Left Leg", "Left LowerLeg", "Left Foot"],
-    "Right Leg": ["Right Leg", "Right LowerLeg", "Right Foot"]
+    "Right Leg": ["Right Leg", "Right LowerLeg", "Right Foot"],
+    // R15 chains get the same smoothstep blending across elbow/knee and
+    // wrist/ankle instead of hard per-part rigid seams. Every segment part
+    // maps to its full chain (limbSkinFor is keyed by the part's bone), so
+    // both sides of a joint blend.
+    "LeftUpperArm": ["LeftUpperArm", "LeftLowerArm", "LeftHand"],
+    "LeftLowerArm": ["LeftUpperArm", "LeftLowerArm", "LeftHand"],
+    "LeftHand": ["LeftUpperArm", "LeftLowerArm", "LeftHand"],
+    "RightUpperArm": ["RightUpperArm", "RightLowerArm", "RightHand"],
+    "RightLowerArm": ["RightUpperArm", "RightLowerArm", "RightHand"],
+    "RightHand": ["RightUpperArm", "RightLowerArm", "RightHand"],
+    "LeftUpperLeg": ["LeftUpperLeg", "LeftLowerLeg", "LeftFoot"],
+    "LeftLowerLeg": ["LeftUpperLeg", "LeftLowerLeg", "LeftFoot"],
+    "LeftFoot": ["LeftUpperLeg", "LeftLowerLeg", "LeftFoot"],
+    "RightUpperLeg": ["RightUpperLeg", "RightLowerLeg", "RightFoot"],
+    "RightLowerLeg": ["RightUpperLeg", "RightLowerLeg", "RightFoot"],
+    "RightFoot": ["RightUpperLeg", "RightLowerLeg", "RightFoot"]
 };
 
 function createSkinner(joints, boneNameToIdx) {
@@ -2003,12 +2098,11 @@ function createSkinner(joints, boneNameToIdx) {
 }
 
 function buildParentMap(rigType, joints) {
-    const rootName = rigType === "R6" ? "HumanoidRootPart" : "Root";
+    const rootName = "HumanoidRootPart";
     const parentOf = {};
 
     if (rigType === "R6") {
-        parentOf.Torso = joints.Waist ? "Waist" : rootName;
-        parentOf.Waist = rootName;
+        parentOf.Torso = rootName;
         parentOf.Neck = "Torso";
         parentOf.Head = "Neck";
         parentOf["Left Arm"] = "Torso";
@@ -2017,15 +2111,17 @@ function buildParentMap(rigType, joints) {
         parentOf["Right Hand"] = joints["Right LowerArm"] ? "Right LowerArm" : "Right Arm";
         parentOf["Left LowerArm"] = "Left Arm";
         parentOf["Right LowerArm"] = "Right Arm";
-        parentOf["Left Leg"] = rootName;
-        parentOf["Right Leg"] = rootName;
+        // Roblox R6 Hip Motor6D: Part0 is Torso (not HumanoidRootPart).
+        parentOf["Left Leg"] = "Torso";
+        parentOf["Right Leg"] = "Torso";
         parentOf["Left LowerLeg"] = "Left Leg";
         parentOf["Right LowerLeg"] = "Right Leg";
         parentOf["Left Foot"] = joints["Left LowerLeg"] ? "Left LowerLeg" : "Left Leg";
         parentOf["Right Foot"] = joints["Right LowerLeg"] ? "Right LowerLeg" : "Right Leg";
     } else if (rigType === "R15") {
         parentOf.LowerTorso = rootName;
-        parentOf.UpperTorso = "LowerTorso";
+        parentOf.Waist = "LowerTorso";
+        parentOf.UpperTorso = joints.Waist ? "Waist" : "LowerTorso";
         parentOf.Neck = "UpperTorso";
         parentOf.Head = "Neck";
         parentOf["LeftUpperArm"] = "UpperTorso";
@@ -2447,13 +2543,8 @@ function buildDocument(parsed, partMapping, joints, offsetX, offsetY, offsetZ, r
 
     if (rigged && rigType === "R6") {
         const torsoNode = jointNodeMap["Torso"];
-        const waistNode = jointNodeMap["Waist"];
 
-        if (waistNode) {
-            // More joints: the torso hangs off a waist bone so it can bend.
-            rootNode.addChild(waistNode);
-            if (torsoNode) waistNode.addChild(torsoNode);
-        } else if (torsoNode) {
+        if (torsoNode) {
             rootNode.addChild(torsoNode);
         }
 
@@ -2484,8 +2575,10 @@ function buildDocument(parsed, partMapping, joints, offsetX, offsetY, offsetZ, r
         for (const side of ["Left", "Right"]) {
             const legNode = jointNodeMap[side + " Leg"];
 
-            if (rootNode && legNode) {
-                rootNode.addChild(legNode);
+            // Legs hang off Torso (Roblox Hip Motor6D Part0), falling back
+            // to the root only if the torso bone is absent.
+            if ((torsoNode || rootNode) && legNode) {
+                (torsoNode || rootNode).addChild(legNode);
             }
 
             const lowerLegNode = jointNodeMap[side + " LowerLeg"];
@@ -2502,9 +2595,12 @@ function buildDocument(parsed, partMapping, joints, offsetX, offsetY, offsetZ, r
         }
     } else if (rigged && rigType === "R15") {
         const lowerTorsoNode = jointNodeMap["LowerTorso"];
+        const waistNode = jointNodeMap["Waist"];
         const upperTorsoNode = jointNodeMap["UpperTorso"];
         if (lowerTorsoNode) rootNode.addChild(lowerTorsoNode);
-        if (lowerTorsoNode && upperTorsoNode) lowerTorsoNode.addChild(upperTorsoNode);
+        if (lowerTorsoNode && waistNode) lowerTorsoNode.addChild(waistNode);
+        if (waistNode && upperTorsoNode) waistNode.addChild(upperTorsoNode);
+        else if (lowerTorsoNode && upperTorsoNode) lowerTorsoNode.addChild(upperTorsoNode);
         if (upperTorsoNode && jointNodeMap["Neck"] && jointNodeMap["Head"]) {
             upperTorsoNode.addChild(jointNodeMap["Neck"]);
             jointNodeMap["Neck"].addChild(jointNodeMap["Head"]);
@@ -3492,6 +3588,12 @@ function getPartInfo(assetDir, { moreJoints = false, hint = undefined } = {}) {
     }
 
     const compatibility = computeCompatibility(rigType, partMapping);
+    // Surface the metadata gate so clients can default layered-clothing
+    // handling (e.g. auto-enable bendAccessories) without re-deriving it.
+    const cachedMeta = readCachedAvatarMeta(assetDir);
+    compatibility.hasLayeredClothing = deriveHasLayeredClothing(
+        cachedMeta && cachedMeta.assets
+    );
     const segmentedGroups = groups.filter((group) => group.segmentationConfidence !== null);
 
     return {
