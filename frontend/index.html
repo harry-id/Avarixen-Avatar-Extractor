@@ -1111,7 +1111,7 @@ import { OBJLoader } from
 
 import { FORMAT_OPTION_SUPPORT } from "./format-support.mjs";
 import { sanitizeExportName, resolveAssetFiles, objMtlFileNames, zipEntryName } from "./naming.mjs";
-import { buildConversionParams } from "./convert-params.mjs";
+import { buildConversionParams, compatibilityHasLayeredClothing } from "./convert-params.mjs";
 import { isStatusBusyKey, isStatusErrorKey } from "./status.mjs";
 import { getCurrentLang, setLang, t } from "./i18n.mjs";
 
@@ -2216,6 +2216,17 @@ function clearPreview() {
 function setAccountAvatarType(rigType, compatibility) {
     currentRigType = rigType || null;
     currentCompatibility = compatibility || null;
+
+    // Layered clothing (jackets/trousers) should bend with the body by
+    // default: auto-check "Bend accessories" for such avatars. This only
+    // sets the initial state per loaded avatar; the user can uncheck it,
+    // and the backend also auto-enables it when no explicit value is sent.
+    if (compatibilityHasLayeredClothing(currentCompatibility)) {
+        const bendAccessoriesEl = document.getElementById("bendAccessories");
+        if (bendAccessoriesEl) {
+            bendAccessoriesEl.checked = true;
+        }
+    }
 
     const el = document.getElementById("accountAvatarType");
     if (el) {

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { buildConversionParams } from "../convert-params.mjs";
+import { buildConversionParams, compatibilityHasLayeredClothing } from "../convert-params.mjs";
 
 test("default parameters produce an empty query string", () => {
     assert.equal(buildConversionParams().toString(), "");
@@ -33,6 +33,15 @@ test("bendAccessories is sent only when the rig is enabled, as 0 or 1", () => {
     assert.equal(buildConversionParams({ rig: true, bendAccessories: true }).get("bendAccessories"), "1");
     assert.equal(buildConversionParams({ rig: true, bendAccessories: false }).get("bendAccessories"), "0");
     assert.equal(buildConversionParams({ rig: false, bendAccessories: true }).get("bendAccessories"), null);
+});
+
+test("compatibilityHasLayeredClothing mirrors the backend layered gate", () => {
+    assert.equal(compatibilityHasLayeredClothing({ hasLayeredClothing: true }), true);
+    assert.equal(compatibilityHasLayeredClothing({ hasLayeredClothing: false }), false);
+    assert.equal(compatibilityHasLayeredClothing({ hasLayeredClothing: "unknown" }), false);
+    assert.equal(compatibilityHasLayeredClothing({}), false);
+    assert.equal(compatibilityHasLayeredClothing(null), false);
+    assert.equal(compatibilityHasLayeredClothing(undefined), false);
 });
 
 test("name is only sent when provided", () => {

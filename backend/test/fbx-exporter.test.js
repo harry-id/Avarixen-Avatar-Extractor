@@ -237,7 +237,8 @@ test("buildFbx writes an armature when rig is requested", async () => {
         assert.equal(fbx.includes(Buffer.from("Cluster")), true);
         assert.equal(fbx.includes(Buffer.from("Deformer")), true);
         assert.equal(fbx.includes(Buffer.from("Left Hand")), true);
-        assert.equal(fbx.includes(Buffer.from("Waist")), true);
+        // R6 root bone keeps its part name (no synthetic Waist in R6).
+        assert.equal(fbx.includes(Buffer.from("HumanoidRootPart")), true);
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }

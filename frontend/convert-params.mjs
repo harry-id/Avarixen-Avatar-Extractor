@@ -1,5 +1,14 @@
 // Conversion query parameter construction for the backend /convert endpoint.
 
+// True when a download/parts compatibility report says the loaded avatar
+// wears layered clothing (backend deriveHasLayeredClothing === true). Used
+// to auto-check "Bend accessories"; the user can still uncheck it, and an
+// explicit choice always wins over this default.
+export function compatibilityHasLayeredClothing(compatibility) {
+    return Boolean(compatibility) &&
+        compatibility.hasLayeredClothing === true;
+}
+
 export function buildConversionParams({
     rig = false,
     separate = false,

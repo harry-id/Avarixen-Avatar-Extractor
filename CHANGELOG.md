@@ -16,6 +16,7 @@ All notable changes to Avarixen Avatar Extractor are documented here.
 
 ### Fixed
 - `DOWNLOADS_TTL_HOURS=0` now disables the cache age sweep (previously it fell back to the 24-hour default).
+- Rig pivots and hierarchy now follow the Roblox R6/R15 standard: R6 root at the torso center (`RootJoint`), legs parented under `Torso` with the synthetic R6 `Waist` removed, R6 shoulder/hip pivots at the torso-edge Motor6D positions; R15 gets an explicit `Waist` pivot at the torso interface, elbow/knee/wrist/ankle pivots at the midpoint of facing segment boxes, body-type-aware shoulder/hip ratios (block vs mesh vs Rthro/skinned), smooth blended limb skinning across elbows/knees/wrists/ankles, and `HumanoidRootPart` as the root bone name for both rigs. Layered-clothing avatars (`deriveHasLayeredClothing === true`) now auto-enable accessory bending by default in the convert route and the frontend checkbox (explicit `bendAccessories=0/1` still wins).
 - `.env` values (such as `RATE_LIMIT_MAX` / `DOWNLOAD_RATE_LIMIT_MAX`) are now loaded from `backend/.env` by absolute path regardless of the directory the server is launched from (previously `dotenv` looked in the launch cwd, so `node backend/server.js` from the repo root silently ignored the file and rate limits stayed at defaults). The effective rate limits are logged at startup, and AAE's own limiter 429 responses now carry a machine-readable `code` (`rate_limited` / `download_rate_limited`) distinct from upstream Roblox failures.
 
 ### Removed

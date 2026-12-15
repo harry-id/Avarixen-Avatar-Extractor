@@ -8,6 +8,8 @@ const express = require("express");
 const JSZip = require("jszip");
 const { PNG } = require("pngjs");
 
+const { NodeIO } = require("@gltf-transform/core");
+
 const registerConvertRoutes = require("../convert");
 const { ConversionPool } = require("../worker/conversion-pool");
 const { withUserLock } = require("../user-lock");
@@ -995,5 +997,104 @@ test("same user's second convert gets a fast 503 and does not occupy a slot", as
         pool.releaseGate();
         await fs.rm(dirA, { recursive: true, force: true });
         await fs.rm(dirB, { recursive: true, force: true });
+    }
+});
+
+// Minimal R15 cube avatar (named groups) plus a jacket-style handle that
+// overlaps torso + arms, so it skins iff bendAccessories is effective.
+function cubeObjForBendTest() {
+    const parts = [
+        ["Head", 0, 5.17, 0, 1.06, 0.65, 1.1],
+        ["UpperTorso", 0, 4.0, 0, 1.82, 1.93, 1.02],
+        ["LowerTorso", 0, 2.84, 0, 1.98, 0.4, 1.02],
+        ["LeftUpperArm", -1.41, 4.2, 0, 1, 1.41, 1],
+        ["LeftLowerArm", -1.41, 3.5, 0, 1, 1.27, 1],
+        ["LeftHand", -1.4, 2.74, 0, 0.95, 0.36, 1.1],
+        ["RightUpperArm", 1.41, 4.2, 0, 1, 1.41, 1],
+        ["RightLowerArm", 1.41, 3.5, 0, 1, 1.27, 1],
+        ["RightHand", 1.4, 2.74, 0, 0.95, 0.36, 1.1],
+        ["LeftUpperLeg", -0.49, 2.05, 0, 0.98, 1.7, 0.91],
+        ["LeftLowerLeg", -0.49, 1.0, 0, 0.98, 1.55, 0.91],
+        ["LeftFoot", -0.5, 0.17, 0, 1.03, 0.34, 1],
+        ["RightUpperLeg", 0.49, 2.05, 0, 0.98, 1.7, 0.91],
+        ["RightLowerLeg", 0.49, 1.0, 0, 0.98, 1.55, 0.91],
+        ["RightFoot", 0.5, 0.17, 0, 1.03, 0.34, 1],
+        ["Handle1", 0, 4.0, 0.62, 3.8, 1.6, 0.24]
+    ];
+    const lines = [];
+    let offset = 0;
+    for (const [name, cx, cy, cz, sx, sy, sz] of parts) {
+        const x0 = cx - sx / 2, x1 = cx + sx / 2;
+        const y0 = cy - sy / 2, y1 = cy + sy / 2;
+        const z0 = cz - sz / 2, z1 = cz + sz / 2;
+        const verts = [
+            [x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
+            [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]
+        ];
+        lines.push(`g ${name}`);
+        for (const v of verts) lines.push(`v ${v[0]} ${v[1]} ${v[2]}`);
+        const quads = [
+            [0, 1, 2, 3], [4, 7, 6, 5], [0, 4, 5, 1],
+            [1, 5, 6, 2], [2, 6, 7, 3], [3, 7, 4, 0]
+        ];
+        for (const [a, b, c, d] of quads) {
+            lines.push(`f ${a + 1 + offset} ${b + 1 + offset} ${c + 1 + offset}`);
+            lines.push(`f ${a + 1 + offset} ${c + 1 + offset} ${d + 1 + offset}`);
+        }
+        offset += 8;
+    }
+    return lines.join("\n") + "\n";
+}
+
+test("bendAccessories auto-enables for layered avatars unless explicitly disabled", async () => {
+    await fs.mkdir(USER_DIR, { recursive: true });
+    await fs.writeFile(path.join(USER_DIR, "avatar.obj"), cubeObjForBendTest());
+    await fs.writeFile(path.join(USER_DIR, "avatar.mtl"), "");
+
+    const handleSkinned = async (buffer) => {
+        const file = path.join(USER_DIR, "out.glb");
+        await fs.writeFile(file, buffer);
+        const doc = await new NodeIO().read(file);
+        const nodes = doc.getRoot().listNodes()
+            .filter((n) => n.getMesh() && /^Handle/i.test(n.getName()));
+        assert.ok(nodes.length > 0, "expected a Handle mesh in the export");
+        return nodes.some((n) => n.getSkin());
+    };
+
+    try {
+        await withServer(async (base) => {
+            const fetchGlb = async (query) => {
+                const res = await fetch(`${base}/api/roblox/convert/${USER_ID}/glb?${query}`);
+                assert.equal(res.status, 200);
+                return Buffer.from(await res.arrayBuffer());
+            };
+
+            // Layered metadata (JacketAccessory type 67), no explicit param:
+            // the route must auto-enable bending and skin the jacket.
+            await fs.writeFile(
+                path.join(USER_DIR, "avatar.json"),
+                JSON.stringify({
+                    assets: [{ id: 1, assetType: { id: 67, name: "JacketAccessory" }, name: "Test Jacket" }]
+                })
+            );
+            assert.equal(await handleSkinned(await fetchGlb("rig=1")), true);
+
+            // Explicit bendAccessories=0 overrides the auto-default.
+            assert.equal(
+                await handleSkinned(await fetchGlb("rig=1&bendAccessories=0")),
+                false
+            );
+
+            // Non-layered metadata: no auto-enable, handle stays rigid.
+            await fs.writeFile(
+                path.join(USER_DIR, "avatar.json"),
+                JSON.stringify({
+                    assets: [{ id: 2, assetType: { id: 8, name: "Hat" }, name: "Cap" }]
+                })
+            );
+            assert.equal(await handleSkinned(await fetchGlb("rig=1")), false);
+        });
+    } finally {
+        await fs.rm(USER_DIR, { recursive: true, force: true });
     }
 });
