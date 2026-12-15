@@ -113,7 +113,14 @@ Set `NODE_ENV=development` to apply friendlier defaults for local work. The pres
 
 At startup it prints one `DEVELOPMENT PRESET ACTIVE (NODE_ENV=development)` block listing what it set and what it skipped, and warns if `HOST` is not loopback.
 
-It does **not** change the SSRF allowlist, OBJ/body limits, `MAX_OUTPUT_FACES*`, worker heap/recycle limits, conversion/parts queues, or `DOWNLOADS_CACHE_FIRST_MS`. The preset applies only when `NODE_ENV` is exactly `development`; unset, `test`, and `production` behave exactly as before. In Docker, use `docker compose -f compose.yaml -f compose.dev.yaml up` (the dev override sets `NODE_ENV=development` and keeps the port bound to `127.0.0.1`).
+It does **not** change the SSRF allowlist, OBJ/body limits, `MAX_OUTPUT_FACES*`, worker heap/recycle limits, conversion/parts queues, or `DOWNLOADS_CACHE_FIRST_MS`. The preset applies only when `NODE_ENV` is exactly `development`; unset, `test`, and `production` behave exactly as before. For local development with native Node.js, run the backend with the preset enabled:
+
+```bash
+cd backend
+NODE_ENV=development npm start
+```
+
+The server binds to `127.0.0.1` by default (`HOST`), so it stays loopback-only unless you set `HOST` explicitly.
 
 ### Security and resource-limit regression tests
 

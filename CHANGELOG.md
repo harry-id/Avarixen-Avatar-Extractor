@@ -21,6 +21,7 @@ All notable changes to Avarixen Avatar Extractor are documented here.
 
 ### Removed
 - The raw origin IP address from the `tools/` example files (`.env.example`, `convert-bench.sh`).
+- The Docker-only performance harness under `tools/perf/` and the legacy Docker Compose development override (`compose.dev.yaml`) from `main`, along with Docker setup instructions in the README and configuration comments. Production deployment lives on the `deploy/backend` branch (hosting panel); local development uses native Node.js (`NODE_ENV=development npm start`). The CI workflow is unchanged (it never had a Docker job).
 
 ## 1.3.0-beta.2
 

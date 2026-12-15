@@ -7,7 +7,7 @@
 // file values are visible to every consumer.
 //
 // Precedence (highest first):
-//   1. Real process environment (shell, panel, Docker/compose `environment:`)
+//   1. Real process environment (shell, hosting panel variables)
 //   2. The env file (this loader; dotenv's default no-override semantics)
 //   3. Built-in defaults in config.js / server.js
 //

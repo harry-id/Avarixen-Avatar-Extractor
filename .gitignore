@@ -29,8 +29,5 @@ textures/
 # Local export test files (mounted into Waydroid)
 temp/
 
-# Host deployment script (lives on the server, not in git)
-startup.sh
-
 # Build artifacts
 backend/backend.tar.gz
