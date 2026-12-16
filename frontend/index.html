@@ -204,16 +204,29 @@
             top: 12px;
             left: 12px;
             z-index: 10;
-            padding: 12px 14px;
-            background: rgba(25, 30, 43, 0.7);
-            border: 1px solid #39445c;
+            padding: 10px 12px;
+            background: rgba(17, 17, 20, 0.9);
+            border: 1px solid var(--aae-border);
             border-radius: 8px;
+            color: var(--aae-accent);
             font-size: 13px;
-            line-height: 1.7;
+            line-height: 1.6;
             pointer-events: none;
-            max-width: 60%;
+            max-width: 55%;
             backdrop-filter: blur(4px);
             -webkit-backdrop-filter: blur(4px);
+        }
+        /* Mobile: full-width card above the 3D preview instead of floating
+           inside the canvas (avoids colliding with Backface culling /
+           Flipped normals on small screens). */
+        @media (max-width: 767px) {
+            #accountInfo {
+                position: static;
+                width: 100%;
+                max-width: none;
+                margin: 0 0 10px 0;
+                border-radius: 8px;
+            }
         }
 
         /* Compatibility badge shown next to the avatar type. */
@@ -326,6 +339,7 @@
             display: flex;
             gap: 0;
             align-items: stretch;
+            position: relative;
         }
 
         .viewer-layout #viewer {
@@ -640,21 +654,21 @@
 
         .split-button {
             display: flex;
+            gap: 6px;
+            align-items: center;
         }
 
         .split-button #downloadButton {
             min-width: 140px;
-            border-top-right-radius: 0;
-            border-bottom-right-radius: 0;
         }
 
         .split-button .arrow-button {
-            padding: 12px 14px;
-            font-size: 12px;
+            width: 44px;
+            padding: 0;
+            font-size: 17px;
             line-height: 1;
-            border-top-left-radius: 0;
-            border-bottom-left-radius: 0;
-            border-left: 1px solid rgba(255, 255, 255, 0.35);
+            border-radius: 6px;
+            text-align: center;
         }
 
         .dropdown-content {
@@ -698,7 +712,7 @@
             cursor: not-allowed;
         }
 
-        @media (max-width: 600px) {
+        @media (max-width: 767px) {
             .search-box {
                 flex-direction: column;
             }
@@ -709,6 +723,17 @@
 
             #viewer {
                 height: 380px;
+            }
+
+            .viewer-layout {
+                flex-direction: column;
+            }
+
+            #explorer {
+                width: 100%;
+                height: 220px;
+                max-height: none;
+                margin: 12px 0 0;
             }
 
             .viewer-hud {
@@ -787,14 +812,53 @@
             z-index: 65;
         }
 
-        /* Sidebar reopen button: shown at the top-left of the main
-           workspace whenever the sidebar is closed (desktop or mobile),
-           hidden while it is expanded. */
-        #sidebarReopen {
-            position: fixed;
-            top: 12px;
-            left: 12px;
-            z-index: 80;
+        /* Sidebar reopen / open toggle: non-sticky, lives in the top-left
+           utility bar of the main workspace (never floats over the BETA
+           banner or Search button). Shown whenever the sidebar is closed. */
+        #sidebarOpenBtn {
+            position: static;
+            width: 34px;
+            height: 34px;
+            min-width: 34px;
+            padding: 0;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 15px;
+            line-height: 1;
+        }
+
+        /* Non-sticky top-left utility bar: sidebar toggle + brand + API Online. */
+        .utility-bar {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            margin-bottom: 12px;
+        }
+
+        .utility-brand {
+            font-weight: 700;
+            letter-spacing: 0.02em;
+            display: none;
+            font-size: 15px;
+        }
+        /* Show the brand label when the sidebar is closed (hidden on desktop
+           while open so the title isn't duplicated against the sidebar header). */
+        body:not(.sidebar-open) .utility-brand {
+            display: inline-block;
+        }
+
+        /* Square icon button used for open and close controls (34x34). */
+        .icon-button.square {
+            width: 34px;
+            height: 34px;
+            min-width: 34px;
+            padding: 0;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 15px;
+            line-height: 1;
         }
 
         .sidebar-brand { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin-bottom: 16px; }
@@ -903,15 +967,16 @@
             z-index: 10;
         }
 
-        /* Top-right: backface culling + Debug in one non-colliding flex row */
+        /* Top-right 3D HUD: backface culling + Debug in one wrapping row. */
         .viewer-hud {
             position: absolute;
             top: 12px;
             right: 12px;
             z-index: 10;
             display: flex;
-            align-items: center;
-            gap: 8px;
+            flex-wrap: wrap;
+            justify-content: flex-end;
+            gap: 6px;
         }
 
         .viewer-tools {
@@ -920,29 +985,11 @@
             gap: 8px;
         }
 
-        /* Bottom-left: camera preset pill bar */
-        .camera-presets {
-            position: absolute;
-            bottom: 12px;
-            left: 12px;
-            z-index: 5;
-            display: flex;
-            gap: 4px;
-            flex-wrap: wrap;
-        }
-        .camera-presets button {
-            background: rgba(17, 17, 20, .85); color: var(--aae-muted);
-            border: 1px solid var(--aae-border); border-radius: 6px;
-            padding: 4px 9px; font-size: 12px; cursor: pointer;
-            font-family: ui-monospace, Menlo, monospace;
-        }
-        .camera-presets button:hover { color: var(--aae-text); background: var(--aae-hover); }
-
-        /* Bottom-right: status message */
+        /* Bottom-left: status message */
         .status {
             position: absolute;
             bottom: 12px;
-            right: 12px;
+            left: 12px;
             z-index: 5;
             max-width: calc(100% - 24px);
             padding: 0;
@@ -1037,9 +1084,19 @@
 
         /* Footer */
         .footer { background: var(--aae-panel); border-top: 1px solid var(--aae-border); }
-        .footer-meta { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; justify-content: flex-start; padding-top: 6px; }
+        .footer-bottom { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
         .app-version { font-family: ui-monospace, Menlo, monospace; font-size: 12px; color: var(--aae-muted); }
         .footer-disclaimer { font-size: 12px; color: var(--aae-muted); text-align: left; padding: 0; }
+        .changelog-btn {
+            font-size: 11px;
+            padding: 2px 8px;
+            border-radius: 4px;
+            background: transparent;
+            border: 1px solid var(--aae-border);
+            color: var(--aae-muted);
+            cursor: pointer;
+        }
+        .changelog-btn:hover { color: var(--aae-text); background: var(--aae-hover); }
 
         /* Changelog modal */
         .modal-backdrop {
@@ -1084,10 +1141,6 @@
 
 <body>
 
-<button type="button" id="sidebarReopen" class="icon-button" aria-label="Open sidebar" aria-controls="sidebar" hidden>
-    ☰ Avarixen
-</button>
-
 <aside id="sidebar" aria-label="Primary">
     <div class="sidebar-brand">
         <div class="sidebar-brand-text">
@@ -1097,7 +1150,7 @@
             </div>
             <p data-i18n="appSubtitle">Roblox Avatar Downloader &amp; 3D Exporter</p>
         </div>
-        <button type="button" id="sidebarCollapse" class="icon-button" aria-label="Collapse sidebar" title="Collapse">«</button>
+        <button type="button" id="sidebarCollapse" class="icon-button square" aria-label="Collapse sidebar" title="Collapse">«</button>
     </div>
     <nav class="sidebar-nav" aria-label="Main">
         <button type="button" class="nav-item is-active" data-view="exporter">
@@ -1132,6 +1185,14 @@
 
 <main class="app-main">
 <section id="view-exporter" class="app-view">
+    <div class="utility-bar">
+        <button type="button" id="sidebarOpenBtn" class="icon-button square" aria-label="Open sidebar" aria-controls="sidebar">☰</button>
+        <span class="utility-brand" data-i18n="appTitle">Avarixen</span>
+        <span class="api-status" id="apiStatus" title="Backend API status">
+            <span class="api-dot"></span>
+            <span id="apiStatusText">API Online</span>
+        </span>
+    </div>
 
     <div class="beta-notice" role="note">
         <span class="beta-badge" data-i18n="betaBadge">Beta</span>
@@ -1150,8 +1211,8 @@
     </form>
 
     <div class="viewer-layout">
+        <div id="accountInfo"></div>
         <div id="viewer">
-            <div id="accountInfo"></div>
             <div id="viewerHud" class="viewer-hud">
                 <div class="viewer-tools">
                     <label class="viewer-toggle disabled" id="backfaceCullingToggle"
@@ -1180,13 +1241,6 @@
                 <label class="debug-check"><input type="checkbox" id="debugWireframe"><span data-i18n="toggleWireframe">Wireframe</span></label>
                 <label class="debug-check"><input type="checkbox" id="debugBBox"><span data-i18n="toggleBoundingBox">Bounding box</span></label>
                 <label class="debug-check"><input type="checkbox" id="debugAutoRotate"><span data-i18n="toggleAutoRotate">Auto-rotate</span></label>
-            </div>
-            <div class="camera-presets" role="group" aria-label="Camera presets">
-                <button type="button" data-camera-preset="threequarter" data-i18n="cameraThreeQuarter" title="3/4">3/4</button>
-                <button type="button" data-camera-preset="front" data-i18n="cameraFront">Front</button>
-                <button type="button" data-camera-preset="side" data-i18n="cameraSide">Side</button>
-                <button type="button" data-camera-preset="back" data-i18n="cameraBack">Back</button>
-                <button type="button" data-camera-preset="reset" data-i18n="cameraReset">Reset</button>
             </div>
             <div class="status is-waiting" id="status" data-i18n="statusWaiting">Enter a Roblox username to load 3D preview.</div>
         </div>
@@ -1366,18 +1420,13 @@
             <span class="footer-tag">Fork (Current)</span>
         </a>
     </div>
-    <div class="footer-meta">
-        <span class="api-status" id="apiStatus" title="Backend API status">
-            <span class="api-dot"></span>
-            <span id="apiStatusText">API Online</span>
-        </span>
+        <div class="footer-bottom">
+        <p class="copyright">© 2026 <a href="https://github.com/Avarixen" target="_blank" rel="noopener noreferrer">Avarixen</a>. All rights reserved.</p>
         <span id="appVersion" class="app-version"></span>
-        <button type="button" id="footerChangelogBtn" class="api-status" data-i18n="settingsViewChangelog">View Changelog</button>
+        <button type="button" id="footerChangelogBtn" class="changelog-btn" data-i18n="settingsViewChangelog">View Changelog</button>
     </div>
+
     <p class="footer-disclaimer" data-i18n="footerDisclaimer">Avarixen is not affiliated with Roblox Corporation. Roblox is a trademark of Roblox Corporation.</p>
-    <p class="copyright">
-        © 2026 <a href="https://github.com/Avarixen" target="_blank" rel="noopener noreferrer">Avarixen</a>. All rights reserved.
-    </p>
 </footer>
 
 <div id="changelogModal" class="modal-backdrop" hidden>
@@ -4025,7 +4074,7 @@ updateViewerDiagnostics();
 // settings defaults, camera presets, and the debug panel. =====
 {
     const backdropEl = document.getElementById("sidebarBackdrop");
-    const reopenEl = document.getElementById("sidebarReopen");
+    const reopenEl = document.getElementById("sidebarOpenBtn");
     const syncBackdrop = () => {
         if (backdropEl) {
             backdropEl.hidden = !(
@@ -4198,13 +4247,6 @@ updateViewerDiagnostics();
     if (shouldShowChangelog(storedChangelogVersion)) {
         openChangelog();
     }
-
-    // Camera preset buttons.
-    document.querySelectorAll("[data-camera-preset]").forEach((button) => {
-        button.addEventListener("click", () => {
-            applyCameraPreset(button.dataset.cameraPreset);
-        });
-    });
 
     // Debug panel toggles.
     const debugToggleEl = document.getElementById("debugToggle");
