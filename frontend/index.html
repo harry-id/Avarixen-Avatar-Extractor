@@ -836,6 +836,246 @@
                 font-size: 16px;
             }
         }
+
+        /* ===== Black minimalist redesign (overrides the legacy palette) ===== */
+        :root {
+            --aae-bg: #09090b;
+            --aae-panel: #111114;
+            --aae-hover: #18181b;
+            --aae-border: #27272a;
+            --aae-text: #fafafa;
+            --aae-muted: #a1a1aa;
+            --aae-accent: #e4e4e7;
+        }
+
+        body {
+            background: var(--aae-bg);
+            color: var(--aae-text);
+            font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+        }
+
+        /* Non-sticky slim top bar (all viewports) */
+        .mobile-topbar {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            padding: 8px 14px;
+            background: var(--aae-panel);
+            border-bottom: 1px solid var(--aae-border);
+        }
+
+        .mobile-topbar-title { font-weight: 700; letter-spacing: .02em; }
+
+        .icon-button {
+            background: var(--aae-hover);
+            color: var(--aae-text);
+            border: 1px solid var(--aae-border);
+            border-radius: 6px;
+            padding: 4px 10px;
+            cursor: pointer;
+            font-size: 15px;
+            line-height: 1.4;
+        }
+        .icon-button:hover { background: #202025; }
+
+        /* Sidebar */
+        #sidebar {
+            position: fixed;
+            top: 0; left: 0; bottom: 0;
+            width: 232px;
+            background: var(--aae-panel);
+            border-right: 1px solid var(--aae-border);
+            transform: translateX(-100%);
+            transition: transform .25s ease;
+            z-index: 70;
+            display: flex;
+            flex-direction: column;
+            padding: 14px 12px;
+            overflow-y: auto;
+        }
+        body.sidebar-open #sidebar { transform: none; }
+
+        #sidebarBackdrop {
+            position: fixed; inset: 0;
+            background: rgba(0, 0, 0, .55);
+            z-index: 65;
+        }
+
+        .sidebar-brand { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin-bottom: 16px; }
+        .sidebar-brand h1 { font-size: 20px; margin: 0; }
+        .sidebar-brand p { margin: 4px 0 0; font-size: 12px; color: var(--aae-muted); }
+
+        .sidebar-nav { display: flex; flex-direction: column; gap: 4px; }
+        .sidebar-spacer { flex: 1; min-height: 16px; }
+
+        .nav-item {
+            display: flex; align-items: center; justify-content: space-between; gap: 8px;
+            width: 100%; text-align: left;
+            background: transparent; color: var(--aae-muted);
+            border: 1px solid transparent; border-radius: 6px;
+            padding: 9px 10px; font-size: 14px; cursor: pointer;
+        }
+        .nav-item:hover { background: var(--aae-hover); color: var(--aae-text); }
+        .nav-item.is-active { background: var(--aae-hover); color: var(--aae-text); border-color: var(--aae-border); }
+
+        .nav-badge {
+            font-size: 10px; font-family: ui-monospace, "SF Mono", Menlo, monospace;
+            color: var(--aae-muted); border: 1px solid var(--aae-border);
+            border-radius: 999px; padding: 1px 7px; white-space: nowrap;
+        }
+
+        .sidebar-lang { margin: 10px 2px; font-size: 12px; color: var(--aae-muted); }
+        .sidebar-lang select { width: 100%; margin-top: 6px; }
+
+        @media (min-width: 960px) {
+            body.sidebar-open .app-main,
+            body.sidebar-open .footer { margin-left: 232px; }
+        }
+        .app-main, .footer { transition: margin-left .25s ease; }
+
+        /* Panels & controls */
+        .beta-notice, .search-box, #viewer, #explorer, .advanced, .info,
+        .options, .controls, .placeholder-card {
+            background: var(--aae-panel);
+            border: 1px solid var(--aae-border);
+            border-radius: 8px;
+        }
+
+        .search-box input, .advanced-body select, .settings-row-block input,
+        .settings-row-block select, .lang-selector select, #exportName {
+            background: var(--aae-hover);
+            border: 1px solid var(--aae-border);
+            border-radius: 6px;
+            color: var(--aae-text);
+        }
+
+        button:not(.nav-item):not(.icon-button):not(.dropdown-item):not(.camera-presets button):not(.debug-toggle):not(.node-eye),
+        .primary-button, .placeholder-action {
+            background: var(--aae-hover);
+            border: 1px solid var(--aae-border);
+            border-radius: 6px;
+            color: var(--aae-text);
+            cursor: pointer;
+        }
+        button:not(.nav-item):not(.icon-button):hover { background: #202025; }
+
+        .dropdown-content {
+            background: var(--aae-panel);
+            border: 1px solid var(--aae-border);
+            border-radius: 8px;
+        }
+        .dropdown-item { color: var(--aae-text); }
+        .dropdown-item:hover { background: var(--aae-hover); }
+        .dropdown-item.selected { background: var(--aae-hover); outline: 1px solid var(--aae-border); }
+
+        .auto-hint {
+            font-size: 11px; font-family: ui-monospace, Menlo, monospace;
+            color: #d4d4d8; border: 1px solid var(--aae-border);
+            border-radius: 999px; padding: 1px 8px;
+        }
+
+        /* Viewer overlays */
+        #viewer { position: relative; overflow: hidden; }
+        #viewer canvas { display: block; }
+
+        .camera-presets {
+            position: absolute; top: 10px; left: 10px; z-index: 5;
+            display: flex; gap: 4px; flex-wrap: wrap;
+        }
+        .camera-presets button {
+            background: rgba(17, 17, 20, .85); color: var(--aae-muted);
+            border: 1px solid var(--aae-border); border-radius: 6px;
+            padding: 4px 9px; font-size: 12px; cursor: pointer;
+            font-family: ui-monospace, Menlo, monospace;
+        }
+        .camera-presets button:hover { color: var(--aae-text); background: var(--aae-hover); }
+
+        .debug-toggle {
+            position: absolute; top: 10px; right: 10px; z-index: 6;
+            background: rgba(17, 17, 20, .85); color: var(--aae-muted);
+            border: 1px solid var(--aae-border); border-radius: 6px;
+            padding: 4px 10px; font-size: 12px; cursor: pointer;
+            font-family: ui-monospace, Menlo, monospace;
+        }
+        .debug-toggle:hover { color: var(--aae-text); }
+
+        .debug-panel {
+            position: absolute; top: 44px; right: 10px; z-index: 6;
+            background: rgba(17, 17, 20, .94);
+            border: 1px solid var(--aae-border); border-radius: 8px;
+            padding: 10px 12px; min-width: 190px;
+            font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px;
+        }
+        .debug-row { display: flex; justify-content: space-between; gap: 16px; padding: 2px 0; color: var(--aae-muted); }
+        .debug-row strong { color: var(--aae-text); font-weight: 600; }
+        .debug-check { display: flex; align-items: center; gap: 8px; padding: 4px 0 0; cursor: pointer; }
+
+        /* Visual model tree */
+        .explorer-node { border-left: 1px solid transparent; border-radius: 4px; }
+        .explorer-node:hover { background: var(--aae-hover); }
+        .explorer-node.is-selected { background: var(--aae-hover); box-shadow: inset 2px 0 0 var(--aae-accent); }
+        .tree-branch { color: var(--aae-muted); margin-right: 4px; font-family: ui-monospace, Menlo, monospace; }
+        .node-eye {
+            margin-left: auto; background: transparent; border: none;
+            color: var(--aae-muted); cursor: pointer; font-size: 12px; padding: 0 4px;
+        }
+        .node-eye.is-off { opacity: .35; text-decoration: line-through; }
+        .node-badge {
+            font-size: 10px; font-family: ui-monospace, Menlo, monospace;
+            border: 1px solid var(--aae-border); border-radius: 4px;
+            padding: 0 5px; color: var(--aae-muted); margin-left: 6px;
+        }
+
+        /* Placeholder / settings views */
+        .placeholder-card { padding: 22px; margin-top: 14px; max-width: 760px; }
+        .placeholder-card h2 { margin: 10px 0 8px; font-size: 18px; }
+        .placeholder-card p { color: var(--aae-muted); line-height: 1.55; }
+        .settings-row { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; }
+        .settings-row small { display: block; color: var(--aae-muted); margin-top: 2px; }
+        .settings-row-block { display: flex; flex-direction: column; gap: 6px; padding: 8px 0; max-width: 420px; }
+        .settings-row-block small { color: var(--aae-muted); }
+
+        /* Footer */
+        .footer { background: var(--aae-panel); border-top: 1px solid var(--aae-border); }
+        .footer-meta { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; justify-content: center; padding-top: 6px; }
+        .app-version { font-family: ui-monospace, Menlo, monospace; font-size: 12px; color: var(--aae-muted); }
+        .footer-link-button {
+            background: transparent; border: none; color: var(--aae-muted);
+            text-decoration: underline; cursor: pointer; font-size: 13px; padding: 0;
+        }
+        .footer-link-button:hover { color: var(--aae-text); }
+        .footer-disclaimer { font-size: 12px; color: var(--aae-muted); text-align: center; padding: 0 16px; }
+
+        /* Changelog modal */
+        .modal-backdrop {
+            position: fixed; inset: 0; z-index: 90;
+            background: rgba(0, 0, 0, .65);
+            display: flex; align-items: center; justify-content: center; padding: 16px;
+        }
+        .modal-card {
+            background: var(--aae-panel); border: 1px solid var(--aae-border);
+            border-radius: 8px; max-width: 560px; width: 100%; padding: 22px;
+        }
+        .modal-card h2 { margin-top: 0; }
+        .modal-card p, .changelog-list li { color: var(--aae-muted); line-height: 1.55; }
+        .changelog-list { padding-left: 18px; }
+        .modal-card .primary-button { margin-top: 10px; padding: 8px 16px; }
+
+        /* Toasts */
+        .toasts {
+            position: fixed; right: 14px; bottom: 14px; z-index: 95;
+            display: flex; flex-direction: column; gap: 8px; max-width: min(92vw, 360px);
+        }
+        .toast {
+            background: var(--aae-panel); border: 1px solid var(--aae-border);
+            border-left: 3px solid var(--aae-muted); border-radius: 8px;
+            padding: 10px 12px; font-size: 13px; cursor: pointer;
+            box-shadow: 0 8px 24px rgba(0, 0, 0, .45);
+        }
+        .toast.is-success { border-left-color: #4ade80; }
+        .toast.is-warning { border-left-color: #facc15; }
+        .toast.is-error { border-left-color: #f87171; }
+        .toast.is-info { border-left-color: #93c5fd; }
     </style>
 
     <script type="importmap">
@@ -849,28 +1089,52 @@
 
 <body>
 
-<header>
-    <div class="brand">
-        <div class="brand-row">
+<div class="mobile-topbar">
+    <button type="button" id="sidebarToggle" class="icon-button" aria-label="Menu" aria-controls="sidebar">☰</button>
+    <span class="mobile-topbar-title" data-i18n="appTitle">Avarixen</span>
+    <span class="beta-badge" data-i18n="betaBadge">Beta</span>
+</div>
+
+<aside id="sidebar" aria-label="Primary">
+    <div class="sidebar-brand">
+        <div class="sidebar-brand-text">
             <h1 data-i18n="appTitle">Avarixen</h1>
-            <div class="api-status" id="apiStatus" title="Backend API status">
-                <span class="api-dot"></span>
-                <span id="apiStatusText">API Online</span>
-            </div>
+            <p data-i18n="appSubtitle">Roblox Avatar Downloader &amp; 3D Exporter</p>
         </div>
-        <p data-i18n="appSubtitle">Roblox Avatar Downloader &amp; 3D Exporter</p>
-        <p class="brand-desc" data-i18n="appTagline">Retrieve, preview, inspect, rig, and export Roblox avatars for 3D modeling and animation workflows.</p>
+        <button type="button" id="sidebarCollapse" class="icon-button" aria-label="Collapse sidebar" title="Collapse">«</button>
     </div>
-    <div class="lang-selector">
+    <nav class="sidebar-nav" aria-label="Main">
+        <button type="button" class="nav-item is-active" data-view="exporter">
+            <span data-i18n="navExporter">Avatar Exporter</span>
+        </button>
+        <button type="button" class="nav-item" data-view="lookup">
+            <span data-i18n="navUserLookup">User Lookup</span>
+            <span class="nav-badge" data-i18n="wipBadge">WIP</span>
+        </button>
+        <button type="button" class="nav-item" data-view="community">
+            <span data-i18n="navCommunity">Community Assets</span>
+            <span class="nav-badge" id="communityBadge" data-i18n="devOnlyBadge">Dev Only</span>
+        </button>
+    </nav>
+    <div class="sidebar-spacer"></div>
+    <div class="lang-selector sidebar-lang">
         <label for="langSelector" data-i18n="languageLabel">Language / Bahasa:</label>
         <select id="langSelector">
             <option value="id">Indonesia</option>
             <option value="en">English</option>
         </select>
     </div>
-</header>
+    <nav class="sidebar-nav sidebar-nav-bottom" aria-label="Bottom">
+        <button type="button" class="nav-item" data-view="settings">
+            <span data-i18n="navSettings">Settings</span>
+            <span class="nav-badge" data-i18n="wipBadge">WIP</span>
+        </button>
+    </nav>
+</aside>
+<div id="sidebarBackdrop" hidden></div>
 
-<main>
+<main class="app-main">
+<section id="view-exporter" class="app-view">
 
     <div class="beta-notice" role="note">
         <span class="beta-badge" data-i18n="betaBadge">Beta</span>
@@ -905,6 +1169,26 @@
                     <span id="flipWarningText">Flipped normals: 0</span>
                 </button>
             </div>
+            <div class="camera-presets" role="group" aria-label="Camera presets">
+                <button type="button" data-camera-preset="threequarter" data-i18n="cameraThreeQuarter" title="3/4">3/4</button>
+                <button type="button" data-camera-preset="front" data-i18n="cameraFront">Front</button>
+                <button type="button" data-camera-preset="side" data-i18n="cameraSide">Side</button>
+                <button type="button" data-camera-preset="back" data-i18n="cameraBack">Back</button>
+                <button type="button" data-camera-preset="reset" data-i18n="cameraReset">Reset</button>
+            </div>
+            <button type="button" id="debugToggle" class="debug-toggle" aria-expanded="false" aria-controls="debugPanel" data-i18n="debugPanel">Debug</button>
+            <div id="debugPanel" class="debug-panel" hidden>
+                <div class="debug-row"><span data-i18n="debugFps">FPS</span><strong id="dbgFps">–</strong></div>
+                <div class="debug-row"><span data-i18n="debugTriangles">Triangles</span><strong id="dbgTriangles">–</strong></div>
+                <div class="debug-row"><span data-i18n="debugVertices">Vertices</span><strong id="dbgVertices">–</strong></div>
+                <div class="debug-row"><span data-i18n="debugCalls">Draw calls</span><strong id="dbgDrawCalls">–</strong></div>
+                <div class="debug-row"><span data-i18n="debugRig">Rig</span><strong id="dbgRig">–</strong></div>
+                <div class="debug-row"><span data-i18n="debugLayered">Layered clothing</span><strong id="dbgLayered">–</strong></div>
+                <label class="debug-check"><input type="checkbox" id="debugGrid" checked><span data-i18n="toggleGrid">Grid</span></label>
+                <label class="debug-check"><input type="checkbox" id="debugWireframe"><span data-i18n="toggleWireframe">Wireframe</span></label>
+                <label class="debug-check"><input type="checkbox" id="debugBBox"><span data-i18n="toggleBoundingBox">Bounding box</span></label>
+                <label class="debug-check"><input type="checkbox" id="debugAutoRotate"><span data-i18n="toggleAutoRotate">Auto-rotate</span></label>
+            </div>
             <div class="status is-waiting" id="status" data-i18n="statusWaiting">Enter a Roblox username to load 3D preview.</div>
         </div>
         <aside id="explorer">
@@ -938,10 +1222,12 @@
                 >▼</button>
             </div>
             <div id="downloadDropdown" class="dropdown-content" role="menu">
-                <button class="dropdown-item" data-format="obj" data-i18n="downloadObjOption" role="menuitemradio" aria-checked="false">Download OBJ (OBJ + MTL + Texture)</button>
+                <button class="dropdown-item" data-format="obj" data-i18n="formatObjZip" role="menuitemradio" aria-checked="false">Download OBJ (ZIP)</button>
                 <button class="dropdown-item" data-format="glb" data-i18n="downloadGlb" role="menuitemradio" aria-checked="false">Download GLB</button>
-                <button class="dropdown-item" data-format="gltf" data-i18n="downloadGltf" role="menuitemradio" aria-checked="false">Download GLTF</button>
-                <button class="dropdown-item" data-format="fbx" data-i18n="downloadFbx" role="menuitemradio" aria-checked="false">Download FBX</button>
+                <button class="dropdown-item" data-format="gltf" data-separate="0" data-i18n="formatGltfEmbedded" role="menuitemradio" aria-checked="false">Download glTF (Embedded)</button>
+                <button class="dropdown-item" data-format="gltf" data-separate="1" data-i18n="formatGltfSeparate" role="menuitemradio" aria-checked="false">Download glTF (Separate ZIP)</button>
+                <button class="dropdown-item" data-format="fbx" data-separate="0" data-i18n="formatFbxBinary" role="menuitemradio" aria-checked="false">Download FBX (Binary)</button>
+                <button class="dropdown-item" data-format="fbx" data-separate="1" data-i18n="formatFbxSeparate" role="menuitemradio" aria-checked="false">Download FBX + Textures (ZIP)</button>
             </div>
         </div>
     </div>
@@ -985,6 +1271,11 @@
                    title="When on, multi-part clothing (jackets, trousers) deforms with the body; off keeps every accessory rigid.">
                 <input type="checkbox" id="bendAccessories">
                 <span data-i18n="bendAccessories">Bend accessories</span>
+                <span id="bendAutoHint" class="auto-hint" data-i18n="bendAutoDetected" hidden>Auto-detected: layered clothing</span>
+            </label>
+            <label class="option-checkbox">
+                <span data-i18n="exportFilenameLabel">Custom export filename</span>
+                <input type="text" id="exportName" data-i18n-placeholder="exportFilenamePlaceholder" placeholder="Auto (@username)" autocomplete="off">
             </label>
         </div>
     </details>
@@ -1043,6 +1334,63 @@
         </div>
     </details>
 
+</section>
+
+<section id="view-lookup" class="app-view" hidden>
+    <div class="placeholder-card">
+        <span class="nav-badge" data-i18n="wipBadge">WIP</span>
+        <h2 data-i18n="lookupWipTitle">User Lookup — coming soon</h2>
+        <p data-i18n="lookupWipBody">A per-user profile and outfit breakdown is in development: look up a user, see the clothing and accessories they wear, then jump straight into the exporter.</p>
+    </div>
+</section>
+
+<section id="view-community" class="app-view" hidden>
+    <div id="communityLocked" class="placeholder-card">
+        <span class="nav-badge" data-i18n="devOnlyBadge">Dev Only</span>
+        <h2 data-i18n="navCommunity">Community Assets</h2>
+        <p data-i18n="communityLockedBody">This preview is developer-only. Enable Developer Mode in Settings (or add ?dev=1 to the URL) to unlock it.</p>
+        <button type="button" class="placeholder-action" data-open-settings data-i18n="navSettings">Settings</button>
+    </div>
+    <div id="communityContent" class="placeholder-card" hidden>
+        <span class="nav-badge" data-i18n="devOnlyBadge">Dev Only</span>
+        <h2 data-i18n="communityWipTitle">Community Assets — in development</h2>
+        <p data-i18n="communityWipBody">A community asset catalog (models, accessories, outfit presets) is being prepared for contributors. Enable Developer Mode in Settings to preview it.</p>
+    </div>
+</section>
+
+<section id="view-settings" class="app-view" hidden>
+    <div class="placeholder-card settings-card">
+        <span class="nav-badge" data-i18n="wipBadge">WIP</span>
+        <h2 data-i18n="navSettings">Settings</h2>
+        <label class="option-checkbox settings-row">
+            <input type="checkbox" id="devModeToggle">
+            <span>
+                <strong data-i18n="settingsDeveloperMode">Developer Mode</strong>
+                <small data-i18n="settingsDeveloperModeHint">Unlock the Community Assets (dev-only) preview and extra debug controls.</small>
+            </span>
+        </label>
+        <div class="settings-row-block">
+            <label for="settingsApiBaseUrl" data-i18n="settingsApiBaseUrl">Custom API base URL</label>
+            <input type="url" id="settingsApiBaseUrl" placeholder="https://api.example.com" autocomplete="off">
+            <small data-i18n="settingsApiBaseUrlHint">Leave empty for the default API. Changes apply after the page reloads.</small>
+            <button type="button" id="applyApiBaseUrl" data-i18n="settingsApiBaseApply">Apply &amp; Reload</button>
+        </div>
+        <div class="settings-row-block">
+            <label for="settingsDefaultSubdivision" data-i18n="settingsDefaultSubdivision">Default mesh subdivision</label>
+            <select id="settingsDefaultSubdivision">
+                <option value="0" data-i18n="meshQualityDefault">Minimal (Default)</option>
+                <option value="1" data-i18n="meshQualityLow">Low (Subdivision 1)</option>
+                <option value="2" data-i18n="meshQualityMedium">Medium (Subdivision 2)</option>
+            </select>
+        </div>
+        <label class="option-checkbox settings-row">
+            <input type="checkbox" id="settingsDefaultRig">
+            <span data-i18n="settingsDefaultRig">Auto-rig on by default</span>
+        </label>
+        <button type="button" id="settingsChangelogBtn" data-i18n="settingsViewChangelog">View Changelog</button>
+    </div>
+</section>
+
 </main>
 
 <footer class="footer">
@@ -1062,10 +1410,34 @@
             <span class="footer-tag">Fork (Current)</span>
         </a>
     </div>
+    <div class="footer-meta">
+        <span class="api-status" id="apiStatus" title="Backend API status">
+            <span class="api-dot"></span>
+            <span id="apiStatusText">API Online</span>
+        </span>
+        <span id="appVersion" class="app-version"></span>
+        <button type="button" id="footerChangelogBtn" class="footer-link-button" data-i18n="settingsViewChangelog">View Changelog</button>
+    </div>
+    <p class="footer-disclaimer" data-i18n="footerDisclaimer">Avarixen is not affiliated with Roblox Corporation. Roblox is a trademark of Roblox Corporation.</p>
     <p class="copyright">
         © 2026 <a href="https://github.com/Avarixen" target="_blank" rel="noopener noreferrer">Avarixen</a>. All rights reserved.
     </p>
 </footer>
+
+<div id="changelogModal" class="modal-backdrop" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="changelogTitle">
+        <h2 id="changelogTitle" data-i18n="changelogTitle">What's New in Avarixen</h2>
+        <p data-i18n="changelogIntro">The redesigned interface is live. Highlights since the last release:</p>
+        <ul class="changelog-list">
+            <li data-i18n="changelogItemUi">Collapsible sidebar navigation, a 3D debug panel with camera presets and grid, a visual model tree with per-part highlight and visibility, tidier advanced options, and toast notifications.</li>
+            <li data-i18n="changelogItemRig">R6/R15 rigging now follows Roblox's standard hierarchy and joint pivots: more accurate shoulders, hips, elbows and knees, plus smooth skinning across joints.</li>
+            <li data-i18n="changelogItemBend">Avatars with layered clothing (jackets, trousers) now auto-enable “Bend accessories” so garments deform with the body.</li>
+        </ul>
+        <button type="button" id="changelogDismiss" class="primary-button" data-i18n="changelogGotIt">Got it</button>
+    </div>
+</div>
+
+<div id="toasts" class="toasts" aria-live="polite"></div>
 
 <script>
 (function () {
@@ -1112,6 +1484,16 @@ import { OBJLoader } from
 import { FORMAT_OPTION_SUPPORT } from "./format-support.mjs";
 import { sanitizeExportName, resolveAssetFiles, objMtlFileNames, zipEntryName } from "./naming.mjs";
 import { buildConversionParams, compatibilityHasLayeredClothing } from "./convert-params.mjs";
+import {
+    APP_CHANGELOG_VERSION,
+    shouldShowChangelog,
+    resolveDevMode,
+    serializeDevMode,
+    resolveApiBaseUrl,
+    cameraPositionForPreset,
+    treeBranchPrefix,
+    DEV_MODE_KEY
+} from "./ui-helpers.mjs";
 import { isStatusBusyKey, isStatusErrorKey } from "./status.mjs";
 import { getCurrentLang, setLang, t } from "./i18n.mjs";
 
@@ -1373,15 +1755,22 @@ langSelector.addEventListener("change", () => {
 });
 
 
-// Backend API origin. Override by setting window.__AAE_BACKEND_URL__ before this
-// module loads, or by editing this constant. The dev servers (3001/5173) proxy
-// to the local API on :3000; every other host (GitHub Pages, custom domains)
-// uses the production API.
-const BACKEND_URL =
+// Backend API origin. Override precedence: Settings custom API base URL
+// (localStorage) > window.__AAE_BACKEND_URL__ > host-based default. The dev
+// servers (3001/5173) proxy to the local API on :3000; every other host
+// (GitHub Pages, custom domains) uses the production API.
+const DEFAULT_BACKEND_URL =
     window.__AAE_BACKEND_URL__ ||
     (location.port === "3001" || location.port === "5173"
         ? `${location.protocol}//${location.hostname}:3000`
         : "https://api.harrycore.web.id");
+let storedApiBaseUrl = null;
+try {
+    storedApiBaseUrl = localStorage.getItem("aae_api_base_url");
+} catch {
+    storedApiBaseUrl = null;
+}
+const BACKEND_URL = resolveApiBaseUrl(storedApiBaseUrl, DEFAULT_BACKEND_URL);
 
 
 // API status indicator in the header (green = online, red = offline).
@@ -1393,6 +1782,10 @@ let apiVersion = null;
 
 function renderApiStatus(state) {
     apiStatusState = state;
+    const versionEl = document.getElementById("appVersion");
+    if (versionEl) {
+        versionEl.textContent = apiVersion ? `v${apiVersion}` : "";
+    }
     apiStatusEl.classList.toggle("offline", state === "offline");
     apiStatusText.textContent =
         state === "online"
@@ -1407,13 +1800,33 @@ function apiFetchError() {
     return err;
 }
 
+// Stacked toast notifications (info/success/warning/error). Auto-dismiss
+// after ~4.5s; click a toast to dismiss it immediately.
+function showToast(kind, message) {
+    const container = document.getElementById("toasts");
+    if (!container || !message) {
+        return;
+    }
+    const el = document.createElement("div");
+    el.className = `toast is-${kind || "info"}`;
+    el.textContent = message;
+    const dismiss = () => {
+        el.remove();
+    };
+    el.addEventListener("click", dismiss);
+    container.appendChild(el);
+    setTimeout(dismiss, 4500);
+}
+
 function setStatusError(error) {
     if (error && error.isApiOffline) {
         setStatus("apiOffline");
     } else {
+        const message = (error && error.message) || t("errorOccurred", { message: "Unknown error" });
+        const isRateLimited = /rate|429|too many/i.test(message);
+        showToast(isRateLimited ? "warning" : "error", isRateLimited ? t("toastRateLimited") : message);
         // Show the real error sentence where progress was displayed, so a
         // mid-process failure doesn't leave a stale spinner running.
-        const message = (error && error.message) || t("errorOccurred", { message: "Unknown error" });
         setStatusRaw(message);
     }
 }
@@ -1505,8 +1918,11 @@ function refreshControls() {
 function setSelectedFormat(format) {
     selectedFormat = format;
 
+    const separateEl = document.getElementById("separateAssets");
+    const separateValue = separateEl && separateEl.checked ? "1" : "0";
     dropdownItems.forEach((item) => {
-        const active = item.dataset.format === format;
+        const active = item.dataset.format === format &&
+            (item.dataset.separate === undefined || item.dataset.separate === separateValue);
         item.classList.toggle("selected", active);
         item.setAttribute("aria-checked", active ? "true" : "false");
     });
@@ -1609,7 +2025,7 @@ const reloadButton =
 
 const scene = new THREE.Scene();
 
-scene.background = new THREE.Color(0x202738);
+scene.background = new THREE.Color(0x09090b);
 
 
 const initialViewerWidth = viewer.clientWidth || window.innerWidth || 800;
@@ -1669,6 +2085,81 @@ const controls = new OrbitControls(
 
 controls.enableDamping = true;
 
+// Ground grid aligned with the centered model's feet (repositioned on load).
+const gridHelper = new THREE.GridHelper(24, 24, 0x3f3f46, 0x27272a);
+gridHelper.material.transparent = true;
+gridHelper.material.opacity = 0.45;
+scene.add(gridHelper);
+
+// Camera framing state: distance/target are set from the loaded model's
+// bounds; presets (3/4, Front, Side, Back, Reset) reuse them.
+let currentFraming = { distance: 12, target: [0, 0, 0] };
+
+function applyCameraPreset(presetName) {
+    const [x, y, z] = cameraPositionForPreset(
+        presetName,
+        currentFraming.target,
+        currentFraming.distance
+    );
+    camera.position.set(x, y, z);
+    controls.target.set(...currentFraming.target);
+    camera.lookAt(...currentFraming.target);
+    controls.update();
+}
+
+// Default Blender-style 3/4 perspective (38° azimuth, 20° elevation).
+applyCameraPreset("threequarter");
+
+// Optional bounding-box overlay (debug panel), rebuilt when toggled or
+// when a new model loads.
+let boundingBoxHelper = null;
+function updateBoundingBoxHelper() {
+    if (boundingBoxHelper) {
+        scene.remove(boundingBoxHelper);
+        boundingBoxHelper = null;
+    }
+    const toggle = document.getElementById("debugBBox");
+    if (toggle && toggle.checked && currentModel) {
+        boundingBoxHelper = new THREE.Box3Helper(
+            new THREE.Box3().setFromObject(currentModel),
+            0xe4e4e7
+        );
+        scene.add(boundingBoxHelper);
+    }
+}
+
+function countModelVerticesAndBones() {
+    let vertices = 0;
+    let bones = 0;
+    if (currentModel) {
+        currentModel.traverse((obj) => {
+            if (obj.isBone) bones += 1;
+            const geometry = obj.geometry;
+            const position = geometry && geometry.getAttribute("position");
+            if (position) vertices += position.count;
+        });
+    }
+    return { vertices, bones };
+}
+
+function updateDebugStats() {
+    const setText = (id, value) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = value;
+    };
+    setText("dbgTriangles", String(renderer.info.render.triangles));
+    setText("dbgDrawCalls", String(renderer.info.render.calls));
+    const { vertices, bones } = countModelVerticesAndBones();
+    setText("dbgVertices", String(vertices));
+    setText(
+        "dbgRig",
+        currentRigType ? `${currentRigType} · ${bones} bones` : "—"
+    );
+    setText(
+        "dbgLayered",
+        String(compatibilityHasLayeredClothing(currentCompatibility))
+    );
+}
 
 scene.add(
     new THREE.AmbientLight(0xffffff, 0.5)
@@ -2105,17 +2596,15 @@ function loadModel(userId = null, bustCache = false) {
                         size.z
                     );
 
-                    camera.position.set(
-                        0,
-                        0,
-                        -maxSize * 2.5
-                    );
-
-                    camera.lookAt(0, 0, 0);
-
-                    controls.target.set(0, 0, 0);
-
-                    controls.update();
+                    // Frame at the model's torso height with the default
+                    // 3/4 preset; the grid sits at the model's feet.
+                    currentFraming = {
+                        distance: maxSize * 2.5,
+                        target: [0, size.y * 0.1, 0]
+                    };
+                    gridHelper.position.y = -size.y / 2;
+                    updateBoundingBoxHelper();
+                    applyCameraPreset("threequarter");
 
                     setStatus("statusLoaded");
                     refreshControls();
@@ -2183,13 +2672,11 @@ function clearPreview() {
     currentFlippedNormals = new Set();
     updateViewerDiagnostics();
 
-    camera.position.set(0, 0, 12);
-
-    camera.lookAt(0, 0, 0);
-
-    controls.target.set(0, 0, 0);
-
-    controls.update();
+    currentFraming = { distance: 12, target: [0, 0, 0] };
+    gridHelper.position.y = 0;
+    clearHighlight();
+    updateBoundingBoxHelper();
+    applyCameraPreset("threequarter");
 
     renderer.render(scene, camera);
 
@@ -2221,10 +2708,16 @@ function setAccountAvatarType(rigType, compatibility) {
     // default: auto-check "Bend accessories" for such avatars. This only
     // sets the initial state per loaded avatar; the user can uncheck it,
     // and the backend also auto-enables it when no explicit value is sent.
-    if (compatibilityHasLayeredClothing(currentCompatibility)) {
+    const hasLayered = compatibilityHasLayeredClothing(currentCompatibility);
+    const bendHintEl = document.getElementById("bendAutoHint");
+    if (bendHintEl) {
+        bendHintEl.hidden = !hasLayered;
+    }
+    if (hasLayered) {
         const bendAccessoriesEl = document.getElementById("bendAccessories");
-        if (bendAccessoriesEl) {
+        if (bendAccessoriesEl && !bendAccessoriesEl.checked) {
             bendAccessoriesEl.checked = true;
+            showToast("info", t("toastLayeredAuto"));
         }
     }
 
@@ -2401,7 +2894,7 @@ function buildRigTree(bones) {
     return lines;
 }
 
-function explorerNode(name, meta, cls, depth, warning = null) {
+function explorerNode(name, meta, cls, depth, warning = null, targetName = null) {
     const pad = 12 + (depth || 0) * 14;
     const metaHtml = meta !== null && meta !== undefined
         ? `<span class="node-meta">${meta}</span>`
@@ -2409,12 +2902,93 @@ function explorerNode(name, meta, cls, depth, warning = null) {
     const warningHtml = warning
         ? `<span class="node-warning" title="${escapeHTML(warning)}">⚠</span>`
         : "";
-    return `<div class="explorer-node" style="padding-left:${pad}px" title="${escapeHTML(name)}">`
+    const branch = treeBranchPrefix(depth || 0);
+    const branchHtml = branch ? `<span class="tree-branch">${branch}</span>` : "";
+    const badgeHtml = targetName
+        ? `<span class="node-badge">${escapeHTML(cls)}</span>`
+        : "";
+    const eyeHtml = targetName
+        ? `<button type="button" class="node-eye" data-eye-target="${escapeHTML(targetName)}" title="👁" aria-label="Toggle visibility">👁</button>`
+        : "";
+    const targetAttr = targetName
+        ? ` data-preview-target="${escapeHTML(targetName)}" tabindex="0"`
+        : "";
+    return `<div class="explorer-node" style="padding-left:${pad}px" title="${escapeHTML(name)}"${targetAttr}>`
         + `<span class="node-icon ${cls}"></span>`
+        + branchHtml
         + `<span class="node-name">${escapeHTML(name)}</span>`
+        + badgeHtml
         + warningHtml
         + metaHtml
+        + eyeHtml
         + `</div>`;
+}
+
+// --- Explorer <-> preview linking: visibility toggles + click highlight ---
+let highlightHelper = null;
+
+function clearHighlight() {
+    if (highlightHelper) {
+        scene.remove(highlightHelper);
+        highlightHelper.geometry.dispose();
+        highlightHelper = null;
+    }
+    document.querySelectorAll(".explorer-node.is-selected")
+        .forEach((el) => el.classList.remove("is-selected"));
+}
+
+function findPreviewObject(targetName) {
+    if (!currentModel || !targetName) {
+        return null;
+    }
+    const wanted = normalizePreviewName(targetName);
+    let match = null;
+    currentModel.traverse((obj) => {
+        if (match || !obj.name) return;
+        if (obj.name === targetName || normalizePreviewName(obj.name) === wanted) {
+            match = obj;
+        }
+    });
+    return match;
+}
+
+function selectPreviewObject(rowEl, targetName) {
+    clearHighlight();
+    const target = findPreviewObject(targetName);
+    if (!target) {
+        return;
+    }
+    highlightHelper = new THREE.BoxHelper(target, 0xfde047);
+    scene.add(highlightHelper);
+    if (rowEl) rowEl.classList.add("is-selected");
+}
+
+function wireExplorerInteractions(treeEl) {
+    if (!treeEl || treeEl.dataset.wired) {
+        return;
+    }
+    treeEl.dataset.wired = "1";
+    const activate = (event) => {
+        const eye = event.target.closest("[data-eye-target]");
+        if (eye) {
+            const obj = findPreviewObject(eye.dataset.eyeTarget);
+            if (obj) {
+                obj.visible = !obj.visible;
+                eye.classList.toggle("is-off", !obj.visible);
+            }
+            return;
+        }
+        const row = event.target.closest("[data-preview-target]");
+        if (row) {
+            selectPreviewObject(row, row.dataset.previewTarget);
+        }
+    };
+    treeEl.addEventListener("click", activate);
+    treeEl.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+            activate(event);
+        }
+    });
 }
 
 function renderExplorer() {
@@ -2478,7 +3052,8 @@ function renderExplorer() {
             `${simulatedVertices(g)} v`,
             "player",
             0,
-            flippedWarning(g)
+            flippedWarning(g),
+            g.name
         );
 
         const extras = extrasByPart.get(g.part) || extrasByPart.get(g.name) || [];
@@ -2489,7 +3064,8 @@ function renderExplorer() {
                 `${extra.vertices} v · ${t("explorerExtra")}`,
                 "extra",
                 1,
-                flippedWarning(extra)
+                flippedWarning(extra),
+                extra.name
             );
         }
 
@@ -2501,7 +3077,8 @@ function renderExplorer() {
                 `${h.vertices} v`,
                 "handle",
                 1,
-                flippedWarning(h)
+                flippedWarning(h),
+                h.name
             );
         }
     }
@@ -2513,7 +3090,8 @@ function renderExplorer() {
             `${h.vertices} v`,
             "handle",
             0,
-            flippedWarning(h)
+            flippedWarning(h),
+            h.name
         );
     }
 
@@ -2524,7 +3102,8 @@ function renderExplorer() {
             `${g.vertices} v · ${t("explorerExtra")}`,
             "extra",
             0,
-            flippedWarning(g)
+            flippedWarning(g),
+            g.name
         );
     }
 
@@ -2534,7 +3113,8 @@ function renderExplorer() {
             `${g.vertices} v`,
             "other",
             0,
-            flippedWarning(g)
+            flippedWarning(g),
+            g.name
         );
     }
 
@@ -2547,6 +3127,7 @@ function renderExplorer() {
     }
 
     treeEl.innerHTML = html || `<div class="explorer-empty">${t("explorerEmpty")}</div>`;
+    wireExplorerInteractions(treeEl);
     if (countEl) countEl.textContent = `${groups.length}`;
 }
 
@@ -3106,6 +3687,12 @@ dropdownItems.forEach((item) => {
 
         event.stopPropagation();
 
+        if (item.dataset.separate !== undefined) {
+            const separateEl = document.getElementById("separateAssets");
+            if (separateEl) {
+                separateEl.checked = item.dataset.separate === "1";
+            }
+        }
         setSelectedFormat(item.dataset.format);
         closeDropdown();
 
@@ -3281,6 +3868,7 @@ async function downloadZip() {
     document.body.appendChild(link);
 
     link.click();
+    showToast("success", t("toastExportDone", { format: "OBJ" }));
 
     link.remove();
 
@@ -3311,13 +3899,16 @@ async function downloadConverted(format) {
 
     const convertUrl = `${BACKEND_URL}/api/roblox/convert/${encodeURIComponent(currentUserId)}/${format}`;
 
+    const customExportName =
+        (document.getElementById("exportName")?.value || "").trim();
+
     const params = buildConversionParams({
         rig,
         separate,
         subdivision,
         moreJoints,
         bendAccessories,
-        name: currentDisplayName
+        name: customExportName || currentDisplayName
     });
     const qs = params.toString();
     const url = qs ? `${convertUrl}?${qs}` : convertUrl;
@@ -3351,7 +3942,11 @@ async function downloadConverted(format) {
     const objUrl = URL.createObjectURL(blob);
 
     // Download filename uses the Roblox username: {username}_{user_id}.{ext}
-    const safeUsername = sanitizeExportName(currentUsername || currentDisplayName, "Avarixen");
+    // (or the custom export name from Advanced Options when provided).
+    const safeUsername = sanitizeExportName(
+        customExportName || currentUsername || currentDisplayName,
+        "Avarixen"
+    );
 
     // Separate mode returns a ZIP instead of a bare model file.
     let ext = format;
@@ -3367,6 +3962,7 @@ async function downloadConverted(format) {
 
     setTimeout(() => URL.revokeObjectURL(objUrl), 1000);
     setStatus("statusDownloaded");
+    showToast("success", t("toastExportDone", { format: format.toUpperCase() }));
 }
 
 
@@ -3415,17 +4011,38 @@ if (typeof IntersectionObserver !== "undefined") {
     viewerObserver.observe(viewer);
 }
 
-function animate() {
+let debugFpsEma = 60;
+let lastFrameTimestamp = null;
+let lastDebugStatsAt = 0;
+
+function animate(timestamp) {
 
     requestAnimationFrame(animate);
 
     if (!viewerVisible) {
+        lastFrameTimestamp = timestamp || null;
         return;
     }
+
+    if (typeof timestamp === "number" && lastFrameTimestamp !== null) {
+        const delta = timestamp - lastFrameTimestamp;
+        if (delta > 0) {
+            debugFpsEma = debugFpsEma * 0.9 + (1000 / delta) * 0.1;
+        }
+    }
+    lastFrameTimestamp = typeof timestamp === "number" ? timestamp : null;
 
     controls.update();
 
     renderer.render(scene, camera);
+
+    const debugPanel = document.getElementById("debugPanel");
+    if (debugPanel && !debugPanel.hidden && timestamp - lastDebugStatsAt > 250) {
+        lastDebugStatsAt = timestamp;
+        const fpsEl = document.getElementById("dbgFps");
+        if (fpsEl) fpsEl.textContent = String(Math.round(debugFpsEma));
+        updateDebugStats();
+    }
 
 }
 
@@ -3448,6 +4065,202 @@ if (flipWarningButton) {
 }
 
 updateViewerDiagnostics();
+
+// ===== Redesigned shell wiring: sidebar, views, dev mode, changelog,
+// settings defaults, camera presets, and the debug panel. =====
+{
+    const backdropEl = document.getElementById("sidebarBackdrop");
+    const syncBackdrop = () => {
+        if (backdropEl) {
+            backdropEl.hidden = !(
+                document.body.classList.contains("sidebar-open") &&
+                window.innerWidth < 960
+            );
+        }
+    };
+    // Desktop starts with the sidebar open; mobile starts closed.
+    if (window.innerWidth >= 960) {
+        document.body.classList.add("sidebar-open");
+    }
+    syncBackdrop();
+    const setSidebarOpen = (open) => {
+        document.body.classList.toggle("sidebar-open", open);
+        syncBackdrop();
+        requestAnimationFrame(resizeViewer);
+    };
+    document.getElementById("sidebarToggle")?.addEventListener("click", () => {
+        setSidebarOpen(!document.body.classList.contains("sidebar-open"));
+    });
+    document.getElementById("sidebarCollapse")?.addEventListener("click", () => {
+        setSidebarOpen(false);
+    });
+    backdropEl?.addEventListener("click", () => setSidebarOpen(false));
+    window.addEventListener("resize", syncBackdrop);
+
+    const activateView = (viewName) => {
+        document.querySelectorAll(".app-view").forEach((section) => {
+            section.hidden = section.id !== `view-${viewName}`;
+        });
+        document.querySelectorAll(".nav-item[data-view]").forEach((item) => {
+            item.classList.toggle("is-active", item.dataset.view === viewName);
+        });
+        if (window.innerWidth < 960) {
+            setSidebarOpen(false);
+        }
+        window.scrollTo({ top: 0 });
+    };
+    document.querySelectorAll(".nav-item[data-view]").forEach((item) => {
+        item.addEventListener("click", () => activateView(item.dataset.view));
+    });
+    document.querySelectorAll("[data-open-settings]").forEach((el) => {
+        el.addEventListener("click", () => activateView("settings"));
+    });
+
+    // Developer Mode (?dev=1 session override, else stored preference).
+    let storedDev = null;
+    try {
+        storedDev = localStorage.getItem(DEV_MODE_KEY);
+    } catch {
+        storedDev = null;
+    }
+    let devMode = resolveDevMode({ search: location.search, stored: storedDev });
+    const devToggleEl = document.getElementById("devModeToggle");
+    const applyDevMode = () => {
+        const locked = document.getElementById("communityLocked");
+        const content = document.getElementById("communityContent");
+        if (locked) locked.hidden = devMode;
+        if (content) content.hidden = !devMode;
+        if (devToggleEl) devToggleEl.checked = devMode;
+    };
+    applyDevMode();
+    devToggleEl?.addEventListener("change", () => {
+        devMode = devToggleEl.checked;
+        try {
+            localStorage.setItem(DEV_MODE_KEY, serializeDevMode(devMode));
+        } catch {
+            // Storage unavailable; the toggle still applies for this session.
+        }
+        applyDevMode();
+    });
+
+    // Settings: custom API base URL (applies on reload), export defaults.
+    const apiBaseInput = document.getElementById("settingsApiBaseUrl");
+    if (apiBaseInput) {
+        apiBaseInput.value = storedApiBaseUrl || "";
+    }
+    document.getElementById("applyApiBaseUrl")?.addEventListener("click", () => {
+        try {
+            const value = (apiBaseInput?.value || "").trim();
+            if (value) {
+                localStorage.setItem("aae_api_base_url", value);
+            } else {
+                localStorage.removeItem("aae_api_base_url");
+            }
+        } catch {
+            // Storage unavailable; reload keeps the built-in default.
+        }
+        location.reload();
+    });
+    const defaultSubdivEl = document.getElementById("settingsDefaultSubdivision");
+    const defaultRigEl = document.getElementById("settingsDefaultRig");
+    try {
+        const storedSubdiv = localStorage.getItem("aae_default_subdivision");
+        if (storedSubdiv !== null && defaultSubdivEl) {
+            defaultSubdivEl.value = storedSubdiv;
+            const meshQualityEl = document.getElementById("meshQuality");
+            if (meshQualityEl) meshQualityEl.value = storedSubdiv;
+        }
+        const storedRig = localStorage.getItem("aae_default_rig");
+        if (storedRig !== null && defaultRigEl) {
+            defaultRigEl.checked = storedRig === "1";
+            const autoRigEl = document.getElementById("autoRig");
+            if (autoRigEl) autoRigEl.checked = storedRig === "1";
+        }
+    } catch {
+        // Storage unavailable; built-in defaults apply.
+    }
+    defaultSubdivEl?.addEventListener("change", () => {
+        try {
+            localStorage.setItem("aae_default_subdivision", defaultSubdivEl.value);
+        } catch { /* session-only */ }
+        const meshQualityEl = document.getElementById("meshQuality");
+        if (meshQualityEl) {
+            meshQualityEl.value = defaultSubdivEl.value;
+            applyForcedMeshQuality();
+        }
+    });
+    defaultRigEl?.addEventListener("change", () => {
+        try {
+            localStorage.setItem("aae_default_rig", defaultRigEl.checked ? "1" : "0");
+        } catch { /* session-only */ }
+        const autoRigEl = document.getElementById("autoRig");
+        if (autoRigEl) {
+            autoRigEl.checked = defaultRigEl.checked;
+            updateOptionVisibility();
+        }
+    });
+
+    // Changelog modal: shown once per APP_CHANGELOG_VERSION.
+    const changelogModal = document.getElementById("changelogModal");
+    const openChangelog = () => {
+        if (changelogModal) changelogModal.hidden = false;
+    };
+    const closeChangelog = () => {
+        if (changelogModal) changelogModal.hidden = true;
+        try {
+            localStorage.setItem("aae_changelog_version", APP_CHANGELOG_VERSION);
+        } catch { /* session-only */ }
+    };
+    document.getElementById("changelogDismiss")?.addEventListener("click", closeChangelog);
+    document.getElementById("settingsChangelogBtn")?.addEventListener("click", openChangelog);
+    document.getElementById("footerChangelogBtn")?.addEventListener("click", openChangelog);
+    let storedChangelogVersion = null;
+    try {
+        storedChangelogVersion = localStorage.getItem("aae_changelog_version");
+    } catch {
+        storedChangelogVersion = null;
+    }
+    if (shouldShowChangelog(storedChangelogVersion)) {
+        openChangelog();
+    }
+
+    // Camera preset buttons.
+    document.querySelectorAll("[data-camera-preset]").forEach((button) => {
+        button.addEventListener("click", () => {
+            applyCameraPreset(button.dataset.cameraPreset);
+        });
+    });
+
+    // Debug panel toggles.
+    const debugToggleEl = document.getElementById("debugToggle");
+    const debugPanelEl = document.getElementById("debugPanel");
+    debugToggleEl?.addEventListener("click", () => {
+        const opening = debugPanelEl.hidden;
+        debugPanelEl.hidden = !opening;
+        debugToggleEl.setAttribute("aria-expanded", String(opening));
+    });
+    document.getElementById("debugGrid")?.addEventListener("change", (event) => {
+        gridHelper.visible = event.target.checked;
+    });
+    document.getElementById("debugWireframe")?.addEventListener("change", (event) => {
+        if (!currentModel) return;
+        currentModel.traverse((obj) => {
+            if (obj.isMesh) {
+                const materials = Array.isArray(obj.material) ? obj.material : [obj.material];
+                for (const material of materials) {
+                    if (material) material.wireframe = event.target.checked;
+                }
+            }
+        });
+    });
+    document.getElementById("debugBBox")?.addEventListener("change", () => {
+        updateBoundingBoxHelper();
+    });
+    document.getElementById("debugAutoRotate")?.addEventListener("change", (event) => {
+        controls.autoRotate = event.target.checked;
+        controls.autoRotateSpeed = 2.0;
+    });
+}
 
 setLanguage(getCurrentLang());
 
