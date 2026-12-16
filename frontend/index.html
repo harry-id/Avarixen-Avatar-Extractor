@@ -242,14 +242,19 @@
             color: #f87171;
         }
 
-        .viewer-tools {
+        .viewer-hud {
             position: absolute;
             top: 12px;
             right: 12px;
             z-index: 10;
             display: flex;
-            flex-direction: column;
-            align-items: flex-end;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .viewer-tools {
+            display: flex;
+            align-items: center;
             gap: 8px;
         }
 
@@ -612,81 +617,6 @@
             max-width: 720px;
         }
 
-        /* About / SEO content section */
-        .info {
-            margin-top: 14px;
-            padding-top: 12px;
-            border-top: 1px solid #30394d;
-            color: #aab4c8;
-        }
-
-        .info > summary {
-            width: fit-content;
-            font-size: 13px;
-            color: #8b96ab;
-            cursor: pointer;
-            transition: color 0.15s ease;
-        }
-
-        .info > summary:hover {
-            color: #aab4c8;
-        }
-
-        .info-body {
-            padding-top: 14px;
-        }
-
-        .info h2 {
-            margin: 0 0 10px;
-            font-size: 18px;
-            color: #fff;
-        }
-
-        .info h2:not(:first-child) {
-            margin-top: 26px;
-        }
-
-        .info p {
-            margin: 0 0 12px;
-            line-height: 1.7;
-        }
-
-        .info-list {
-            margin: 0 0 12px;
-            padding-left: 20px;
-            line-height: 1.7;
-        }
-
-        .info-list li {
-            margin-bottom: 6px;
-        }
-
-        .info .faq {
-            display: flex;
-            flex-direction: column;
-            gap: 8px;
-        }
-
-        .info .faq details {
-            background: #191e2b;
-            border: 1px solid #30394d;
-            border-radius: 8px;
-            padding: 10px 14px;
-        }
-
-        .info .faq summary {
-            cursor: pointer;
-            color: #fff;
-            font-weight: bold;
-            font-size: 14px;
-        }
-
-        .info .faq details p {
-            margin: 8px 0 0;
-            font-size: 14px;
-            line-height: 1.6;
-        }
-
         @media (max-width: 900px) {
             .viewer-layout {
                 flex-direction: column;
@@ -812,9 +742,12 @@
                 height: 380px;
             }
 
-            .viewer-tools {
+            .viewer-hud {
                 top: 8px;
                 right: 8px;
+            }
+
+            .viewer-tools {
                 gap: 6px;
             }
 
@@ -830,10 +763,6 @@
 
             .brand-desc {
                 font-size: 12px;
-            }
-
-            .info h2 {
-                font-size: 16px;
             }
         }
 
@@ -882,7 +811,7 @@
         #sidebar {
             position: fixed;
             top: 0; left: 0; bottom: 0;
-            width: 232px;
+            width: 240px;
             background: var(--aae-panel);
             border-right: 1px solid var(--aae-border);
             transform: translateX(-100%);
@@ -904,9 +833,20 @@
         .sidebar-brand { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin-bottom: 16px; }
         .sidebar-brand h1 { font-size: 20px; margin: 0; }
         .sidebar-brand p { margin: 4px 0 0; font-size: 12px; color: var(--aae-muted); }
+        .sidebar-brand-title { display: flex; align-items: center; gap: 8px; }
+        .beta-badge {
+            font-size: 10px; font-family: ui-monospace, "SF Mono", Menlo, monospace;
+            color: var(--aae-muted); border: 1px solid var(--aae-border);
+            border-radius: 999px; padding: 1px 7px; white-space: nowrap;
+        }
+        .sidebar-bottom {
+            margin-top: auto;
+            display: flex;
+            flex-direction: column;
+            gap: 4px;
+        }
 
         .sidebar-nav { display: flex; flex-direction: column; gap: 4px; }
-        .sidebar-spacer { flex: 1; min-height: 16px; }
 
         .nav-item {
             display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -928,8 +868,9 @@
         .sidebar-lang select { width: 100%; margin-top: 6px; }
 
         @media (min-width: 960px) {
+            .mobile-topbar { display: none; }
             body.sidebar-open .app-main,
-            body.sidebar-open .footer { margin-left: 232px; }
+            body.sidebar-open .footer { margin-left: 240px; }
         }
         .app-main, .footer { transition: margin-left .25s ease; }
 
@@ -991,7 +932,6 @@
         .camera-presets button:hover { color: var(--aae-text); background: var(--aae-hover); }
 
         .debug-toggle {
-            position: absolute; top: 10px; right: 10px; z-index: 6;
             background: rgba(17, 17, 20, .85); color: var(--aae-muted);
             border: 1px solid var(--aae-border); border-radius: 6px;
             padding: 4px 10px; font-size: 12px; cursor: pointer;
@@ -1000,7 +940,7 @@
         .debug-toggle:hover { color: var(--aae-text); }
 
         .debug-panel {
-            position: absolute; top: 44px; right: 10px; z-index: 6;
+            position: absolute; top: 48px; right: 12px; z-index: 6;
             background: rgba(17, 17, 20, .94);
             border: 1px solid var(--aae-border); border-radius: 8px;
             padding: 10px 12px; min-width: 190px;
@@ -1037,14 +977,9 @@
 
         /* Footer */
         .footer { background: var(--aae-panel); border-top: 1px solid var(--aae-border); }
-        .footer-meta { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; justify-content: center; padding-top: 6px; }
+        .footer-meta { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; justify-content: flex-start; padding-top: 6px; }
         .app-version { font-family: ui-monospace, Menlo, monospace; font-size: 12px; color: var(--aae-muted); }
-        .footer-link-button {
-            background: transparent; border: none; color: var(--aae-muted);
-            text-decoration: underline; cursor: pointer; font-size: 13px; padding: 0;
-        }
-        .footer-link-button:hover { color: var(--aae-text); }
-        .footer-disclaimer { font-size: 12px; color: var(--aae-muted); text-align: center; padding: 0 16px; }
+        .footer-disclaimer { font-size: 12px; color: var(--aae-muted); text-align: left; padding: 0; }
 
         /* Changelog modal */
         .modal-backdrop {
@@ -1098,7 +1033,10 @@
 <aside id="sidebar" aria-label="Primary">
     <div class="sidebar-brand">
         <div class="sidebar-brand-text">
-            <h1 data-i18n="appTitle">Avarixen</h1>
+            <div class="sidebar-brand-title">
+                <h1 data-i18n="appTitle">Avarixen</h1>
+                <span class="beta-badge" data-i18n="betaBadge">Beta</span>
+            </div>
             <p data-i18n="appSubtitle">Roblox Avatar Downloader &amp; 3D Exporter</p>
         </div>
         <button type="button" id="sidebarCollapse" class="icon-button" aria-label="Collapse sidebar" title="Collapse">«</button>
@@ -1111,25 +1049,26 @@
             <span data-i18n="navUserLookup">User Lookup</span>
             <span class="nav-badge" data-i18n="wipBadge">WIP</span>
         </button>
-        <button type="button" class="nav-item" data-view="community">
+        <button type="button" class="nav-item" data-view="community" id="communityNav">
             <span data-i18n="navCommunity">Community Assets</span>
             <span class="nav-badge" id="communityBadge" data-i18n="devOnlyBadge">Dev Only</span>
         </button>
     </nav>
-    <div class="sidebar-spacer"></div>
-    <div class="lang-selector sidebar-lang">
-        <label for="langSelector" data-i18n="languageLabel">Language / Bahasa:</label>
-        <select id="langSelector">
-            <option value="id">Indonesia</option>
-            <option value="en">English</option>
-        </select>
+    <div class="sidebar-bottom">
+        <div class="lang-selector sidebar-lang">
+            <label for="langSelector" data-i18n="languageLabel">Language / Bahasa:</label>
+            <select id="langSelector">
+                <option value="id">Indonesia</option>
+                <option value="en">English</option>
+            </select>
+        </div>
+        <nav class="sidebar-nav sidebar-nav-bottom" aria-label="Bottom">
+            <button class="nav-item" data-view="settings">
+                <span data-i18n="navSettings">Settings</span>
+                <span class="nav-badge" data-i18n="wipBadge">WIP</span>
+            </button>
+        </nav>
     </div>
-    <nav class="sidebar-nav sidebar-nav-bottom" aria-label="Bottom">
-        <button type="button" class="nav-item" data-view="settings">
-            <span data-i18n="navSettings">Settings</span>
-            <span class="nav-badge" data-i18n="wipBadge">WIP</span>
-        </button>
-    </nav>
 </aside>
 <div id="sidebarBackdrop" hidden></div>
 
@@ -1155,6 +1094,7 @@
     <div class="viewer-layout">
         <div id="viewer">
             <div id="accountInfo"></div>
+            <div id="viewerHud" class="viewer-hud">
             <div class="viewer-tools">
                 <label class="viewer-toggle disabled" id="backfaceCullingToggle"
                        data-i18n-title="viewerBackfaceCullingHint"
@@ -1177,6 +1117,7 @@
                 <button type="button" data-camera-preset="reset" data-i18n="cameraReset">Reset</button>
             </div>
             <button type="button" id="debugToggle" class="debug-toggle" aria-expanded="false" aria-controls="debugPanel" data-i18n="debugPanel">Debug</button>
+            </div>
             <div id="debugPanel" class="debug-panel" hidden>
                 <div class="debug-row"><span data-i18n="debugFps">FPS</span><strong id="dbgFps">–</strong></div>
                 <div class="debug-row"><span data-i18n="debugTriangles">Triangles</span><strong id="dbgTriangles">–</strong></div>
@@ -1287,59 +1228,6 @@
         </div>
     </details>
 
-    <details class="info">
-        <summary data-i18n="aboutWebsite">About Website</summary>
-        <div class="info-body">
-        <h2 data-i18n="aboutTitle">About Avarixen</h2>
-        <p data-i18n="aboutBody">Avarixen is a free, browser-based Roblox avatar downloader and 3D exporter. Enter a Roblox username to retrieve the avatar, preview it in interactive 3D, inspect its mesh hierarchy, and export it to OBJ, FBX, GLB, or glTF for 3D modeling and animation workflows.</p>
-
-        <h2 data-i18n="featuresTitle">Features</h2>
-        <ul class="info-list">
-            <li data-i18n="featRetrieve">Retrieve any Roblox avatar by username and view its 3D model.</li>
-            <li data-i18n="featPreview">Interactive 3D preview with orbit, pan, and zoom.</li>
-            <li data-i18n="featInspect">Model hierarchy inspection — browse body parts and accessories.</li>
-            <li data-i18n="featSeparate">Separate asset handling — export textures and buffers as external files in a ZIP.</li>
-            <li data-i18n="featExport">Export to OBJ, FBX, GLB, and glTF formats.</li>
-            <li data-i18n="featRig">Experimental R6/R15 auto-rigging, with optional extra joints for R6.</li>
-            <li data-i18n="featMesh">Mesh subdivision quality presets from Minimal to Extreme.</li>
-        </ul>
-
-        <h2 data-i18n="workflowsTitle">Supported workflows</h2>
-        <p data-i18n="workflowsBody">Exports are tested with Blender 3.6 and Prisma3D 3.3.5. Import the downloaded OBJ, GLB, glTF, or FBX file into your preferred 3D application for modeling, rigging, and animation.</p>
-
-        <h2 data-i18n="faqTitle" hidden>Frequently Asked Questions</h2>
-        <div class="faq" hidden>
-            <details>
-                <summary data-i18n="faq1q">How do I download my Roblox avatar as a 3D model?</summary>
-                <p data-i18n="faq1a">Enter your Roblox username, wait for the 3D preview to load, then use the download button. The main button downloads an OBJ (ZIP) bundle; the arrow menu offers GLB, glTF, and FBX.</p>
-            </details>
-            <details>
-                <summary data-i18n="faq2q">Can I export Roblox avatars to FBX?</summary>
-                <p data-i18n="faq2a">Yes. Choose FBX from the download menu. Avarixen produces a binary FBX 7.4 file, optionally rigged and with separate textures in a ZIP.</p>
-            </details>
-            <details>
-                <summary data-i18n="faq3q">Can I use Avarixen with Blender?</summary>
-                <p data-i18n="faq3a">Yes. Blender imports OBJ, FBX, GLB, and glTF directly (File ▸ Import). Exports are tested with Blender 3.6.</p>
-            </details>
-            <details>
-                <summary data-i18n="faq4q">Can I import exported avatars into Prisma3D?</summary>
-                <p data-i18n="faq4a">Yes. Prisma3D can import OBJ, FBX, GLB, and glTF exports. Tested with Prisma3D 3.3.5.</p>
-            </details>
-            <details>
-                <summary data-i18n="faq5q">Does Avarixen support R6 and R15?</summary>
-                <p data-i18n="faq5a">Yes. Avarixen detects the avatar type and supports both R6 and R15 rigs. R6 also offers an optional "More joints" mode for extra bones.</p>
-            </details>
-            <details>
-                <summary data-i18n="faq6q">Do I need to install anything?</summary>
-                <p data-i18n="faq6a">No. Avarixen runs entirely in your browser. The hosted demo needs no installation — just open the website.</p>
-            </details>
-            <details>
-                <summary data-i18n="faq7q">Can I host Avarixen locally?</summary>
-                <p data-i18n="faq7a">Yes. The project runs on Node.js 18+. Clone the repository, install dependencies, configure the Roblox API key, then start the backend and frontend. See the README for setup steps.</p>
-            </details>
-        </div>
-        </div>
-    </details>
 
 </section>
 
@@ -1423,7 +1311,7 @@
             <span id="apiStatusText">API Online</span>
         </span>
         <span id="appVersion" class="app-version"></span>
-        <button type="button" id="footerChangelogBtn" class="footer-link-button" data-i18n="settingsViewChangelog">View Changelog</button>
+        <button type="button" id="footerChangelogBtn" class="api-status" data-i18n="settingsViewChangelog">View Changelog</button>
     </div>
     <p class="footer-disclaimer" data-i18n="footerDisclaimer">Avarixen is not affiliated with Roblox Corporation. Roblox is a trademark of Roblox Corporation.</p>
     <p class="copyright">
@@ -4164,8 +4052,10 @@ updateViewerDiagnostics();
     const applyDevMode = () => {
         const locked = document.getElementById("communityLocked");
         const content = document.getElementById("communityContent");
+        const communityNav = document.getElementById("communityNav");
         if (locked) locked.hidden = devMode;
         if (content) content.hidden = !devMode;
+        if (communityNav) communityNav.hidden = !devMode;
         if (devToggleEl) devToggleEl.checked = devMode;
     };
     applyDevMode();

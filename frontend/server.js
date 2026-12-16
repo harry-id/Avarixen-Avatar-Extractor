@@ -31,7 +31,8 @@ const FRONTEND_MODULES = [
     "format-support",
     "naming",
     "convert-params",
-    "i18n"
+    "i18n",
+    "ui-helpers"
 ];
 
 for (const moduleName of FRONTEND_MODULES) {
