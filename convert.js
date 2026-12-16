@@ -311,7 +311,7 @@ module.exports = function (app, options = {}) {
             });
         }
 
-        const assetDir = path.join(__dirname, "../downloads", userId);
+        const assetDir = path.join(__dirname, "downloads", userId);
 
         try {
             await fs.access(path.join(assetDir, "avatar.obj"));
@@ -443,7 +443,7 @@ module.exports = function (app, options = {}) {
                 ? false
                 : parseBool(req.query.bendAccessories);
 
-        const assetDir = path.join(__dirname, "../downloads", userId);
+        const assetDir = path.join(__dirname, "downloads", userId);
         const objPath = path.join(assetDir, "avatar.obj");
 
         // Fail fast when this user's cache is already locked (a download or

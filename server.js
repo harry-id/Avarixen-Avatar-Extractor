@@ -48,7 +48,7 @@ const {
 const { getClientIp } = require("./client-identity");
 
 const app = express();
-const PORT = process.env.PORT || 3000;
+const PORT = process.env.PORT || process.env.SERVER_PORT || 3000;
 const HOST = resolveHost(process.env.HOST);
 const isProduction = process.env.NODE_ENV === "production";
 
@@ -229,7 +229,7 @@ if (logRequests) {
 // Serve cached avatar files (OBJ/MTL/textures) for the 3D preview and the
 // client-side OBJ download. In production this lets the GitHub Pages frontend
 // load assets from the API origin (api.harrycore.web.id).
-const downloadsDir = path.join(__dirname, "../downloads");
+const downloadsDir = path.join(__dirname, "downloads");
 
 // Revalidate assets (no-cache) so re-downloaded avatars aren't served stale;
 // short max-age keeps repeat loads fast.

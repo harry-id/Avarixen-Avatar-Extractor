@@ -15,7 +15,7 @@ const { ConversionPool } = require("../worker/conversion-pool");
 const { withUserLock } = require("../user-lock");
 
 const USER_ID = String(9_910_000_000 + Math.floor(Math.random() * 100000));
-const DOWNLOADS_DIR = path.join(__dirname, "../../downloads");
+const DOWNLOADS_DIR = path.join(__dirname, "../downloads");
 const USER_DIR = path.join(DOWNLOADS_DIR, USER_ID);
 
 function makeTestPool(overrides = {}) {
