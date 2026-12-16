@@ -1274,6 +1274,13 @@
                 <span id="bendAutoHint" class="auto-hint" data-i18n="bendAutoDetected" hidden>Auto-detected: layered clothing</span>
             </label>
             <label class="option-checkbox">
+                <span data-i18n="splitModeLabel">Split body parts</span>
+                <select id="splitMode">
+                    <option value="separate" data-i18n="splitModeSeparate">Separate assets (separate)</option>
+                    <option value="compat" data-i18n="splitModeCompat">Legacy compatible (compat)</option>
+                </select>
+            </label>
+            <label class="option-checkbox">
                 <span data-i18n="exportFilenameLabel">Custom export filename</span>
                 <input type="text" id="exportName" data-i18n-placeholder="exportFilenamePlaceholder" placeholder="Auto (@username)" autocomplete="off">
             </label>
@@ -3777,9 +3784,15 @@ async function downloadZip() {
     const assetPath =
         `${BACKEND_URL}/assets/${encodeURIComponent(currentUserId)}/`;
 
-    const safeName = sanitizeExportName(currentDisplayName, "Avarixen");
+    const customExportName =
+        (document.getElementById("exportName")?.value || "").trim();
+    const safeName = sanitizeExportName(
+        customExportName || currentDisplayName,
+        "Avarixen"
+    );
     const baseName = safeName.toLowerCase();
     // Download filename uses the Roblox username: {username}_{user_id}.zip
+    // (or the custom export name when one was provided).
     const safeUsername = sanitizeExportName(currentUsername || currentDisplayName, "Avarixen");
 
     // Prefer the exact file list the download endpoint reported. The old HEAD
@@ -3863,7 +3876,9 @@ async function downloadZip() {
 
     link.href = url;
 
-    link.download = `${safeUsername}_${currentUserId}.zip`;
+    link.download = customExportName
+        ? `${safeName}_${currentUserId}.zip`
+        : `${safeUsername}_${currentUserId}.zip`;
 
     document.body.appendChild(link);
 
@@ -3885,8 +3900,14 @@ async function downloadConverted(format) {
     const rig = document.getElementById("autoRig").checked;
 
     // Separate assets: keep body parts as objects and bundle the model with
-    // external texture/buffer files in one ZIP.
-    const separate = document.getElementById("separateAssets").checked;
+    // external texture/buffer files in one ZIP. The advanced "Split mode"
+    // chooses between the modern `separate` parameter and the legacy `compat`
+    // alias (both split, but older backends only know `compat`).
+    const separateEl = document.getElementById("separateAssets");
+    const splitModeEl = document.getElementById("splitMode");
+    const separate = Boolean(separateEl && separateEl.checked);
+    const compat = separate &&
+        Boolean(splitModeEl && splitModeEl.value === "compat");
 
     const subdivision = Number(document.getElementById("meshQuality").value) || 0;
     const moreJoints =
@@ -3905,6 +3926,7 @@ async function downloadConverted(format) {
     const params = buildConversionParams({
         rig,
         separate,
+        compat,
         subdivision,
         moreJoints,
         bendAccessories,
@@ -4096,6 +4118,20 @@ updateViewerDiagnostics();
     });
     backdropEl?.addEventListener("click", () => setSidebarOpen(false));
     window.addEventListener("resize", syncBackdrop);
+
+    // Follow the 960px breakpoint: desktop opens the sidebar by default,
+    // mobile starts with it closed (slide-over drawer).
+    const desktopQuery = window.matchMedia("(min-width: 960px)");
+    const handleDesktopChange = (event) => {
+        document.body.classList.toggle("sidebar-open", event.matches);
+        syncBackdrop();
+        requestAnimationFrame(resizeViewer);
+    };
+    if (typeof desktopQuery.addEventListener === "function") {
+        desktopQuery.addEventListener("change", handleDesktopChange);
+    } else if (typeof desktopQuery.addListener === "function") {
+        desktopQuery.addListener(handleDesktopChange);
+    }
 
     const activateView = (viewName) => {
         document.querySelectorAll(".app-view").forEach((section) => {

@@ -17,6 +17,7 @@ All notable changes to Avarixen Avatar Extractor are documented here.
 
 ### Changed
 - The frontend now cancels superseded user-lookup, download, parts, and convert requests when a newer operation starts (in addition to the existing timeout and stale-response guards). Intentional cancellations are silent; a real timeout still shows its error. `AbortSignal.any` is feature-detected with a manual fallback when unavailable.
+- Advanced Options exposes a split-mode selector (`separate` vs the legacy `compat` alias), and custom export filenames also rename the OBJ/MTL pair inside client-side OBJ ZIPs. The sidebar follows the 960px breakpoint (open by default on desktop, closed with a slide-over drawer on mobile).
 
 ### Fixed
 - `DOWNLOADS_TTL_HOURS=0` now disables the cache age sweep (previously it fell back to the 24-hour default).

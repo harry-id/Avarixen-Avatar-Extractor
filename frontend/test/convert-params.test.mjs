@@ -17,6 +17,21 @@ test("separate enables separate assets", () => {
     const params = buildConversionParams({ separate: true });
 
     assert.equal(params.get("separate"), "1");
+    assert.equal(params.get("compat"), null);
+});
+
+test("compat sends the legacy alias when separate is off", () => {
+    const params = buildConversionParams({ compat: true });
+
+    assert.equal(params.get("compat"), "1");
+    assert.equal(params.get("separate"), null);
+});
+
+test("separate takes precedence over the compat alias", () => {
+    const params = buildConversionParams({ separate: true, compat: true });
+
+    assert.equal(params.get("separate"), "1");
+    assert.equal(params.get("compat"), null);
 });
 
 test("subdivision is only sent when above zero", () => {
