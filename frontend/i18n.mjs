@@ -164,13 +164,6 @@ export const LANG = {
         footerDisclaimer: "Avarixen tidak berafiliasi dengan Roblox Corporation. Roblox adalah merek dagang Roblox Corporation.",
         exportFilenameLabel: "Nama berkas ekspor khusus",
         exportFilenamePlaceholder: "Otomatis (@username)",
-        splitModeLabel: "Pemisahan bagian tubuh",
-        splitModeSeparate: "Aset terpisah (separate)",
-        splitModeCompat: "Kompatibilitas lama (compat)",
-        formatGltfEmbedded: "Unduh glTF (Tertanam)",
-        formatGltfSeparate: "Unduh glTF (ZIP Terpisah)",
-        formatFbxBinary: "Unduh FBX (Biner)",
-        formatFbxSeparate: "Unduh FBX + Tekstur (ZIP)",
         formatObjZip: "Unduh OBJ (ZIP)"
     },
     en: {
@@ -334,13 +327,6 @@ export const LANG = {
         footerDisclaimer: "Avarixen is not affiliated with Roblox Corporation. Roblox is a trademark of Roblox Corporation.",
         exportFilenameLabel: "Custom export filename",
         exportFilenamePlaceholder: "Auto (@username)",
-        splitModeLabel: "Split body parts",
-        splitModeSeparate: "Separate assets (separate)",
-        splitModeCompat: "Legacy compatible (compat)",
-        formatGltfEmbedded: "Download glTF (Embedded)",
-        formatGltfSeparate: "Download glTF (Separate ZIP)",
-        formatFbxBinary: "Download FBX (Binary)",
-        formatFbxSeparate: "Download FBX + Textures (ZIP)",
         formatObjZip: "Download OBJ (ZIP)"
     }
 };

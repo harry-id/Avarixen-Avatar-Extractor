@@ -469,7 +469,7 @@
         .options {
             display: flex;
             flex-wrap: wrap;
-            gap: 16px;
+            gap: 12px;
             margin-top: 12px;
             padding: 0;
             background: transparent;
@@ -502,8 +502,6 @@
 
         .advanced {
             margin-top: 12px;
-            border-top: 1px solid #30394d;
-            padding-top: 10px;
         }
 
         .advanced summary {
@@ -514,19 +512,17 @@
         }
 
         .advanced-body {
-            display: flex;
-            flex-wrap: wrap;
-            align-items: center;
-            gap: 16px;
-            margin-top: 10px;
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            gap: 12px;
+            padding: 12px 14px;
+            margin-top: 0;
+            border-top: 1px solid var(--aae-border);
         }
 
-        .advanced select {
-            background: #191e2b;
-            color: #fff;
-            border: 1px solid #39445c;
-            border-radius: 6px;
-            padding: 6px 10px;
+        .advanced-body select,
+        .advanced-body input[type="text"] {
+            height: 36px;
             font-size: 13px;
         }
 
@@ -630,28 +626,6 @@
             }
         }
 
-        .status {
-            position: absolute;
-            bottom: 12px;
-            left: 12px;
-            z-index: 5;
-            max-width: calc(100% - 24px);
-            padding: 0;
-            background: none;
-            border: none;
-            color: #aab4c8;
-            font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
-            font-size: 12px;
-            line-height: 1.5;
-            pointer-events: none;
-            white-space: pre-wrap;
-            word-break: break-word;
-        }
-
-        .status.is-error {
-            color: #f44336;
-        }
-
         .controls {
             display: flex;
             flex-wrap: wrap;
@@ -719,11 +693,6 @@
             background: #202738;
         }
 
-        .dropdown-content button.selected::before {
-            content: "✓ ";
-            color: #4285f4;
-        }
-
         .dropdown-content button.disabled {
             opacity: 0.5;
             cursor: not-allowed;
@@ -783,18 +752,6 @@
             font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
         }
 
-        /* Non-sticky slim top bar (all viewports) */
-        .mobile-topbar {
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            padding: 8px 14px;
-            background: var(--aae-panel);
-            border-bottom: 1px solid var(--aae-border);
-        }
-
-        .mobile-topbar-title { font-weight: 700; letter-spacing: .02em; }
-
         .icon-button {
             background: var(--aae-hover);
             color: var(--aae-text);
@@ -828,6 +785,16 @@
             position: fixed; inset: 0;
             background: rgba(0, 0, 0, .55);
             z-index: 65;
+        }
+
+        /* Sidebar reopen button: shown at the top-left of the main
+           workspace whenever the sidebar is closed (desktop or mobile),
+           hidden while it is expanded. */
+        #sidebarReopen {
+            position: fixed;
+            top: 12px;
+            left: 12px;
+            z-index: 80;
         }
 
         .sidebar-brand { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin-bottom: 16px; }
@@ -868,7 +835,6 @@
         .sidebar-lang select { width: 100%; margin-top: 6px; }
 
         @media (min-width: 960px) {
-            .mobile-topbar { display: none; }
             body.sidebar-open .app-main,
             body.sidebar-open .footer { margin-left: 240px; }
         }
@@ -905,9 +871,19 @@
             border: 1px solid var(--aae-border);
             border-radius: 8px;
         }
-        .dropdown-item { color: var(--aae-text); }
+        .dropdown-item { color: var(--aae-text); display: flex; justify-content: space-between; align-items: center; }
         .dropdown-item:hover { background: var(--aae-hover); }
         .dropdown-item.selected { background: var(--aae-hover); outline: 1px solid var(--aae-border); }
+        .format-badge {
+            font-family: ui-monospace, "SF Mono", Menlo, monospace;
+            font-size: 11px;
+            color: var(--aae-muted);
+            border: 1px solid var(--aae-border);
+            border-radius: 4px;
+            padding: 1px 6px;
+            background: var(--aae-hover);
+            flex-shrink: 0;
+        }
 
         .auto-hint {
             font-size: 11px; font-family: ui-monospace, Menlo, monospace;
@@ -919,9 +895,40 @@
         #viewer { position: relative; overflow: hidden; }
         #viewer canvas { display: block; }
 
+        /* Top-left: account information card */
+        #accountInfo {
+            position: absolute;
+            top: 12px;
+            left: 12px;
+            z-index: 10;
+        }
+
+        /* Top-right: backface culling + Debug in one non-colliding flex row */
+        .viewer-hud {
+            position: absolute;
+            top: 12px;
+            right: 12px;
+            z-index: 10;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        .viewer-tools {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+
+        /* Bottom-left: camera preset pill bar */
         .camera-presets {
-            position: absolute; top: 10px; left: 10px; z-index: 5;
-            display: flex; gap: 4px; flex-wrap: wrap;
+            position: absolute;
+            bottom: 12px;
+            left: 12px;
+            z-index: 5;
+            display: flex;
+            gap: 4px;
+            flex-wrap: wrap;
         }
         .camera-presets button {
             background: rgba(17, 17, 20, .85); color: var(--aae-muted);
@@ -930,6 +937,28 @@
             font-family: ui-monospace, Menlo, monospace;
         }
         .camera-presets button:hover { color: var(--aae-text); background: var(--aae-hover); }
+
+        /* Bottom-right: status message */
+        .status {
+            position: absolute;
+            bottom: 12px;
+            right: 12px;
+            z-index: 5;
+            max-width: calc(100% - 24px);
+            padding: 0;
+            background: none;
+            border: none;
+            color: #aab4c8;
+            font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+            font-size: 12px;
+            line-height: 1.5;
+            pointer-events: none;
+            white-space: pre-wrap;
+            word-break: break-word;
+        }
+        .status.is-error {
+            color: #f44336;
+        }
 
         .debug-toggle {
             background: rgba(17, 17, 20, .85); color: var(--aae-muted);
@@ -950,11 +979,42 @@
         .debug-row strong { color: var(--aae-text); font-weight: 600; }
         .debug-check { display: flex; align-items: center; gap: 8px; padding: 4px 0 0; cursor: pointer; }
 
-        /* Visual model tree */
-        .explorer-node { border-left: 1px solid transparent; border-radius: 4px; }
+        /* Visual model tree — CSS guide lines instead of ASCII prefixes */
+        .explorer-node {
+            display: flex;
+            align-items: center;
+            gap: 6px;
+            padding: 5px 8px;
+            border-radius: 4px;
+            cursor: default;
+            position: relative;
+            white-space: nowrap;
+        }
         .explorer-node:hover { background: var(--aae-hover); }
         .explorer-node.is-selected { background: var(--aae-hover); box-shadow: inset 2px 0 0 var(--aae-accent); }
-        .tree-branch { color: var(--aae-muted); margin-right: 4px; font-family: ui-monospace, Menlo, monospace; }
+        /* Vertical guide line for nested rows */
+        .explorer-node::before {
+            content: "";
+            position: absolute;
+            left: 10px;
+            top: 4px;
+            bottom: 4px;
+            border-left: 1px solid var(--aae-border);
+            pointer-events: none;
+        }
+        .explorer-node[data-depth="0"]::before { display: none; }
+        /* Elbow connector into the node */
+        .explorer-node::after {
+            content: "";
+            position: absolute;
+            left: 10px;
+            top: 50%;
+            width: 16px;
+            border-top: 1px solid var(--aae-border);
+            transform: translateY(-50%);
+            pointer-events: none;
+        }
+        .explorer-node[data-depth="0"]::after { display: none; }
         .node-eye {
             margin-left: auto; background: transparent; border: none;
             color: var(--aae-muted); cursor: pointer; font-size: 12px; padding: 0 4px;
@@ -1024,11 +1084,9 @@
 
 <body>
 
-<div class="mobile-topbar">
-    <button type="button" id="sidebarToggle" class="icon-button" aria-label="Menu" aria-controls="sidebar">☰</button>
-    <span class="mobile-topbar-title" data-i18n="appTitle">Avarixen</span>
-    <span class="beta-badge" data-i18n="betaBadge">Beta</span>
-</div>
+<button type="button" id="sidebarReopen" class="icon-button" aria-label="Open sidebar" aria-controls="sidebar" hidden>
+    ☰ Avarixen
+</button>
 
 <aside id="sidebar" aria-label="Primary">
     <div class="sidebar-brand">
@@ -1095,28 +1153,21 @@
         <div id="viewer">
             <div id="accountInfo"></div>
             <div id="viewerHud" class="viewer-hud">
-            <div class="viewer-tools">
-                <label class="viewer-toggle disabled" id="backfaceCullingToggle"
-                       data-i18n-title="viewerBackfaceCullingHint"
-                       title="Show front faces only. Accessories with flipped normals may disappear.">
-                    <input type="checkbox" id="backfaceCulling" checked disabled>
-                    <span data-i18n="viewerBackfaceCulling">Backface culling</span>
-                </label>
-                <button type="button" class="flip-warning" id="flipWarning" hidden
-                        data-i18n-title="viewerFlippedNormalsHint"
-                        title="The preview corrected normals that opposed their face winding. Click to toggle backface culling and see which meshes rely on double-sided rendering.">
-                    <span class="flip-warning-icon" aria-hidden="true">⚠</span>
-                    <span id="flipWarningText">Flipped normals: 0</span>
-                </button>
-            </div>
-            <div class="camera-presets" role="group" aria-label="Camera presets">
-                <button type="button" data-camera-preset="threequarter" data-i18n="cameraThreeQuarter" title="3/4">3/4</button>
-                <button type="button" data-camera-preset="front" data-i18n="cameraFront">Front</button>
-                <button type="button" data-camera-preset="side" data-i18n="cameraSide">Side</button>
-                <button type="button" data-camera-preset="back" data-i18n="cameraBack">Back</button>
-                <button type="button" data-camera-preset="reset" data-i18n="cameraReset">Reset</button>
-            </div>
-            <button type="button" id="debugToggle" class="debug-toggle" aria-expanded="false" aria-controls="debugPanel" data-i18n="debugPanel">Debug</button>
+                <div class="viewer-tools">
+                    <label class="viewer-toggle disabled" id="backfaceCullingToggle"
+                           data-i18n-title="viewerBackfaceCullingHint"
+                           title="Show front faces only. Accessories with flipped normals may disappear.">
+                        <input type="checkbox" id="backfaceCulling" checked disabled>
+                        <span data-i18n="viewerBackfaceCulling">Backface culling</span>
+                    </label>
+                    <button type="button" class="flip-warning" id="flipWarning" hidden
+                            data-i18n-title="viewerFlippedNormalsHint"
+                            title="The preview corrected normals that opposed their face winding. Click to toggle backface culling and see which meshes rely on double-sided rendering.">
+                        <span class="flip-warning-icon" aria-hidden="true">⚠</span>
+                        <span id="flipWarningText">Flipped normals: 0</span>
+                    </button>
+                </div>
+                <button type="button" id="debugToggle" class="debug-toggle" aria-expanded="false" aria-controls="debugPanel" data-i18n="debugPanel">Debug</button>
             </div>
             <div id="debugPanel" class="debug-panel" hidden>
                 <div class="debug-row"><span data-i18n="debugFps">FPS</span><strong id="dbgFps">–</strong></div>
@@ -1129,6 +1180,13 @@
                 <label class="debug-check"><input type="checkbox" id="debugWireframe"><span data-i18n="toggleWireframe">Wireframe</span></label>
                 <label class="debug-check"><input type="checkbox" id="debugBBox"><span data-i18n="toggleBoundingBox">Bounding box</span></label>
                 <label class="debug-check"><input type="checkbox" id="debugAutoRotate"><span data-i18n="toggleAutoRotate">Auto-rotate</span></label>
+            </div>
+            <div class="camera-presets" role="group" aria-label="Camera presets">
+                <button type="button" data-camera-preset="threequarter" data-i18n="cameraThreeQuarter" title="3/4">3/4</button>
+                <button type="button" data-camera-preset="front" data-i18n="cameraFront">Front</button>
+                <button type="button" data-camera-preset="side" data-i18n="cameraSide">Side</button>
+                <button type="button" data-camera-preset="back" data-i18n="cameraBack">Back</button>
+                <button type="button" data-camera-preset="reset" data-i18n="cameraReset">Reset</button>
             </div>
             <div class="status is-waiting" id="status" data-i18n="statusWaiting">Enter a Roblox username to load 3D preview.</div>
         </div>
@@ -1163,12 +1221,22 @@
                 >▼</button>
             </div>
             <div id="downloadDropdown" class="dropdown-content" role="menu">
-                <button class="dropdown-item" data-format="obj" data-i18n="formatObjZip" role="menuitemradio" aria-checked="false">Download OBJ (ZIP)</button>
-                <button class="dropdown-item" data-format="glb" data-i18n="downloadGlb" role="menuitemradio" aria-checked="false">Download GLB</button>
-                <button class="dropdown-item" data-format="gltf" data-separate="0" data-i18n="formatGltfEmbedded" role="menuitemradio" aria-checked="false">Download glTF (Embedded)</button>
-                <button class="dropdown-item" data-format="gltf" data-separate="1" data-i18n="formatGltfSeparate" role="menuitemradio" aria-checked="false">Download glTF (Separate ZIP)</button>
-                <button class="dropdown-item" data-format="fbx" data-separate="0" data-i18n="formatFbxBinary" role="menuitemradio" aria-checked="false">Download FBX (Binary)</button>
-                <button class="dropdown-item" data-format="fbx" data-separate="1" data-i18n="formatFbxSeparate" role="menuitemradio" aria-checked="false">Download FBX + Textures (ZIP)</button>
+                <button class="dropdown-item" data-format="obj" role="menuitemradio" aria-checked="false">
+                    <span data-i18n="downloadObj">Download OBJ</span>
+                    <span class="format-badge">.zip</span>
+                </button>
+                <button class="dropdown-item" data-format="glb" role="menuitemradio" aria-checked="false">
+                    <span data-i18n="downloadGlb">Download GLB</span>
+                    <span class="format-badge">.glb</span>
+                </button>
+                <button class="dropdown-item" data-format="gltf" role="menuitemradio" aria-checked="false">
+                    <span data-i18n="downloadGltf">Download glTF</span>
+                    <span class="format-badge">.gltf</span>
+                </button>
+                <button class="dropdown-item" data-format="fbx" role="menuitemradio" aria-checked="false">
+                    <span data-i18n="downloadFbx">Download FBX</span>
+                    <span class="format-badge">.fbx</span>
+                </button>
             </div>
         </div>
     </div>
@@ -1213,13 +1281,6 @@
                 <input type="checkbox" id="bendAccessories">
                 <span data-i18n="bendAccessories">Bend accessories</span>
                 <span id="bendAutoHint" class="auto-hint" data-i18n="bendAutoDetected" hidden>Auto-detected: layered clothing</span>
-            </label>
-            <label class="option-checkbox">
-                <span data-i18n="splitModeLabel">Split body parts</span>
-                <select id="splitMode">
-                    <option value="separate" data-i18n="splitModeSeparate">Separate assets (separate)</option>
-                    <option value="compat" data-i18n="splitModeCompat">Legacy compatible (compat)</option>
-                </select>
             </label>
             <label class="option-checkbox">
                 <span data-i18n="exportFilenameLabel">Custom export filename</span>
@@ -1386,7 +1447,6 @@ import {
     serializeDevMode,
     resolveApiBaseUrl,
     cameraPositionForPreset,
-    treeBranchPrefix,
     DEV_MODE_KEY
 } from "./ui-helpers.mjs";
 import { isStatusBusyKey, isStatusErrorKey } from "./status.mjs";
@@ -1814,10 +1874,8 @@ function setSelectedFormat(format) {
     selectedFormat = format;
 
     const separateEl = document.getElementById("separateAssets");
-    const separateValue = separateEl && separateEl.checked ? "1" : "0";
     dropdownItems.forEach((item) => {
-        const active = item.dataset.format === format &&
-            (item.dataset.separate === undefined || item.dataset.separate === separateValue);
+        const active = item.dataset.format === format;
         item.classList.toggle("selected", active);
         item.setAttribute("aria-checked", active ? "true" : "false");
     });
@@ -2790,15 +2848,14 @@ function buildRigTree(bones) {
 }
 
 function explorerNode(name, meta, cls, depth, warning = null, targetName = null) {
-    const pad = 12 + (depth || 0) * 14;
+    const d = depth || 0;
+    const pad = 10 + d * 16; /* indent room for the CSS guide lines */
     const metaHtml = meta !== null && meta !== undefined
         ? `<span class="node-meta">${meta}</span>`
         : "";
     const warningHtml = warning
         ? `<span class="node-warning" title="${escapeHTML(warning)}">⚠</span>`
         : "";
-    const branch = treeBranchPrefix(depth || 0);
-    const branchHtml = branch ? `<span class="tree-branch">${branch}</span>` : "";
     const badgeHtml = targetName
         ? `<span class="node-badge">${escapeHTML(cls)}</span>`
         : "";
@@ -2808,9 +2865,8 @@ function explorerNode(name, meta, cls, depth, warning = null, targetName = null)
     const targetAttr = targetName
         ? ` data-preview-target="${escapeHTML(targetName)}" tabindex="0"`
         : "";
-    return `<div class="explorer-node" style="padding-left:${pad}px" title="${escapeHTML(name)}"${targetAttr}>`
+    return `<div class="explorer-node" data-depth="${d}" style="padding-left:${pad}px" title="${escapeHTML(name)}"${targetAttr}>`
         + `<span class="node-icon ${cls}"></span>`
-        + branchHtml
         + `<span class="node-name">${escapeHTML(name)}</span>`
         + badgeHtml
         + warningHtml
@@ -3582,12 +3638,6 @@ dropdownItems.forEach((item) => {
 
         event.stopPropagation();
 
-        if (item.dataset.separate !== undefined) {
-            const separateEl = document.getElementById("separateAssets");
-            if (separateEl) {
-                separateEl.checked = item.dataset.separate === "1";
-            }
-        }
         setSelectedFormat(item.dataset.format);
         closeDropdown();
 
@@ -3788,14 +3838,10 @@ async function downloadConverted(format) {
     const rig = document.getElementById("autoRig").checked;
 
     // Separate assets: keep body parts as objects and bundle the model with
-    // external texture/buffer files in one ZIP. The advanced "Split mode"
-    // chooses between the modern `separate` parameter and the legacy `compat`
-    // alias (both split, but older backends only know `compat`).
+    // external texture/buffer files in one ZIP (single `Separate assets`
+    // toggle controls `separate=1`).
     const separateEl = document.getElementById("separateAssets");
-    const splitModeEl = document.getElementById("splitMode");
     const separate = Boolean(separateEl && separateEl.checked);
-    const compat = separate &&
-        Boolean(splitModeEl && splitModeEl.value === "compat");
 
     const subdivision = Number(document.getElementById("meshQuality").value) || 0;
     const moreJoints =
@@ -3814,7 +3860,6 @@ async function downloadConverted(format) {
     const params = buildConversionParams({
         rig,
         separate,
-        compat,
         subdivision,
         moreJoints,
         bendAccessories,
@@ -3980,12 +4025,16 @@ updateViewerDiagnostics();
 // settings defaults, camera presets, and the debug panel. =====
 {
     const backdropEl = document.getElementById("sidebarBackdrop");
+    const reopenEl = document.getElementById("sidebarReopen");
     const syncBackdrop = () => {
         if (backdropEl) {
             backdropEl.hidden = !(
                 document.body.classList.contains("sidebar-open") &&
                 window.innerWidth < 960
             );
+        }
+        if (reopenEl) {
+            reopenEl.hidden = document.body.classList.contains("sidebar-open");
         }
     };
     // Desktop starts with the sidebar open; mobile starts closed.
@@ -3998,7 +4047,7 @@ updateViewerDiagnostics();
         syncBackdrop();
         requestAnimationFrame(resizeViewer);
     };
-    document.getElementById("sidebarToggle")?.addEventListener("click", () => {
+    reopenEl?.addEventListener("click", () => {
         setSidebarOpen(!document.body.classList.contains("sidebar-open"));
     });
     document.getElementById("sidebarCollapse")?.addEventListener("click", () => {
