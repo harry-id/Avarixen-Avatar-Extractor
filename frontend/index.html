@@ -104,8 +104,8 @@
             font-size: 12px;
             color: #aab4c8;
             padding: 4px 10px;
-            background: #191e2b;
-            border: 1px solid #30394d;
+            background: rgba(17, 17, 20, 0.9);
+            border: 1px solid #27272a;
             border-radius: 6px;
             white-space: nowrap;
         }
@@ -114,29 +114,35 @@
             width: 8px;
             height: 8px;
             border-radius: 50%;
-            background: #4caf50;
+            background: #22c55e;
             flex-shrink: 0;
-            box-shadow: 0 0 4px rgba(76, 175, 80, 0.6);
+            box-shadow: 0 0 4px rgba(34, 197, 94, 0.5);
         }
 
         .api-status.offline .api-dot {
-            background: #f44336;
-            box-shadow: 0 0 4px rgba(244, 67, 54, 0.6);
+            background: #f87171;
+            box-shadow: 0 0 4px rgba(248, 113, 113, 0.5);
         }
 
         .api-status.offline {
-            color: #f44336;
+            color: #f87171;
         }
 
         main {
             max-width: 1400px;
             margin: auto;
-            padding: 20px;
+            padding: 16px 20px;
+        }
+        @media (max-width: 767px) {
+            main {
+                padding: 12px;
+            }
         }
 
         .search-box {
             display: flex;
-            gap: 10px;
+            align-items: stretch;
+            gap: 8px;
             margin-bottom: 15px;
         }
 
@@ -241,18 +247,21 @@
         }
 
         .compat-compatible {
-            background: rgba(52, 168, 83, 0.18);
-            color: #4ade80;
+            background: rgba(16, 185, 129, 0.12);
+            color: #6ee7b7;
+            border: 1px solid rgba(16, 185, 129, 0.28);
         }
 
         .compat-partial {
-            background: rgba(234, 179, 8, 0.18);
+            background: rgba(234, 179, 8, 0.12);
             color: #facc15;
+            border: 1px solid rgba(234, 179, 8, 0.28);
         }
 
         .compat-incompatible {
-            background: rgba(239, 68, 68, 0.18);
+            background: rgba(239, 68, 68, 0.12);
             color: #f87171;
+            border: 1px solid rgba(239, 68, 68, 0.28);
         }
 
         .viewer-hud {
@@ -265,11 +274,89 @@
             gap: 8px;
         }
 
-        .viewer-tools {
+        .viewer-sidebar-toggle {
+            background: rgba(17, 17, 20, 0.85);
+            color: var(--aae-muted);
+            border: 1px solid var(--aae-border);
+            border-radius: 6px;
+            padding: 4px 10px;
+            font-size: 12px;
+            cursor: pointer;
+            font-family: ui-monospace, Menlo, monospace;
+        }
+        .viewer-sidebar-toggle:hover { color: var(--aae-text); background: #202025; }
+
+        /* Right-side inspector sidebar docked to the 3D canvas. */
+        .viewer-sidebar {
+            position: absolute;
+            top: 0; right: 0; bottom: 0;
+            width: 220px;
+            background: rgba(17, 17, 20, 0.96);
+            border-left: 1px solid var(--aae-border);
+            z-index: 15;
+            display: flex;
+            flex-direction: column;
+            overflow-y: auto;
+            font-size: 12px;
+            color: var(--aae-text);
+        }
+        @media (max-width: 767px) {
+            .viewer-sidebar {
+                width: 200px;
+            }
+        }
+
+        .viewer-sidebar-close {
+            position: absolute;
+            top: 8px; left: 8px;
+            background: transparent;
+            border: none;
+            color: var(--aae-muted);
+            font-size: 18px;
+            line-height: 1;
+            cursor: pointer;
+            padding: 4px;
+        }
+        .viewer-sidebar-close:hover { color: var(--aae-text); }
+
+        .viewer-sidebar-section {
+            padding: 12px 14px;
+            border-bottom: 1px solid var(--aae-border);
+        }
+        .viewer-sidebar-section:last-child { border-bottom: none; }
+
+        .viewer-sidebar-section-title {
+            font-size: 10px;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+            color: var(--aae-muted);
+            margin-bottom: 8px;
+            font-weight: 600;
+        }
+
+        .viewer-sidebar-row {
+            display: flex;
+            justify-content: space-between;
+            gap: 10px;
+            padding: 3px 0;
+            color: var(--aae-muted);
+        }
+        .viewer-sidebar-row strong {
+            color: var(--aae-text);
+            font-weight: 600;
+            font-family: ui-monospace, "SF Mono", Menlo, monospace;
+        }
+
+        .viewer-sidebar-check {
             display: flex;
             align-items: center;
             gap: 8px;
+            padding: 4px 0;
+            cursor: pointer;
+            font-size: 12px;
+            color: var(--aae-text);
         }
+        .viewer-sidebar-check:hover { color: #e4e4e7; }
 
         .viewer-toggle {
             display: flex;
@@ -543,6 +630,25 @@
             user-select: none;
             cursor: pointer;
             list-style: none;
+            position: relative;
+        }
+        .advanced summary::after {
+            content: "▸";
+            position: absolute;
+            right: 0;
+            top: 50%;
+            transform: translateY(-50%);
+            font-size: 12px;
+            color: var(--aae-muted);
+            transition: transform 0.2s ease;
+        }
+        .advanced[open] summary::after {
+            transform: translateY(-50%) rotate(90deg) !important;
+        }
+
+        /* Ensure advanced settings content displays when open */
+        details.advanced[open] > .advanced-body {
+            display: grid !important;
         }
 
         .advanced-body {
@@ -564,7 +670,6 @@
         .advanced-body > label.option-checkbox {
             display: flex;
             align-items: center;
-            justify-content: space-between;
             gap: 12px;
             min-width: 0;
             min-height: 46px;
@@ -575,6 +680,13 @@
             box-sizing: border-box;
             margin: 0;
             cursor: default;
+        }
+
+        .advanced-body > label.option-checkbox > span:first-child,
+        .advanced-body > label.option-checkbox > span.bend-label {
+            flex: 1;
+            text-align: left;
+            min-width: 0;
         }
 
         .advanced-body > label.option-checkbox.disabled {
@@ -606,19 +718,128 @@
         }
 
         .option-checkbox input[type="checkbox"] {
+            appearance: none;
             width: 16px;
             height: 16px;
-            accent-color: #4285f4;
+            background: #18181b;
+            border: 1px solid #3f3f46;
+            border-radius: 4px;
             cursor: pointer;
+            margin: 0;
+            flex-shrink: 0;
+        }
+        .option-checkbox input[type="checkbox"]:checked {
+            background: #4285f4;
+            border-color: #4285f4;
+            background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23ffffff' d='M9 16.17l-4-4 1.41-1.41L9 14.34l7.59-7.59L19 8l-9 9z'/%3E%3C/svg%3E");
+            background-size: 10px 10px;
+            background-repeat: no-repeat;
+            background-position: center;
+        }
+        .option-checkbox input[type="checkbox"]:disabled {
+            background: #18181b;
+            border-color: #27272a;
+            cursor: not-allowed;
+            opacity: 0.5;
+        }
+        .option-checkbox input[type="checkbox"]:checked:disabled {
+            background: #3f3f46;
+            border-color: #27272a;
+        }
+
+        /* Larger custom checkbox inside Advanced settings tiles */
+        .advanced-body input[type="checkbox"] {
+            appearance: none;
+            width: 20px;
+            height: 20px;
+            background: #18181b;
+            border: 1px solid #3f3f46;
+            border-radius: 5px;
+            cursor: pointer;
+            margin: 0;
+            flex-shrink: 0;
+        }
+        .advanced-body input[type="checkbox"]:checked {
+            background: #4285f4;
+            border-color: #4285f4;
+            background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23ffffff' d='M9 16.17l-4-4 1.41-1.41L9 14.34l7.59-7.59L19 8l-9 9z'/%3E%3C/svg%3E");
+            background-size: 12px 12px;
+            background-repeat: no-repeat;
+            background-position: center;
+        }
+        .advanced-body input[type="checkbox"]:disabled {
+            background: #18181b;
+            border-color: #27272a;
+            cursor: not-allowed;
+            opacity: 0.5;
+        }
+        .advanced-body input[type="checkbox"]:checked:disabled {
+            background: #3f3f46;
+            border-color: #27272a;
         }
 
         .option-checkbox .experimental-badge {
             font-size: 10px;
             padding: 2px 6px;
             border-radius: 4px;
-            background: #3a2a1a;
+            background: rgba(240, 160, 48, 0.12);
             color: #f0a030;
+            border: 1px solid rgba(240, 160, 48, 0.28);
             font-weight: bold;
+        }
+
+        /* Debug panel checkboxes */
+        .debug-check input[type="checkbox"] {
+            appearance: none;
+            width: 16px;
+            height: 16px;
+            background: #18181b;
+            border: 1px solid #3f3f46;
+            border-radius: 4px;
+            cursor: pointer;
+            margin: 0;
+            flex-shrink: 0;
+        }
+        .debug-check input[type="checkbox"]:checked {
+            background: #4285f4;
+            border-color: #4285f4;
+            background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23ffffff' d='M9 16.17l-4-4 1.41-1.41L9 14.34l7.59-7.59L19 8l-9 9z'/%3E%3C/svg%3E");
+            background-size: 10px 10px;
+            background-repeat: no-repeat;
+            background-position: center;
+        }
+        .debug-check input[type="checkbox"]:disabled {
+            background: #18181b;
+            border-color: #27272a;
+            cursor: not-allowed;
+            opacity: 0.5;
+        }
+
+        /* Backface culling checkbox in viewer toolbar */
+        .viewer-toggle input[type="checkbox"] {
+            appearance: none;
+            width: 16px;
+            height: 16px;
+            background: #18181b;
+            border: 1px solid #3f3f46;
+            border-radius: 4px;
+            cursor: pointer;
+            margin: 0;
+            flex-shrink: 0;
+        }
+        .viewer-toggle input[type="checkbox"]:checked {
+            background: #4285f4;
+            border-color: #4285f4;
+            background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='%23ffffff' d='M9 16.17l-4-4 1.41-1.41L9 14.34l7.59-7.59L19 8l-9 9z'/%3E%3C/svg%3E");
+            background-size: 10px 10px;
+            background-repeat: no-repeat;
+            background-position: center;
+        }
+        .viewer-toggle input[type="checkbox"]:disabled {
+            background: #18181b;
+            border-color: #27272a;
+            cursor: not-allowed;
+            opacity: 0.5;
         }
 
         /* Footer */
@@ -661,11 +882,10 @@
         }
 
         .footer-tag {
-            font-size: 11px;
-            padding: 1px 6px;
-            border-radius: 4px;
-            background: #202738;
-            color: #6c7a94;
+            font-size: 10px; font-family: ui-monospace, "SF Mono", Menlo, monospace;
+            color: #93c5fd; border: 1px solid rgba(59, 130, 246, 0.3);
+            border-radius: 6px; padding: 1px 7px;
+            background: rgba(59, 130, 246, 0.14);
             font-weight: normal;
         }
 
@@ -715,6 +935,36 @@
             border: none;
             border-radius: 0;
             align-items: center;
+            width: 100%;
+        }
+        @media (min-width: 768px) {
+            .controls > button,
+            .controls > .dropdown {
+                flex-shrink: 0;
+            }
+            .controls .options {
+                flex: 1;
+                min-width: 0;
+            }
+        }
+        @media (max-width: 767px) {
+            .controls > button,
+            .controls > .dropdown {
+                flex: 1;
+            }
+            .controls .split-button {
+                flex: 1;
+            }
+            .controls .split-button #downloadButton {
+                flex: 1;
+            }
+            .controls .options {
+                width: 100%;
+                height: auto;
+                min-height: auto;
+                padding: 8px 12px;
+                justify-content: flex-start;
+            }
         }
 
         .dropdown {
@@ -762,6 +1012,17 @@
             display: inline-flex;
             align-items: center;
             justify-content: center;
+        }
+
+        #reloadButton,
+        #downloadButton {
+            height: 38px;
+            line-height: 1;
+            box-sizing: border-box;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            padding: 0 16px;
         }
 
         .dropdown-content {
@@ -926,6 +1187,7 @@
             display: flex;
             align-items: center;
             gap: 10px;
+            min-height: 36px;
             margin-bottom: 12px;
         }
 
@@ -960,8 +1222,9 @@
         .sidebar-brand-title { display: flex; align-items: center; gap: 8px; }
         .beta-badge {
             font-size: 10px; font-family: ui-monospace, "SF Mono", Menlo, monospace;
-            color: var(--aae-muted); border: 1px solid var(--aae-border);
-            border-radius: 999px; padding: 1px 7px; white-space: nowrap;
+            color: #93c5fd; border: 1px solid rgba(59, 130, 246, 0.3);
+            border-radius: 6px; padding: 1px 8px; white-space: nowrap;
+            background: rgba(59, 130, 246, 0.14);
         }
         .sidebar-bottom {
             margin-top: auto;
@@ -983,9 +1246,10 @@
         .nav-item.is-active { background: var(--aae-hover); color: var(--aae-text); border-color: var(--aae-border); }
 
         .nav-badge {
-            font-size: 10px; font-family: ui-monospace, "SF Mono", Menlo, monospace;
-            color: var(--aae-muted); border: 1px solid var(--aae-border);
-            border-radius: 999px; padding: 1px 7px; white-space: nowrap;
+            font-size: 9px; font-family: ui-monospace, "SF Mono", Menlo, monospace;
+            color: #93c5fd; border: 1px solid rgba(59, 130, 246, 0.3);
+            border-radius: 6px; padding: 1px 7px; white-space: nowrap;
+            background: rgba(59, 130, 246, 0.14);
         }
 
         .sidebar-lang { margin: 10px 2px; font-size: 12px; color: var(--aae-muted); }
@@ -998,7 +1262,7 @@
         .app-main, .footer { transition: margin-left .25s ease; }
 
         /* Panels & controls */
-        .beta-notice, .search-box, #viewer, #explorer, .info,
+        .beta-notice, #viewer, #explorer, .info,
         .placeholder-card {
             background: var(--aae-panel);
             border: 1px solid var(--aae-border);
@@ -1011,6 +1275,20 @@
             border: 1px solid var(--aae-border);
             border-radius: 6px;
             color: var(--aae-text);
+        }
+
+        .search-box input {
+            flex: 0 0 40px;
+            min-width: 0;
+            height: 40px;
+            padding: 0 14px;
+            font-size: 14px;
+        }
+
+        .search-box button {
+            height: 40px !important;
+            padding: 0 20px;
+            font-size: 14px;
         }
 
         button:not(.nav-item):not(.icon-button):not(.dropdown-item):not(.camera-presets button):not(.debug-toggle):not(.node-eye),
@@ -1102,24 +1380,7 @@
             color: #f44336;
         }
 
-        .debug-toggle {
-            background: rgba(17, 17, 20, .85); color: var(--aae-muted);
-            border: 1px solid var(--aae-border); border-radius: 6px;
-            padding: 4px 10px; font-size: 12px; cursor: pointer;
-            font-family: ui-monospace, Menlo, monospace;
-        }
-        .debug-toggle:hover { color: var(--aae-text); }
 
-        .debug-panel {
-            position: absolute; top: 48px; right: 12px; z-index: 6;
-            background: rgba(17, 17, 20, .94);
-            border: 1px solid var(--aae-border); border-radius: 8px;
-            padding: 10px 12px; min-width: 190px;
-            font-family: ui-monospace, "SF Mono", Menlo, monospace; font-size: 12px;
-        }
-        .debug-row { display: flex; justify-content: space-between; gap: 16px; padding: 2px 0; color: var(--aae-muted); }
-        .debug-row strong { color: var(--aae-text); font-weight: 600; }
-        .debug-check { display: flex; align-items: center; gap: 8px; padding: 4px 0 0; cursor: pointer; }
 
         /* Visual model tree — CSS guide lines instead of ASCII prefixes */
         .explorer-node {
@@ -1145,6 +1406,10 @@
             pointer-events: none;
         }
         .explorer-node[data-depth="0"]::before { display: none; }
+        /* Last child: vertical trunk stops at the elbow instead of dangling */
+        .explorer-node[data-last="true"]::before {
+            bottom: 50%;
+        }
         /* Elbow connector into the node */
         .explorer-node::after {
             content: "";
@@ -1281,7 +1546,7 @@
 <main class="app-main">
 <section id="view-exporter" class="app-view">
     <div class="utility-bar">
-        <button type="button" id="sidebarOpenBtn" class="icon-button square" aria-label="Open sidebar" aria-controls="sidebar">☰</button>
+        <button type="button" id="sidebarOpenBtn" class="icon-button square" aria-label="Open sidebar" aria-controls="sidebar">»</button>
         <span class="utility-brand" data-i18n="appTitle">Avarixen</span>
         <span class="api-status" id="apiStatus" title="Backend API status">
             <span class="api-dot"></span>
@@ -1309,34 +1574,33 @@
         <div id="accountInfo"></div>
         <div id="viewer">
             <div id="viewerHud" class="viewer-hud">
-                <div class="viewer-tools">
-                    <label class="viewer-toggle disabled" id="backfaceCullingToggle"
-                           data-i18n-title="viewerBackfaceCullingHint"
-                           title="Show front faces only. Accessories with flipped normals may disappear.">
-                        <input type="checkbox" id="backfaceCulling" checked disabled>
-                        <span data-i18n="viewerBackfaceCulling">Backface culling</span>
-                    </label>
-                    <button type="button" class="flip-warning" id="flipWarning" hidden
-                            data-i18n-title="viewerFlippedNormalsHint"
-                            title="The preview corrected normals that opposed their face winding. Click to toggle backface culling and see which meshes rely on double-sided rendering.">
-                        <span class="flip-warning-icon" aria-hidden="true">⚠</span>
-                        <span id="flipWarningText">Flipped normals: 0</span>
-                    </button>
+                <button type="button" id="viewerSidebarToggle" class="viewer-sidebar-toggle" aria-expanded="false" aria-controls="viewerSidebar" data-i18n="debugPanel">Inspector</button>
+                <div id="flipWarning" class="flip-warning" hidden
+                        data-i18n-title="viewerFlippedNormalsHint"
+                        title="The preview corrected normals that opposed their face winding. Click to toggle backface culling and see which meshes rely on double-sided rendering.">
+                    <span class="flip-warning-icon" aria-hidden="true">⚠</span>
+                    <span id="flipWarningText">Flipped normals: 0</span>
                 </div>
-                <button type="button" id="debugToggle" class="debug-toggle" aria-expanded="false" aria-controls="debugPanel" data-i18n="debugPanel">Debug</button>
             </div>
-            <div id="debugPanel" class="debug-panel" hidden>
-                <div class="debug-row"><span data-i18n="debugFps">FPS</span><strong id="dbgFps">–</strong></div>
-                <div class="debug-row"><span data-i18n="debugTriangles">Triangles</span><strong id="dbgTriangles">–</strong></div>
-                <div class="debug-row"><span data-i18n="debugVertices">Vertices</span><strong id="dbgVertices">–</strong></div>
-                <div class="debug-row"><span data-i18n="debugCalls">Draw calls</span><strong id="dbgDrawCalls">–</strong></div>
-                <div class="debug-row"><span data-i18n="debugRig">Rig</span><strong id="dbgRig">–</strong></div>
-                <div class="debug-row"><span data-i18n="debugLayered">Layered clothing</span><strong id="dbgLayered">–</strong></div>
-                <label class="debug-check"><input type="checkbox" id="debugGrid" checked><span data-i18n="toggleGrid">Grid</span></label>
-                <label class="debug-check"><input type="checkbox" id="debugWireframe"><span data-i18n="toggleWireframe">Wireframe</span></label>
-                <label class="debug-check"><input type="checkbox" id="debugBBox"><span data-i18n="toggleBoundingBox">Bounding box</span></label>
-                <label class="debug-check"><input type="checkbox" id="debugAutoRotate"><span data-i18n="toggleAutoRotate">Auto-rotate</span></label>
-            </div>
+            <aside id="viewerSidebar" class="viewer-sidebar" hidden>
+                <button type="button" id="viewerSidebarClose" class="viewer-sidebar-close" aria-label="Close inspector">×</button>
+                <div class="viewer-sidebar-section">
+                    <div class="viewer-sidebar-section-title" data-i18n="debugPanel">Debug</div>
+                    <div class="viewer-sidebar-row"><span data-i18n="debugFps">FPS</span><strong id="sidebarDbgFps">–</strong></div>
+                    <div class="viewer-sidebar-row"><span data-i18n="debugTriangles">Triangles</span><strong id="sidebarDbgTriangles">–</strong></div>
+                    <div class="viewer-sidebar-row"><span data-i18n="debugCalls">Draw calls</span><strong id="sidebarDbgDrawCalls">–</strong></div>
+                    <div class="viewer-sidebar-row"><span data-i18n="debugRig">Bones (Rig)</span><strong id="sidebarDbgBones">–</strong></div>
+                    <div class="viewer-sidebar-row"><span data-i18n="debugLayered">Layered Clothing</span><strong id="sidebarDbgLayered">–</strong></div>
+                </div>
+                <div class="viewer-sidebar-section">
+                    <div class="viewer-sidebar-section-title">Preview</div>
+                    <label class="viewer-sidebar-check"><input type="checkbox" id="sidebarDebugGrid" checked><span data-i18n="toggleGrid">Grid</span></label>
+                    <label class="viewer-sidebar-check"><input type="checkbox" id="sidebarDebugWireframe"><span data-i18n="toggleWireframe">Wireframe</span></label>
+                    <label class="viewer-sidebar-check"><input type="checkbox" id="sidebarDebugBBox"><span data-i18n="toggleBoundingBox">Bounding box</span></label>
+                    <label class="viewer-sidebar-check"><input type="checkbox" id="sidebarDebugAutoRotate"><span data-i18n="toggleAutoRotate">Auto-rotate</span></label>
+                    <label class="viewer-sidebar-check"><input type="checkbox" id="sidebarBackfaceCulling" checked><span data-i18n="viewerBackfaceCulling">Backface culling</span></label>
+                </div>
+            </aside>
             <div class="status is-waiting" id="status" data-i18n="statusWaiting">Enter a Roblox username to load 3D preview.</div>
         </div>
         <aside id="explorer">
@@ -1434,9 +1698,9 @@
             <label class="option-checkbox" id="bendAccessoriesRow"
                    data-i18n-title="bendAccessoriesHint"
                    title="When on, multi-part clothing (jackets, trousers) deforms with the body; off keeps every accessory rigid.">
-                <input type="checkbox" id="bendAccessories">
                 <span data-i18n="bendAccessories">Bend accessories</span>
                 <span id="bendAutoHint" class="auto-hint" data-i18n="bendAutoDetected" hidden>Auto-detected: layered clothing</span>
+                <input type="checkbox" id="bendAccessories">
             </label>
             <label class="option-checkbox">
                 <span data-i18n="exportFilenameLabel">Custom export filename</span>
@@ -2258,16 +2522,27 @@ function updateDebugStats() {
     };
     setText("dbgTriangles", String(renderer.info.render.triangles));
     setText("dbgDrawCalls", String(renderer.info.render.calls));
-    const { vertices, bones } = countModelVerticesAndBones();
+    const { vertices } = countModelVerticesAndBones();
     setText("dbgVertices", String(vertices));
+    // Use currentBones from the backend (authoritative bone list) instead of
+    // traversing currentModel for obj.isBone, which misses bones that aren't
+    // Three.js Bone instances. Update live when avatar loads, auto-rig toggles,
+    // or Rig version changes — matching the RIG (N) count in Model Explorer.
+    const boneCount = Array.isArray(currentBones) ? currentBones.length : 0;
     setText(
         "dbgRig",
-        currentRigType ? `${currentRigType} · ${bones} bones` : "—"
+        currentRigType ? `${currentRigType} · ${boneCount} bones` : "—"
     );
     setText(
         "dbgLayered",
         String(compatibilityHasLayeredClothing(currentCompatibility))
     );
+    // Mirror stats to the right-side inspector sidebar.
+    setText("sidebarDbgFps", document.getElementById("dbgFps")?.textContent || "–");
+    setText("sidebarDbgTriangles", String(renderer.info.render.triangles));
+    setText("sidebarDbgDrawCalls", String(renderer.info.render.calls));
+    setText("sidebarDbgBones", currentRigType ? `${boneCount} bones` : "–");
+    setText("sidebarDbgLayered", String(compatibilityHasLayeredClothing(currentCompatibility)));
 }
 
 scene.add(
@@ -3003,7 +3278,7 @@ function buildRigTree(bones) {
     return lines;
 }
 
-function explorerNode(name, meta, cls, depth, warning = null, targetName = null) {
+function explorerNode(name, meta, cls, depth, warning = null, targetName = null, isLast = false) {
     const d = depth || 0;
     const pad = 10 + d * 16; /* indent room for the CSS guide lines */
     const metaHtml = meta !== null && meta !== undefined
@@ -3021,7 +3296,8 @@ function explorerNode(name, meta, cls, depth, warning = null, targetName = null)
     const targetAttr = targetName
         ? ` data-preview-target="${escapeHTML(targetName)}" tabindex="0"`
         : "";
-    return `<div class="explorer-node" data-depth="${d}" style="padding-left:${pad}px" title="${escapeHTML(name)}"${targetAttr}>`
+    const lastAttr = isLast ? ` data-last="true"` : "";
+    return `<div class="explorer-node" data-depth="${d}"${lastAttr} style="padding-left:${pad}px" title="${escapeHTML(name)}"${targetAttr}>`
         + `<span class="node-icon ${cls}"></span>`
         + `<span class="node-name">${escapeHTML(name)}</span>`
         + badgeHtml
@@ -3152,84 +3428,112 @@ function renderExplorer() {
 
     const usedHandles = new Set();
     const usedExtras = new Set();
-    for (const g of sortedPlayers) {
+    for (let i = 0; i < sortedPlayers.length; i++) {
+        const g = sortedPlayers[i];
         const label = g.part || g.name;
+        const isLastPlayer = i === sortedPlayers.length - 1;
+        const extras = extrasByPart.get(g.part) || extrasByPart.get(g.name) || [];
+        const handles = handlesByPart.get(g.part) || handlesByPart.get(g.name) || [];
+        const hasChildren = extras.length > 0 || handles.length > 0;
         html += explorerNode(
             label,
             `${simulatedVertices(g)} v`,
             "player",
             0,
             flippedWarning(g),
-            g.name
+            g.name,
+            isLastPlayer && !hasChildren
         );
 
-        const extras = extrasByPart.get(g.part) || extrasByPart.get(g.name) || [];
-        for (const extra of extras) {
+        for (let j = 0; j < extras.length; j++) {
+            const extra = extras[j];
             usedExtras.add(extra.name);
+            const isLastExtra = j === extras.length - 1 && handles.length === 0;
             html += explorerNode(
                 extra.name,
                 `${extra.vertices} v · ${t("explorerExtra")}`,
                 "extra",
                 1,
                 flippedWarning(extra),
-                extra.name
+                extra.name,
+                isLastExtra
             );
         }
 
-        const handles = handlesByPart.get(g.part) || handlesByPart.get(g.name) || [];
-        for (const h of handles) {
+        for (let j = 0; j < handles.length; j++) {
+            const h = handles[j];
             usedHandles.add(h.name);
+            const isLastHandle = j === handles.length - 1 && isLastPlayer;
             html += explorerNode(
                 h.baseName || h.name || "Handle",
                 `${h.vertices} v`,
                 "handle",
                 1,
                 flippedWarning(h),
-                h.name
+                h.name,
+                isLastHandle
             );
         }
     }
 
-    for (const h of handleGroups) {
+    for (let i = 0; i < handleGroups.length; i++) {
+        const h = handleGroups[i];
         if (usedHandles.has(h.name)) continue;
+        const isLastHandle = i === handleGroups.length - 1;
         html += explorerNode(
             h.baseName || h.name || "Handle",
             `${h.vertices} v`,
             "handle",
             0,
             flippedWarning(h),
-            h.name
+            h.name,
+            isLastHandle
         );
     }
 
-    for (const g of extraPlayers) {
+    for (let i = 0; i < extraPlayers.length; i++) {
+        const g = extraPlayers[i];
         if (usedExtras.has(g.name)) continue;
+        const isLastExtra = i === extraPlayers.length - 1;
         html += explorerNode(
             g.name,
             `${g.vertices} v · ${t("explorerExtra")}`,
             "extra",
             0,
             flippedWarning(g),
-            g.name
+            g.name,
+            isLastExtra
         );
     }
 
-    for (const g of otherGroups) {
+    for (let i = 0; i < otherGroups.length; i++) {
+        const g = otherGroups[i];
+        const isLastOther = i === otherGroups.length - 1;
         html += explorerNode(
             g.name,
             `${g.vertices} v`,
             "other",
             0,
             flippedWarning(g),
-            g.name
+            g.name,
+            isLastOther
         );
     }
 
     const autoRigEl = document.getElementById("autoRig");
     if (autoRigEl && autoRigEl.checked && Array.isArray(currentBones) && currentBones.length) {
         html += `<div class="explorer-section-label">${t("explorerSectionRig")} (${currentBones.length})</div>`;
-        for (const line of buildRigTree(currentBones)) {
-            html += explorerNode(line.name, null, "bone", line.depth);
+        const rigLines = buildRigTree(currentBones);
+        // Mark the last node at each depth so CSS trunk lines stop correctly.
+        const lastIdxByDepth = new Map();
+        for (let i = 0; i < rigLines.length; i++) {
+            const d = rigLines[i].depth;
+            lastIdxByDepth.set(d, i);
+        }
+        for (let i = 0; i < rigLines.length; i++) {
+            const line = rigLines[i];
+            const isLast = i === lastIdxByDepth.get(line.depth);
+            html += explorerNode(line.name, null, "bone", line.depth, null, null, isLast);
         }
     }
 
@@ -4117,6 +4421,12 @@ window.addEventListener("load", resizeViewer);
 
 if ("ResizeObserver" in window) {
     new ResizeObserver(resizeViewer).observe(viewer);
+    const viewerSidebarEl = document.getElementById("viewerSidebar");
+    if (viewerSidebarEl) {
+        new ResizeObserver(() => {
+            if (!viewerSidebarEl.hidden) resizeViewer();
+        }).observe(viewerSidebarEl);
+    }
 }
 
 requestAnimationFrame(resizeViewer);
@@ -4162,8 +4472,7 @@ function animate(timestamp) {
 
     renderer.render(scene, camera);
 
-    const debugPanel = document.getElementById("debugPanel");
-    if (debugPanel && !debugPanel.hidden && timestamp - lastDebugStatsAt > 250) {
+    if (timestamp - lastDebugStatsAt > 250) {
         lastDebugStatsAt = timestamp;
         const fpsEl = document.getElementById("dbgFps");
         if (fpsEl) fpsEl.textContent = String(Math.round(debugFpsEma));
@@ -4176,7 +4485,7 @@ animate();
 
 
 
-const backfaceCullingInput = document.getElementById("backfaceCulling");
+const backfaceCullingInput = document.getElementById("sidebarBackfaceCulling");
 if (backfaceCullingInput) {
     backfaceCullingInput.addEventListener("change", () => {
         applyBackfaceCulling(backfaceCullingInput.checked);
@@ -4370,18 +4679,28 @@ updateViewerDiagnostics();
         openChangelog();
     }
 
-    // Debug panel toggles.
-    const debugToggleEl = document.getElementById("debugToggle");
-    const debugPanelEl = document.getElementById("debugPanel");
-    debugToggleEl?.addEventListener("click", () => {
-        const opening = debugPanelEl.hidden;
-        debugPanelEl.hidden = !opening;
-        debugToggleEl.setAttribute("aria-expanded", String(opening));
+    // Viewer inspector sidebar toggles.
+    const viewerSidebarToggleEl = document.getElementById("viewerSidebarToggle");
+    const viewerSidebarEl = document.getElementById("viewerSidebar");
+    const viewerSidebarCloseEl = document.getElementById("viewerSidebarClose");
+    viewerSidebarToggleEl?.addEventListener("click", () => {
+        const opening = viewerSidebarEl.hidden;
+        viewerSidebarEl.hidden = !opening;
+        viewerSidebarToggleEl.setAttribute("aria-expanded", String(opening));
+        if (!opening) resizeViewer();
     });
-    document.getElementById("debugGrid")?.addEventListener("change", (event) => {
+    viewerSidebarCloseEl?.addEventListener("click", () => {
+        viewerSidebarEl.hidden = true;
+        viewerSidebarToggleEl.setAttribute("aria-expanded", "false");
+        resizeViewer();
+    });
+
+    // Grid toggle (viewer sidebar)
+    document.getElementById("sidebarDebugGrid")?.addEventListener("change", (event) => {
         gridHelper.visible = event.target.checked;
     });
-    document.getElementById("debugWireframe")?.addEventListener("change", (event) => {
+    // Wireframe toggle (viewer sidebar)
+    document.getElementById("sidebarDebugWireframe")?.addEventListener("change", (event) => {
         if (!currentModel) return;
         currentModel.traverse((obj) => {
             if (obj.isMesh) {
@@ -4392,12 +4711,18 @@ updateViewerDiagnostics();
             }
         });
     });
-    document.getElementById("debugBBox")?.addEventListener("change", () => {
+    // Bounding box toggle (viewer sidebar)
+    document.getElementById("sidebarDebugBBox")?.addEventListener("change", () => {
         updateBoundingBoxHelper();
     });
-    document.getElementById("debugAutoRotate")?.addEventListener("change", (event) => {
+    // Auto-rotate toggle (viewer sidebar)
+    document.getElementById("sidebarDebugAutoRotate")?.addEventListener("change", (event) => {
         controls.autoRotate = event.target.checked;
         controls.autoRotateSpeed = 2.0;
+    });
+    // Backface culling toggle (viewer sidebar)
+    document.getElementById("sidebarBackfaceCulling")?.addEventListener("change", (event) => {
+        applyBackfaceCulling(event.target.checked);
     });
 }
 
