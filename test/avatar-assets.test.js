@@ -18,8 +18,7 @@ const RESEARCH = path.join(
 );
 
 // The research snapshot ships with `main` (docs/) but not with the
-// backend-only deploy branch; skip the snapshot assertion when absent so the
-// deploy suite stays green without pulling in unrelated docs assets.
+// backend-only deploy branch; skip the snapshot assertion when absent.
 const HAS_RESEARCH = fs.existsSync(RESEARCH);
 
 const assets = (...ids) => ids.map((id) => ({ assetType: { id, name: `type-${id}` } }));

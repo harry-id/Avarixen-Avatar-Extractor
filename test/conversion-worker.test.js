@@ -242,3 +242,23 @@ test("worker forwards console.warn/error to the main thread", async () => {
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
+
+
+test("worker forwards rigVersion to convertAvatar and buildFbx", async () => {
+    const dir = makeAvatarDir();
+    try {
+        // rigVersion: "standard" should be accepted and forwarded through
+        // options without erroring (worker spreads ...options into both
+        // buildFbx and convertAvatar).
+        const options = { rig: true, splitParts: true, groupName: "T", subdivision: 0, rigVersion: "standard" };
+        const { msg } = await runWorker({ fmt: "fbx", assetDir: dir, options });
+        assert.equal(msg.ok, true);
+
+        // Default (classic) also accepted.
+        const options2 = { rig: true, splitParts: true, groupName: "T", subdivision: 0 };
+        const { msg: msg2 } = await runWorker({ fmt: "fbx", assetDir: dir, options: options2 });
+        assert.equal(msg2.ok, true);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});

@@ -354,6 +354,12 @@ module.exports = function (app, options = {}) {
 
         try {
             const moreJoints = parseBool(req.query.moreJoints);
+            let rigVersion = req.query.rigVersion;
+            if (rigVersion === undefined || rigVersion === "" || rigVersion === "classic") {
+                rigVersion = "classic";
+            } else if (rigVersion !== "standard") {
+                rigVersion = "classic";
+            }
             // Serialize with downloads/conversions for the same user so the
             // explorer cannot read avatar.json/avatar.obj across a cache swap.
             // tryWithUserLock is non-blocking: if a same-user download/conversion
@@ -361,7 +367,7 @@ module.exports = function (app, options = {}) {
             // blocking while holding the slot. getPartInfo does not take the
             // lock itself, so there is no re-entry/deadlock.
             const attempt = tryWithUserLock(userId, () =>
-                getPartInfo(assetDir, { moreJoints })
+                getPartInfo(assetDir, { moreJoints, rigVersion })
             );
 
             if (attempt.locked) {
@@ -433,6 +439,14 @@ module.exports = function (app, options = {}) {
             Math.min(4, Number.parseInt(req.query.subdivision, 10) || 0)
         );
         const moreJoints = parseBool(req.query.moreJoints);
+        // Rig version: "classic" (default, pre-6fd3240 behavior) or
+        // "standard" (Roblox-standard hierarchy/pivots/skinning).
+        let rigVersion = req.query.rigVersion;
+        if (rigVersion === undefined || rigVersion === "" || rigVersion === "classic") {
+            rigVersion = "classic";
+        } else if (rigVersion !== "standard") {
+            rigVersion = "classic";
+        }
         // "Bend accessories" skins multi-part R15 clothing so it deforms
         // with the body; off keeps every accessory rigid. Default: off,
         // EXCEPT auto-enabled below (inside the cache lock) when the
@@ -538,6 +552,7 @@ module.exports = function (app, options = {}) {
                     subdivision,
                     moreJoints,
                     bendAccessories,
+                    rigVersion,
                     embedTextures: !separate,
                     excludeSubdivision
                 }

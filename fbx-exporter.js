@@ -270,7 +270,8 @@ async function buildFbx({
     excludeSubdivision = [],
     rig = false,
     moreJoints = false,
-    bendAccessories = false
+    bendAccessories = false,
+    rigVersion = "classic"
 }) {
     assertObjTextLimits(objText);
 
@@ -321,7 +322,8 @@ async function buildFbx({
             moreJoints,
             hint,
             bendAccessories,
-            hasLayeredClothing
+            hasLayeredClothing,
+            rigVersion
         }))
         : null;
 
@@ -333,7 +335,8 @@ async function buildFbx({
                 moreJoints,
                 hint,
                 bendAccessories,
-                hasLayeredClothing
+                hasLayeredClothing,
+                rigVersion
             }));
         } catch {
             splitData = null;

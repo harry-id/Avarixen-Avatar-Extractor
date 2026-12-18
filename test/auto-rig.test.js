@@ -530,7 +530,7 @@ test("R15 hip bones originate at the LowerTorso hip ratios", () => {
         RightFoot: "RightFoot"
     };
 
-    const joints = computeJoints(mapping, boxes, 0, 0, 0, "R15");
+    const joints = computeJoints(mapping, boxes, 0, 0, 0, "R15", false, "standard");
 
     // Mesh-class body (UpperTorso sx/sy = 1.82/1.93): hip x inset is
     // 0.595 * LowerTorso.sx/2 = 0.595 * 0.99 from center, y at the
@@ -568,7 +568,7 @@ test("R6 pivots match Roblox block fixture ground truth", () => {
         "Right Leg": boxFromCenter(0.5, 1, 0, 1, 2, 1)
     };
     const mapping = Object.fromEntries(Object.keys(boxes).map((n) => [n, n]));
-    const joints = computeJoints(mapping, boxes, 0, 0, 0, "R6");
+    const joints = computeJoints(mapping, boxes, 0, 0, 0, "R6", false, "standard");
 
     // RootJoint/Neck/Shoulder/Hip Motor6D world pivots from the fixture.
     assertJointNear(joints, "HumanoidRootPart", [0, 3, 0]);
@@ -579,7 +579,7 @@ test("R6 pivots match Roblox block fixture ground truth", () => {
     assertJointNear(joints, "Left Leg", [-1, 2, 0]);
     assertJointNear(joints, "Right Leg", [1, 2, 0]);
 
-    const { parentOf, rootName } = buildParentMap("R6", joints);
+    const { parentOf, rootName } = buildParentMap("R6", joints, "standard");
     assert.equal(rootName, "HumanoidRootPart");
     assert.equal(parentOf["Left Leg"], "Torso");
     assert.equal(parentOf["Right Leg"], "Torso");
@@ -608,7 +608,7 @@ test("R15 pivots match Roblox block fixture ground truth", () => {
         RightFoot: boxFromCenter(0.5, 0.15, 0, 1, 0.3, 1)
     };
     const mapping = Object.fromEntries(Object.keys(boxes).map((n) => [n, n]));
-    const joints = computeJoints(mapping, boxes, 0, 0, 0, "R15");
+    const joints = computeJoints(mapping, boxes, 0, 0, 0, "R15", false, "standard");
 
     assertJointNear(joints, "HumanoidRootPart", [0, 2, 0]);
     assertJointNear(joints, "Waist", [0, 2.4, 0]);
@@ -623,7 +623,7 @@ test("R15 pivots match Roblox block fixture ground truth", () => {
     assertJointNear(joints, "LeftLowerLeg", [-0.5, 1.18, 0]);
     assertJointNear(joints, "LeftFoot", [-0.5, 0.252, 0]);
 
-    const { parentOf, rootName } = buildParentMap("R15", joints);
+    const { parentOf, rootName } = buildParentMap("R15", joints, "standard");
     assert.equal(rootName, "HumanoidRootPart");
     assert.equal(parentOf.Waist, "LowerTorso");
     assert.equal(parentOf.UpperTorso, "Waist");
@@ -662,7 +662,7 @@ test("R15 shoulder/hip pivots follow scaled (Rthro/skinned) fixture ratios", () 
             LeftUpperLeg: c.upperLeg
         };
         const mapping = Object.fromEntries(Object.keys(boxes).map((n) => [n, n]));
-        const joints = computeJoints(mapping, boxes, 0, 0, 0, "R15");
+        const joints = computeJoints(mapping, boxes, 0, 0, 0, "R15", false, "standard");
         assertJointNear(joints, "LeftUpperArm", c.shoulder);
         assert.ok(
             Math.abs(joints.LeftUpperLeg[0] - c.hipXY[0]) <= 0.02 &&
@@ -670,6 +670,139 @@ test("R15 shoulder/hip pivots follow scaled (Rthro/skinned) fixture ratios", () 
             `${c.label} hip ${joints.LeftUpperLeg} vs ${c.hipXY}`
         );
     }
+});
+
+test("R6 classic pivots (default rigVersion)", () => {
+    // Pre-6fd3240: root at [torso.cx, torso.ymin, cz], legs under
+    // HumanoidRootPart, synthetic Waist with moreJoints, shoulder at arm
+    // center X / torso top, hip at leg center X / torso bottom.
+    const boxes = {
+        Head: boxFromCenter(0, 4.5, 0, 2, 1, 1),
+        Torso: boxFromCenter(0, 3, 0, 2, 2, 1),
+        "Left Arm": boxFromCenter(-1.5, 3, 0, 1, 2, 1),
+        "Right Arm": boxFromCenter(1.5, 3, 0, 1, 2, 1),
+        "Left Leg": boxFromCenter(-0.5, 1, 0, 1, 2, 1),
+        "Right Leg": boxFromCenter(0.5, 1, 0, 1, 2, 1)
+    };
+    const mapping = Object.fromEntries(Object.keys(boxes).map((n) => [n, n]));
+    const joints = computeJoints(mapping, boxes, 0, 0, 0, "R6");
+
+    // Default rigVersion is "classic": root at torso bottom (ymin = 2).
+    assertJointNear(joints, "HumanoidRootPart", [0, 2, 0]);
+    assertJointNear(joints, "Torso", [0, 3, 0]);
+    assertJointNear(joints, "Neck", [0, 4, 0]);
+    // Classic shoulder at arm center X, torso top (ymax = 4).
+    assertJointNear(joints, "Left Arm", [-1.5, 4, 0]);
+    assertJointNear(joints, "Right Arm", [1.5, 4, 0]);
+    // Classic hip at leg center X, torso bottom (ymin = 2).
+    assertJointNear(joints, "Left Leg", [-0.5, 2, 0]);
+    assertJointNear(joints, "Right Leg", [0.5, 2, 0]);
+
+    const { parentOf, rootName } = buildParentMap("R6", joints);
+    assert.equal(rootName, "HumanoidRootPart");
+    // Classic R6: legs parented under HumanoidRootPart.
+    assert.equal(parentOf["Left Leg"], "HumanoidRootPart");
+    assert.equal(parentOf["Right Leg"], "HumanoidRootPart");
+    // No synthetic Waist without moreJoints.
+    assert.equal(parentOf.Waist, undefined);
+    assert.equal(joints.Waist, undefined);
+});
+
+test("R6 classic more-joints adds Waist bone", () => {
+    const boxes = {
+        Head: boxFromCenter(0, 4.5, 0, 2, 1, 1),
+        Torso: boxFromCenter(0, 3, 0, 2, 2, 1),
+        "Left Arm": boxFromCenter(-1.5, 3, 0, 1, 2, 1),
+        "Right Arm": boxFromCenter(1.5, 3, 0, 1, 2, 1),
+        "Left Leg": boxFromCenter(-0.5, 1, 0, 1, 2, 1),
+        "Right Leg": boxFromCenter(0.5, 1, 0, 1, 2, 1)
+    };
+    const mapping = Object.fromEntries(Object.keys(boxes).map((n) => [n, n]));
+    const joints = computeJoints(mapping, boxes, 0, 0, 0, "R6", true);
+
+    // Classic: synthetic Waist above the hip.
+    assert.ok(joints.Waist);
+    assertJointNear(joints, "Waist", [0, 2.6, 0]); // ymin + sy*0.3 = 2 + 0.6
+
+    const { parentOf } = buildParentMap("R6", joints);
+    assert.equal(parentOf["Left Leg"], "HumanoidRootPart");
+});
+
+test("R15 classic root and torso (default rigVersion)", () => {
+    // Pre-6fd3240: R15 root is "Root", no Waist, UpperTorso/LowerTorso
+    // at part centers, outer-box shoulder/hip pivots.
+    const boxes = {
+        Head: boxFromCenter(0, 4.59, 0, 1.2, 1.2, 1.2),
+        UpperTorso: boxFromCenter(0, 3.2, 0, 2, 1.6, 1),
+        LowerTorso: boxFromCenter(0, 2.2, 0, 2, 0.4, 1),
+        LeftUpperArm: boxFromCenter(-1.5, 3.369, 0, 1, 1.169, 1),
+        LeftLowerArm: boxFromCenter(-1.5, 2.776, 0, 1, 1.052, 1),
+        LeftHand: boxFromCenter(-1.5, 2.15, 0, 1, 0.3, 1),
+        RightUpperArm: boxFromCenter(1.5, 3.369, 0, 1, 1.169, 1),
+        RightLowerArm: boxFromCenter(1.5, 2.776, 0, 1, 1.052, 1),
+        RightHand: boxFromCenter(1.5, 2.15, 0, 1, 0.3, 1),
+        LeftUpperLeg: boxFromCenter(-0.5, 1.58, 0, 1, 1.22, 1),
+        LeftLowerLeg: boxFromCenter(-0.5, 0.8, 0, 1, 1.19, 1),
+        LeftFoot: boxFromCenter(-0.5, 0.15, 0, 1, 0.3, 1),
+        RightUpperLeg: boxFromCenter(0.5, 1.58, 0, 1, 1.22, 1),
+        RightLowerLeg: boxFromCenter(0.5, 0.8, 0, 1, 1.19, 1),
+        RightFoot: boxFromCenter(0.5, 0.15, 0, 1, 0.3, 1)
+    };
+    const mapping = Object.fromEntries(Object.keys(boxes).map((n) => [n, n]));
+    const joints = computeJoints(mapping, boxes, 0, 0, 0, "R15");
+
+    // Classic: root is "Root" at LowerTorso bottom (ymin = 2.0).
+    assertJointNear(joints, "Root", [0, 2, 0]);
+    assert.equal(joints["HumanoidRootPart"], undefined);
+    // Classic: no Waist bone.
+    assert.equal(joints.Waist, undefined);
+    // Classic: UpperTorso/LowerTorso at part centers.
+    assertJointNear(joints, "UpperTorso", [0, 3.2, 0]);
+    assertJointNear(joints, "LowerTorso", [0, 2.2, 0]);
+
+    const { parentOf, rootName } = buildParentMap("R15", joints);
+    assert.equal(rootName, "Root");
+    // Classic: no Waist in parent map.
+    assert.equal(parentOf.Waist, undefined);
+    assert.equal(parentOf.UpperTorso, "Root");
+    assert.equal(parentOf.LowerTorso, "Root");
+});
+
+test("R15 classic uses parent-face-point limb pivots (no blend)", () => {
+    const boxes = {
+        Head: boxFromCenter(0, 4.59, 0, 1.2, 1.2, 1.2),
+        UpperTorso: boxFromCenter(0, 3.2, 0, 2, 1.6, 1),
+        LowerTorso: boxFromCenter(0, 2.2, 0, 2, 0.4, 1),
+        LeftUpperArm: boxFromCenter(-1.5, 3.369, 0, 1, 1.169, 1),
+        LeftLowerArm: boxFromCenter(-1.5, 2.776, 0, 1, 1.052, 1),
+        LeftHand: boxFromCenter(-1.5, 2.15, 0, 1, 0.3, 1),
+        LeftUpperLeg: boxFromCenter(-0.5, 1.58, 0, 1, 1.22, 1),
+        LeftLowerLeg: boxFromCenter(-0.5, 0.8, 0, 1, 1.19, 1),
+        LeftFoot: boxFromCenter(-0.5, 0.15, 0, 1, 0.3, 1)
+    };
+    const mapping = Object.fromEntries(Object.keys(boxes).map((n) => [n, n]));
+    const joints = computeJoints(mapping, boxes, 0, 0, 0, "R15");
+
+    // Classic: elbow at parent face point (UpperArm bottom center = 3.369 - 1.169/2 = 2.7845),
+    // NOT at the facing midpoint (~3.04 in standard).
+    assert.ok(Math.abs(joints.LeftLowerArm[1] - 2.7845) < 0.01, `elbow y=${joints.LeftLowerArm[1]}`);
+    // Classic: wrist at LowerArm face point (bottom center = 2.776 - 1.052/2 = 2.25).
+    assert.ok(Math.abs(joints.LeftHand[1] - 2.25) < 0.01, `wrist y=${joints.LeftHand[1]}`);
+    // Classic: knee at UpperLeg face point (bottom center = 1.58 - 1.22/2 = 0.97).
+    assert.ok(Math.abs(joints.LeftLowerLeg[1] - 0.97) < 0.01, `knee y=${joints.LeftLowerLeg[1]}`);
+    // Classic: ankle at LowerLeg face point (bottom center = 0.8 - 1.19/2 = 0.205).
+    assert.ok(Math.abs(joints.LeftFoot[1] - 0.205) < 0.01, `ankle y=${joints.LeftFoot[1]}`);
+
+    // Classic: no R15 entries in LIMB_BONES → rigid segments, no blend.
+    const { limbSkinFor } = require("../auto-rig");
+    // Access via createSkinner internals: LIMB_BONES has no R15 keys in classic.
+    const { createSkinner } = require("../auto-rig");
+    const boneNameToIdx = {};
+    Object.keys(joints).forEach((name, i) => { boneNameToIdx[name] = i; });
+    const { limbSkinFor: classicSkin } = createSkinner(joints, boneNameToIdx);
+    // R15 part bones should not blend in classic.
+    assert.equal(classicSkin("LeftUpperArm"), null);
+    assert.equal(classicSkin("LeftUpperLeg"), null);
 });
 
 test("GLB rig orients bones along the limbs", async () => {
@@ -760,7 +893,7 @@ test("GLB accessories are bone-parented to their body part's bone", async () => 
         ].join("\n");
         fs.writeFileSync(path.join(dir, "avatar.obj"), obj);
 
-        const conversion = await convertAvatar(dir, { rig: true, splitParts: true });
+        const conversion = await convertAvatar(dir, { rig: true, splitParts: true, rigVersion: "standard" });
         const root = conversion.doc.getRoot();
         const find = (name) => root.listNodes().find((n) => n.getName() === name);
 
@@ -983,7 +1116,7 @@ test("R6 more-joints adds lower arm/leg and foot joints", () => {
         Player1: makeBox(0.1, 0.9, 2, 6, -0.3, 0.3)
     };
 
-    const joints = computeJoints(mapping, boxes, 0, 0, 0, "R6", true);
+    const joints = computeJoints(mapping, boxes, 0, 0, 0, "R6", true, "standard");
     assert.ok(joints["Left LowerArm"]);
     assert.ok(joints["Right LowerArm"]);
     assert.ok(joints["Left LowerLeg"]);
@@ -992,7 +1125,7 @@ test("R6 more-joints adds lower arm/leg and foot joints", () => {
     // Roblox R6 has no Waist joint: RootJoint at the torso center replaces
     // the old synthetic Waist bone.
     assert.equal(joints["Waist"], undefined);
-    const { parentOf } = buildParentMap("R6", joints);
+    const { parentOf } = buildParentMap("R6", joints, "standard");
     assert.equal(parentOf["Left Leg"], "Torso");
     assert.equal(parentOf["Right Leg"], "Torso");
 });
@@ -1004,7 +1137,8 @@ test("R15 limb meshes blend skin weights across elbows and knees", async () => {
         writeR15Avatar(dir);
         const conversion = await convertAvatar(dir, {
             rig: true,
-            splitParts: true
+            splitParts: true,
+            rigVersion: "standard"
         });
         const root = conversion.doc.getRoot();
 
