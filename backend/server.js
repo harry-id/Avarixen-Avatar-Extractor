@@ -457,6 +457,104 @@ app.get("/api/health", (req, res) => {
     res.json({ status: "online", version: APP_VERSION });
 });
 
+// ---------------------------------------------------------------------------
+// Worker / IP guard middleware for /api/roblox.
+//
+// Blocks Cloudflare Worker requests (cf-worker header) and requests from IPs
+// listed in BLOCKED_IPS, with optional trace-only logging. Defaults are off
+// / empty so existing self-hosters and tests are unaffected.
+// ---------------------------------------------------------------------------
+function parseBlockedIps(value) {
+    if (!value) {
+        return new Set();
+    }
+    return new Set(
+        String(value)
+            .split(",")
+            .map((ip) => ip.trim().toLowerCase())
+            .filter(Boolean)
+    );
+}
+
+const blockCfWorkers = process.env.BLOCK_CF_WORKERS === "1" || /^(true|yes)$/i.test(
+    String(process.env.BLOCK_CF_WORKERS || "")
+);
+const traceBlockedRequests =
+    process.env.TRACE_BLOCKED_REQUESTS !== "false"; // default on
+const blockedIps = parseBlockedIps(process.env.BLOCKED_IPS);
+
+function clientIpForGuard(req) {
+    const cfIp = req.headers["cf-connecting-ip"];
+    // cf-connecting-ip may carry a comma-separated chain (leftmost is the
+    // original client). Express may deliver it as a single string or an array.
+    const raw = Array.isArray(cfIp) ? cfIp[0] : cfIp;
+    const first = String(raw || "")
+        .split(",")
+        .map((part) => part.trim())
+        .filter(Boolean)[0] || "";
+    const ip = (first || String(req.ip || "")).trim().toLowerCase();
+    return ip.replace(/^::ffff:/, "");
+}
+
+function logWorkerGuard(entry) {
+    if (!traceBlockedRequests) {
+        return;
+    }
+    process.stderr.write(`[worker-guard] ${JSON.stringify(entry)}\n`);
+}
+
+app.use("/api/roblox", (req, res, next) => {
+    if (req.method === "OPTIONS") {
+        return next();
+    }
+
+    const ip = clientIpForGuard(req);
+    const cfWorker = Boolean(req.headers["cf-worker"]);
+    const cfRay = req.get("cf-ray") || "-";
+    const origin = req.get("origin") || "-";
+    const referer = req.get("referer") || "-";
+    const ua = req.get("user-agent") || "-";
+    const action = cfWorker ? "worker" : blockedIps.has(ip) ? "blocked-ip" : null;
+
+    if (!action) {
+        return next();
+    }
+
+    if (action === "worker" && !blockCfWorkers) {
+        // Trace only: a Cloudflare Worker is present but blocking is disabled.
+        logWorkerGuard({
+            action: "traced",
+            method: req.method,
+            path: req.originalUrl,
+            ip,
+            cfRay,
+            cfWorker: true,
+            origin,
+            referer,
+            ua
+        });
+        return next();
+    }
+
+    // Blocked: either cf-worker + BLOCK_CF_WORKERS, or IP in BLOCKED_IPS.
+    logWorkerGuard({
+        action: "blocked",
+        method: req.method,
+        path: req.originalUrl,
+        ip,
+        cfRay,
+        cfWorker: cfWorker || false,
+        origin,
+        referer,
+        ua
+    });
+
+    const lang = getLang(req);
+    return res.status(403).json({
+        error: "Automated or Worker requests are not permitted."
+    });
+});
+
 app.post("/api/roblox/user", async (req, res) => {
     const lang = getLang(req);
 
