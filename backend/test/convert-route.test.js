@@ -1098,3 +1098,31 @@ test("bendAccessories auto-enables for layered avatars unless explicitly disable
         await fs.rm(USER_DIR, { recursive: true, force: true });
     }
 });
+
+
+test("rigVersion is forwarded to conversion job options", async () => {
+    await fs.mkdir(USER_DIR, { recursive: true });
+    await fs.writeFile(path.join(USER_DIR, "avatar.obj"), "# OBJ with no faces\n");
+    await fs.writeFile(path.join(USER_DIR, "avatar.mtl"), "");
+    const { ConversionPool } = require("../worker/conversion-pool");
+    const origRun = ConversionPool.prototype.run;
+    let captured = null;
+    ConversionPool.prototype.run = async function (job, opts) {
+        captured = job.options?.rigVersion ?? null;
+        if (job.options?.rig) throw new Error("no faces");
+        return { kind: "glb", data: new ArrayBuffer(0) };
+    };
+    try {
+        const pool = makeTestPool();
+        await withServer(async (base) => {
+            await fetch(`${base}/api/roblox/convert/${USER_ID}/glb?rig=1`).catch(() => {});
+            assert.equal(captured, "classic");
+            await fetch(`${base}/api/roblox/convert/${USER_ID}/glb?rig=1&rigVersion=standard`).catch(() => {});
+            assert.equal(captured, "standard");
+            await fetch(`${base}/api/roblox/convert/${USER_ID}/glb?rig=1&rigVersion=bogus`).catch(() => {});
+            assert.equal(captured, "classic");
+        }, { pool });
+    } finally {
+        ConversionPool.prototype.run = origRun;
+    }
+});

@@ -516,9 +516,12 @@
 
         .advanced {
             margin-top: 12px;
+            border: none;
+            background: transparent;
         }
 
         .advanced summary {
+            display: block;
             cursor: pointer;
             font-size: 13px;
             color: #aab4c8;
@@ -526,12 +529,10 @@
         }
 
         .advanced-body {
-            display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            display: block;
             gap: 12px;
             padding: 12px 14px;
             margin-top: 0;
-            border-top: 1px solid var(--aae-border);
         }
 
         .advanced-body select,
@@ -643,8 +644,13 @@
         .controls {
             display: flex;
             flex-wrap: wrap;
-            gap: 10px;
+            gap: 12px;
             margin-top: 16px;
+            padding: 10px 12px;
+            background: var(--aae-panel);
+            border: 1px solid var(--aae-border);
+            border-radius: 8px;
+            align-items: center;
         }
 
         .dropdown {
@@ -653,13 +659,21 @@
         }
 
         .split-button {
-            display: flex;
-            gap: 6px;
+            display: inline-flex;
+            gap: 0;
             align-items: center;
+            border: 1px solid var(--aae-border);
+            border-radius: 6px;
+            overflow: hidden;
+            background: var(--aae-panel);
         }
 
         .split-button #downloadButton {
             min-width: 140px;
+            border-radius: 6px 0 0 6px;
+            border-right: 1px solid var(--aae-border);
+            border-top-right-radius: 0;
+            border-bottom-right-radius: 0;
         }
 
         .split-button .arrow-button {
@@ -667,7 +681,9 @@
             padding: 0;
             font-size: 17px;
             line-height: 1;
-            border-radius: 6px;
+            border-radius: 0 6px 6px 0;
+            border-top-left-radius: 0;
+            border-bottom-left-radius: 0;
             text-align: center;
         }
 
@@ -1258,7 +1274,7 @@
         </aside>
     </div>
 
-    <div class="controls">
+        <div class="controls">
         <button id="reloadButton" data-i18n="reloadButton" disabled>Reload Model</button>
 
         <div class="dropdown">
@@ -1293,20 +1309,20 @@
                 </button>
             </div>
         </div>
-    </div>
 
-    <div class="options">
-        <label class="option-checkbox">
-            <input type="checkbox" id="separateAssets">
-            <span data-i18n="optionSeparateAssets"
-                  data-i18n-title="optionSeparateAssetsHint"
-                  title="Export separate asset files (textures/bin) in one ZIP.">Separate assets</span>
-        </label>
-        <label class="option-checkbox">
-            <input type="checkbox" id="autoRig">
-            <span data-i18n="optionAutoRig">Auto-rig (R6/R15)</span>
-            <span class="experimental-badge">Experimental</span>
-        </label>
+        <div class="options">
+            <label class="option-checkbox">
+                <input type="checkbox" id="separateAssets">
+                <span data-i18n="optionSeparateAssets"
+                      data-i18n-title="optionSeparateAssetsHint"
+                      title="Export separate asset files (textures/bin) in one ZIP.">Separate assets</span>
+            </label>
+            <label class="option-checkbox">
+                <input type="checkbox" id="autoRig">
+                <span data-i18n="optionAutoRig">Auto-rig (R6/R15)</span>
+                <span class="experimental-badge">Experimental</span>
+            </label>
+        </div>
     </div>
 
     <details class="advanced">
@@ -1320,6 +1336,13 @@
                     <option value="2" data-i18n="meshQualityMedium">Medium (Subdivision 2)</option>
                     <option value="3" data-i18n="meshQualityHigh">High (Subdivision 3)</option>
                     <option value="4" data-i18n="meshQualityExtreme">Extreme (Subdivision 4)</option>
+                </select>
+            </label>
+            <label class="option-checkbox">
+                <span data-i18n="rigVersionLabel">Rig version</span>
+                <select id="rigVersion">
+                    <option value="classic" data-i18n="rigVersionClassic" selected>Classic</option>
+                    <option value="standard" data-i18n="rigVersionStandard">Roblox Standard</option>
                 </select>
             </label>
             <label class="option-checkbox" id="moreJointsRow"
@@ -1342,8 +1365,6 @@
             </label>
         </div>
     </details>
-
-
 </section>
 
 <section id="view-lookup" class="app-view" hidden>
@@ -1420,13 +1441,13 @@
             <span class="footer-tag">Fork (Current)</span>
         </a>
     </div>
-        <div class="footer-bottom">
+    <p class="footer-disclaimer" data-i18n="footerDisclaimer">Avarixen is not affiliated with Roblox Corporation. Roblox is a trademark of Roblox Corporation.</p>
+
+    <div class="footer-bottom">
         <p class="copyright">© 2026 <a href="https://github.com/Avarixen" target="_blank" rel="noopener noreferrer">Avarixen</a>. All rights reserved.</p>
         <span id="appVersion" class="app-version"></span>
         <button type="button" id="footerChangelogBtn" class="changelog-btn" data-i18n="settingsViewChangelog">View Changelog</button>
     </div>
-
-    <p class="footer-disclaimer" data-i18n="footerDisclaimer">Avarixen is not affiliated with Roblox Corporation. Roblox is a trademark of Roblox Corporation.</p>
 </footer>
 
 <div id="changelogModal" class="modal-backdrop" hidden>
@@ -2016,6 +2037,13 @@ function updateOptionVisibility() {
     if (bendAccessoriesRow) {
         // Only relevant when an auto-rig skeleton is being generated.
         bendAccessoriesRow.hidden = !autoRig.checked;
+    }
+
+    const rigVersionEl = document.getElementById("rigVersion");
+    if (rigVersionEl) {
+        // Rig version only matters when auto-rig is on; dim it otherwise.
+        rigVersionEl.disabled = !autoRig.checked;
+        rigVersionEl.closest("label").classList.toggle("disabled", !autoRig.checked);
     }
 
     applyForcedMeshQuality();
@@ -3204,9 +3232,12 @@ async function buildExplorer(userId) {
 
         const moreJointsEl = document.getElementById("moreJoints");
         const moreJoints = !!(moreJointsEl && moreJointsEl.checked);
+        const rigVersionEl = document.getElementById("rigVersion");
+        const rigVersion = rigVersionEl ? rigVersionEl.value : "classic";
         const partsUrl =
             `${BACKEND_URL}/api/roblox/parts/${encodeURIComponent(userId)}` +
-            (moreJoints ? "?moreJoints=1" : "");
+            (moreJoints ? "?moreJoints=1" : "") +
+            (rigVersion && rigVersion !== "classic" ? (moreJoints ? "&" : "?") + "rigVersion=" + rigVersion : "");
 
         const resp = await apiFetch(
 
@@ -3667,6 +3698,13 @@ document
         if (currentGroups) renderExplorer();
     });
 
+document
+    .getElementById("rigVersion")
+    .addEventListener("change", () => {
+        updateOptionVisibility();
+        if (currentGroups) renderExplorer();
+    });
+
 window.addEventListener("resize", () => {
     if (downloadDropdown.classList.contains("show")) {
         positionDropdown();
@@ -3901,6 +3939,10 @@ async function downloadConverted(format) {
     // Bend accessories: when on, multi-part R15 clothing deforms with the body.
     const bendAccessories = document.getElementById("bendAccessories").checked;
 
+    // Rig version: "classic" (default) or "standard"; only relevant with auto-rig.
+    const rigVersionEl = document.getElementById("rigVersion");
+    const rigVersion = rigVersionEl ? rigVersionEl.value : "classic";
+
     const convertUrl = `${BACKEND_URL}/api/roblox/convert/${encodeURIComponent(currentUserId)}/${format}`;
 
     const customExportName =
@@ -3912,6 +3954,7 @@ async function downloadConverted(format) {
         subdivision,
         moreJoints,
         bendAccessories,
+        rigVersion,
         name: customExportName || currentDisplayName
     });
     const qs = params.toString();

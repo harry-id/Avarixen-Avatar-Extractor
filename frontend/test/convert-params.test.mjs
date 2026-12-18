@@ -29,6 +29,18 @@ test("moreJoints enables the moreJoints parameter", () => {
     assert.equal(buildConversionParams({ moreJoints: false }).get("moreJoints"), null);
 });
 
+test("rigVersion defaults to classic and is sent only when rig is enabled", () => {
+    // Default: classic, not sent unless rig is on.
+    assert.equal(buildConversionParams({}).get("rigVersion"), null);
+    assert.equal(buildConversionParams({ rig: false }).get("rigVersion"), null);
+    // Explicit classic with rig: sent as "classic".
+    assert.equal(buildConversionParams({ rig: true, rigVersion: "classic" }).get("rigVersion"), "classic");
+    // Explicit standard with rig: sent as "standard".
+    assert.equal(buildConversionParams({ rig: true, rigVersion: "standard" }).get("rigVersion"), "standard");
+    // Unknown values fall back to classic.
+    assert.equal(buildConversionParams({ rig: true, rigVersion: "bogus" }).get("rigVersion"), "classic");
+});
+
 test("bendAccessories is sent only when the rig is enabled, as 0 or 1", () => {
     assert.equal(buildConversionParams({ rig: true, bendAccessories: true }).get("bendAccessories"), "1");
     assert.equal(buildConversionParams({ rig: true, bendAccessories: false }).get("bendAccessories"), "0");
