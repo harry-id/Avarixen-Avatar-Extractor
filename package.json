@@ -11,5 +11,9 @@
     "start": "node start.js",
     "setup": "npm install",
     "test": "npm test --prefix backend"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "playwright": "^1.66.1"
   }
 }

@@ -22,6 +22,15 @@ app.get(["/", "/index.html"], (req, res) => {
     res.sendFile(path.join(__dirname, "index.html"));
 });
 
+// Serve the extracted stylesheet and application module with correct MIME types.
+app.get("/styles.css", (req, res) => {
+    res.type("text/css; charset=utf-8").sendFile(path.join(__dirname, "styles.css"));
+});
+
+app.get("/app.js", (req, res) => {
+    res.type("text/javascript; charset=utf-8").sendFile(path.join(__dirname, "app.js"));
+});
+
 // Serve the extracted frontend ES modules added during the testability
 // extraction (status.mjs, format-support.mjs, naming.mjs, convert-params.mjs)
 // so the browser can resolve their relative module imports. Only these exact

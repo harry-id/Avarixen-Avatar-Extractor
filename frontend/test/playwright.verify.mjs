@@ -1,0 +1,314 @@
+import { test, expect } from "@playwright/test";
+
+const BASE = "http://127.0.0.1:4599";
+
+async function dismissChangelog(page) {
+    const dismiss = page.locator("#changelogDismiss");
+    if (await dismiss.isVisible({ timeout: 2000 })) {
+        await dismiss.click();
+        await page.waitForTimeout(200);
+    }
+}
+
+function isApiError(text) {
+    return text.includes("api.harrycore.web.id") ||
+        text.includes("Failed to load resource") ||
+        text.includes("net::ERR_FAILED");
+}
+
+test.describe("frontend refactor verification", () => {
+    test("loads index.html with styles.css and app.js served with correct MIME types", async ({ page }) => {
+        const statuses = [];
+        const frontendErrors = [];
+
+        page.on("response", (res) => {
+            statuses.push({ url: res.url(), status: res.status() });
+        });
+        page.on("console", (msg) => {
+            const text = msg.text();
+            if (msg.type() === "error" && !isApiError(text)) {
+                frontendErrors.push(text);
+            }
+        });
+        page.on("pageerror", (err) => {
+            frontendErrors.push(err.message);
+        });
+
+        const res = await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        expect(res.status()).toBe(200);
+
+        // Zero 404s for frontend resources
+        const notFound = statuses.filter((s) => s.status === 404);
+        expect(notFound).toEqual([]);
+
+        // Verify MIME types via headers
+        const cssRes = await page.request.get(`${BASE}/styles.css`);
+        expect(cssRes.headers()["content-type"]).toContain("text/css");
+        const jsRes = await page.request.get(`${BASE}/app.js`);
+        expect(jsRes.headers()["content-type"]).toContain("javascript");
+
+        // Zero frontend console errors
+        await page.waitForTimeout(500);
+        expect(frontendErrors).toEqual([]);
+    }, 30000);
+
+    test("footer pinned to viewport bottom on short pages (Community Assets / About Website)", async ({ page }) => {
+        const frontendErrors = [];
+        page.on("console", (msg) => {
+            if (msg.type() === "error" && !isApiError(msg.text())) {
+                frontendErrors.push(msg.text());
+            }
+        });
+        await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        await dismissChangelog(page);
+
+        const footer = page.locator("footer");
+
+        // Try Community Assets first (shortest page), fall back to About Website
+        const communityNav = page.locator('button.nav-item[data-view="community"]');
+        await communityNav.click();
+        await page.waitForTimeout(300);
+
+        const fits = await page.evaluate(() => document.body.clientHeight <= window.innerHeight);
+        if (fits) {
+            const vp = await page.evaluate(() => window.innerHeight);
+            const footerRect = await footer.boundingBox();
+            expect(footerRect).toBeTruthy();
+            const footerBottom = footerRect.y + footerRect.height;
+            // Allow small tolerance for vh vs innerHeight rounding differences
+            expect(Math.abs(footerBottom - vp)).toBeLessThanOrEqual(20);
+        }
+
+        // Also try About Website
+        const aboutNav = page.locator('button.nav-item[data-view="about"]');
+        await aboutNav.click();
+        await page.waitForTimeout(300);
+
+        const fits2 = await page.evaluate(() => document.body.clientHeight <= window.innerHeight);
+        if (fits2) {
+            const vp2 = await page.evaluate(() => window.innerHeight);
+            const footerRect2 = await footer.boundingBox();
+            expect(footerRect2).toBeTruthy();
+            const footerBottom2 = footerRect2.y + footerRect2.height;
+            expect(Math.abs(footerBottom2 - vp2)).toBeLessThanOrEqual(20);
+        }
+
+        await page.waitForTimeout(500);
+        expect(frontendErrors).toEqual([]);
+    }, 30000);
+
+    test.describe("desktop 1280x800", () => {
+        test.use({ viewport: { width: 1280, height: 800 } });
+
+        test("debug closed shows ◇ diamond; open hides ◇ and shows ◆ header with zero overlap", async ({ page }) => {
+            const frontendErrors = [];
+            page.on("console", (msg) => {
+                if (msg.type() === "error" && !isApiError(msg.text())) {
+                    frontendErrors.push(msg.text());
+                }
+            });
+            await page.goto(BASE, { waitUntil: "domcontentloaded" });
+            await dismissChangelog(page);
+
+            const toggle = page.locator("#viewerSidebarToggle");
+            await expect(toggle).toBeVisible();
+            await expect(toggle).toHaveText("◇");
+            await expect(toggle).toHaveAttribute("title", "Open Debug Panel");
+
+            // Click to open
+            await toggle.click();
+            await page.waitForTimeout(300);
+
+            // ◇ button hidden when open
+            await expect(toggle).toBeHidden();
+
+            // ◆ close button visible in header
+            const closeBtn = page.locator("#viewerSidebarClose");
+            await expect(closeBtn).toBeVisible();
+            await expect(closeBtn).toHaveText("◆");
+            await expect(closeBtn).toHaveAttribute("title", "Close Debug Panel");
+
+            // Zero overlap: DEBUG heading and ◆ close button in flex row
+            const header = page.locator(".debug-header");
+            await expect(header).toBeVisible();
+            const heading = page.locator(".debug-heading");
+            await expect(heading).toHaveText("DEBUG");
+
+            // Compute positions: heading and close button should not overlap
+            const headingBox = await heading.boundingBox();
+            const closeBox = await closeBtn.boundingBox();
+            expect(headingBox).toBeTruthy();
+            expect(closeBox).toBeTruthy();
+            const headingRight = headingBox.x + headingBox.width;
+            const closeLeft = closeBox.x;
+            expect(headingRight).toBeLessThanOrEqual(closeLeft + 1);
+
+            // Close the panel
+            await closeBtn.click();
+            await page.waitForTimeout(300);
+            await expect(toggle).toBeVisible();
+            await expect(toggle).toHaveText("◇");
+
+            await page.waitForTimeout(500);
+            expect(frontendErrors).toEqual([]);
+        }, 30000);
+
+        test("sidebar shows Community Assets WIP + About Website; zero Developer Mode", async ({ page }) => {
+            const frontendErrors = [];
+            page.on("console", (msg) => {
+                if (msg.type() === "error" && !isApiError(msg.text())) {
+                    frontendErrors.push(msg.text());
+                }
+            });
+            await page.goto(BASE, { waitUntil: "domcontentloaded" });
+            await dismissChangelog(page);
+
+            const communityNav = page.locator('button.nav-item[data-view="community"]');
+            await expect(communityNav).toBeVisible();
+            await expect(communityNav.locator(".nav-badge")).toHaveText("WIP");
+
+            const aboutNav = page.locator('button.nav-item[data-view="about"]');
+            await expect(aboutNav).toBeVisible();
+
+            // No Developer Mode anywhere
+            const devText = page.locator("text=Developer Mode");
+            await expect(devText).toHaveCount(0);
+
+            await communityNav.click();
+            await page.waitForTimeout(300);
+            const locked = page.locator("#communityLocked");
+            await expect(locked).toHaveCount(0);
+
+            await page.waitForTimeout(500);
+            expect(frontendErrors).toEqual([]);
+        }, 30000);
+
+        test("Settings tiles render across Theme/General/Preferences/Advanced with Apply+Unset", async ({ page }) => {
+            const frontendErrors = [];
+            page.on("console", (msg) => {
+                if (msg.type() === "error" && !isApiError(msg.text())) {
+                    frontendErrors.push(msg.text());
+                }
+            });
+            await page.goto(BASE, { waitUntil: "domcontentloaded" });
+            await dismissChangelog(page);
+
+            const settingsNav = page.locator('button.nav-item[data-view="settings"]');
+            await settingsNav.click();
+            await page.waitForTimeout(300);
+
+            // Section headings (use h3 for the heading to avoid conflict with strong)
+            await expect(page.locator("h3:text('Theme')")).toBeVisible();
+            await expect(page.locator("h3:text('General')")).toBeVisible();
+            await expect(page.locator("h3:text('Preferences')")).toBeVisible();
+            await expect(page.locator("h3:text('Advanced')")).toBeVisible();
+
+            // Tiles
+            await expect(page.locator("#settingsTheme")).toBeVisible();
+            await expect(page.locator("#settingsPreferredFormat")).toBeVisible();
+            await expect(page.locator("#settingsPreferredSubdivision")).toBeVisible();
+            await expect(page.locator("#settingsPreferredRigVersion")).toBeVisible();
+            await expect(page.locator("#settingsBendAllByDefault")).toBeVisible();
+            await expect(page.locator("#settingsExportName")).toBeVisible();
+            await expect(page.locator("#settingsApiBaseUrl")).toBeVisible();
+            await expect(page.locator("#applyApiBaseUrl")).toBeVisible();
+            await expect(page.locator("#unsetApiBaseUrl")).toBeVisible();
+
+            // No Developer Mode / Changelog in Settings
+            await expect(page.locator("text=Developer Mode")).toHaveCount(0);
+            await expect(page.locator("#settingsChangelogBtn")).toHaveCount(0);
+
+            await page.waitForTimeout(500);
+            expect(frontendErrors).toEqual([]);
+        }, 30000);
+
+        test("theme switching changes body bg/text colors (dark→light→blue)", async ({ page }) => {
+            const frontendErrors = [];
+            page.on("console", (msg) => {
+                if (msg.type() === "error" && !isApiError(msg.text())) {
+                    frontendErrors.push(msg.text());
+                }
+            });
+            await page.goto(BASE, { waitUntil: "domcontentloaded" });
+            await dismissChangelog(page);
+            const settingsNav = page.locator('button.nav-item[data-view="settings"]');
+            await settingsNav.click();
+            await page.waitForTimeout(300);
+
+            const themeSelect = page.locator("#settingsTheme");
+            const body = page.locator("body");
+
+            // Default dark (Obsidian): #09090b bg, #fafafa text
+            await expect(body).toHaveCSS("background-color", /rgb\(9, 9, 11\)/);
+            await expect(body).toHaveCSS("color", /rgb\(250, 250, 250\)/);
+
+            // Switch to light (Daylight): #f4f4f5 bg, #18181b text
+            await themeSelect.selectOption("light");
+            await page.waitForTimeout(100);
+            await expect(body).toHaveCSS("background-color", /rgb\(244, 244, 245\)/);
+            await expect(body).toHaveCSS("color", /rgb\(24, 24, 27\)/);
+
+            // Switch to blue (Midnight): #0b1220 bg, #e2e8f0 text
+            await themeSelect.selectOption("blue");
+            await page.waitForTimeout(100);
+            await expect(body).toHaveCSS("background-color", /rgb\(11, 18, 32\)/);
+            await expect(body).toHaveCSS("color", /rgb\(226, 232, 240\)/);
+
+            await page.waitForTimeout(500);
+            expect(frontendErrors).toEqual([]);
+        }, 30000);
+
+        test("zero horizontal overflow on desktop", async ({ page }) => {
+            await page.goto(BASE, { waitUntil: "domcontentloaded" });
+            await dismissChangelog(page);
+            const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth);
+            const innerWidth = await page.evaluate(() => window.innerWidth);
+            expect(scrollWidth).toBeLessThanOrEqual(innerWidth);
+        }, 30000);
+    });
+
+    test.describe("mobile 390x844", () => {
+        test.use({ viewport: { width: 390, height: 844 } });
+
+        test("footer pinned to viewport bottom on short pages (Community Assets)", async ({ page }) => {
+            const frontendErrors = [];
+            page.on("console", (msg) => {
+                if (msg.type() === "error" && !isApiError(msg.text())) {
+                    frontendErrors.push(msg.text());
+                }
+            });
+            await page.goto(BASE, { waitUntil: "domcontentloaded" });
+            await dismissChangelog(page);
+
+            // On mobile the sidebar is closed; open it and go to Community Assets
+            const openBtn = page.locator("#sidebarOpenBtn");
+            if (await openBtn.isVisible()) {
+                await openBtn.click();
+                await page.waitForTimeout(300);
+            }
+            const communityNav = page.locator('button.nav-item[data-view="community"]');
+            await communityNav.click();
+            await page.waitForTimeout(300);
+
+            const footer = page.locator("footer");
+            const fits = await page.evaluate(() => document.body.clientHeight <= window.innerHeight);
+            if (fits) {
+                const vp = await page.evaluate(() => window.innerHeight);
+                const footerRect = await footer.boundingBox();
+                expect(footerRect).toBeTruthy();
+                const footerBottom = footerRect.y + footerRect.height;
+                expect(Math.abs(footerBottom - vp)).toBeLessThanOrEqual(20);
+            }
+
+            expect(frontendErrors).toEqual([]);
+        }, 30000);
+
+        test("zero horizontal overflow on mobile", async ({ page }) => {
+            await page.goto(BASE, { waitUntil: "domcontentloaded" });
+            await dismissChangelog(page);
+            const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth);
+            const innerWidth = await page.evaluate(() => window.innerWidth);
+            expect(scrollWidth).toBeLessThanOrEqual(innerWidth);
+        }, 30000);
+    });
+});

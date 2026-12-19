@@ -4,8 +4,6 @@ import assert from "node:assert/strict";
 import {
     APP_CHANGELOG_VERSION,
     shouldShowChangelog,
-    resolveDevMode,
-    serializeDevMode,
     resolveApiBaseUrl,
     cameraPositionForPreset,
     treeBranchPrefix
@@ -17,18 +15,6 @@ test("changelog notice shows when stored version differs", () => {
     assert.equal(shouldShowChangelog(APP_CHANGELOG_VERSION), false);
     assert.equal(shouldShowChangelog("v1", "v1"), false);
     assert.equal(shouldShowChangelog("v1", "v2"), true);
-});
-
-test("developer mode: ?dev= param wins over stored preference", () => {
-    assert.equal(resolveDevMode({ search: "?dev=1", stored: "0" }), true);
-    assert.equal(resolveDevMode({ search: "?dev=0", stored: "1" }), false);
-    assert.equal(resolveDevMode({ search: "?other=1", stored: "1" }), true);
-    assert.equal(resolveDevMode({ search: "", stored: "1" }), true);
-    assert.equal(resolveDevMode({ search: "", stored: "0" }), false);
-    assert.equal(resolveDevMode({ search: "", stored: null }), false);
-    assert.equal(resolveDevMode(), false);
-    assert.equal(serializeDevMode(true), "1");
-    assert.equal(serializeDevMode(false), "0");
 });
 
 test("api base url override trims and strips trailing slashes", () => {

@@ -5,7 +5,22 @@ All notable changes to Avarixen Avatar Extractor are documented here.
 ## [Unreleased]
 
 ### Added
-- Redesigned black-minimalist frontend: collapsible sidebar navigation (open by default on desktop, slide-over drawer on mobile) with Avatar Exporter / User Lookup (WIP) / Community Assets (Dev Only, gated by Developer Mode or `?dev=1`) / Settings (pinned bottom); no sticky header; compact footer with live API health/version, repository links, and the Roblox non-affiliation disclaimer.
+- Frontend asset split: inline `<style>` extracted to `frontend/styles.css` and inline `<script type="module">` extracted to `frontend/app.js`, both served by `frontend/server.js` with correct MIME types (`text/css; charset=utf-8` and `text/javascript; charset=utf-8`).
+- Debug drawer diamond icons: canvas-corner toggle uses hollow diamond `◇` (closed) / hidden when open; drawer header uses filled diamond `◆` close button in a normal-flow flex row with `DEBUG` heading — zero overlap.
+- Footer pinned to viewport bottom via flex column (`min-height: 100vh`, `flex: 1 0 auto` content, `footer { margin-top: auto }`) — not `position: fixed`.
+- Sidebar: `Community Assets` always visible with `WIP` badge (Developer Mode gating removed); new `About Website` nav item above Settings with themed cards (what it does, project origin/links, supported formats & rigging modes, version `v1.3.0-beta.3`, beta contact `@furehe`, Roblox disclaimer).
+- Settings rebuilt as single-row tiles: Theme (Obsidian/Daylight/Midnight, live + `localStorage`), General (placeholder), Preferences (format, mesh quality, rig version, "Bend accessories" default, custom export filename with locked extension + 6-variable tip), Advanced (Custom API base URL with Apply/Unset, no reload).
+- Client-side filename template expansion in `frontend/naming.mjs` (`expandFilenameTemplate`) resolving `{display}`, `{username}`, `{user-id}`, `{date}`, `{timestamp}`, `{is-rigged}`, with unsafe-char stripping, trailing-extension removal, and `{username}_{user-id}` fallback; resolved stem passed to `buildConversionParams({ name })` with zero backend changes.
+- i18n: English + Indonesian keys for themes, Settings sections/preferences/filename tip, About Website, and diamond button aria-label/title.
+
+### Changed
+- `frontend/ui-helpers.mjs`: removed Developer Mode helpers (`resolveDevMode`, `serializeDevMode`, `DEV_MODE_KEY`); `?dev=` is harmlessly ignored.
+- `frontend/test/ui-helpers.test.mjs`: removed Developer Mode tests.
+- `frontend/test/naming.test.mjs`: added template expansion tests for all 6 tokens, empty fallback, unsafe-char stripping, and trailing-extension removal.
+
+### Removed
+- Developer Mode checkbox/setting from Settings; `View Changelog` moved from Settings to footer (already there).
+- `devOnlyBadge` from Community Assets nav item and view.
 - 3D preview upgrades: Blender-style 3/4 default camera with `3/4`/`Front`/`Side`/`Back`/`Reset` presets, ground grid at the model's feet, and a collapsible debug panel (FPS, triangles/vertices/draw calls, rig type and bone count, layered-clothing status, Grid/Wireframe/Bounding Box/Auto-Rotate toggles).
 - Visual model tree with hierarchy branch connectors, type badges, per-node visibility (👁) toggles, and click-to-highlight in the preview; explicit export format entries (glTF Embedded/Separate ZIP, FBX Binary/FBX + Textures ZIP, OBJ ZIP), a custom export filename option, and an auto-detected hint when layered clothing auto-enables accessory bending.
 - Changelog notice modal (shown when `APP_CHANGELOG_VERSION` differs from the stored version; reopenable from Settings/footer), stacked auto-dismissing toast notifications (export completion, layered auto-bend, rate limits, errors), a Settings custom API base URL override, and persisted default export preferences (subdivision, auto-rig).
