@@ -210,6 +210,7 @@ test.describe("frontend refactor verification", () => {
             await expect(page.locator("#settingsPreferredRigVersion")).toBeVisible();
             await expect(page.locator("#settingsBendAllByDefault")).toBeVisible();
             await expect(page.locator("#settingsExportName")).toBeVisible();
+            await expect(page.locator("#applyExportName")).toBeVisible();
             await expect(page.locator("#settingsApiBaseUrl")).toBeVisible();
             await expect(page.locator("#applyApiBaseUrl")).toBeVisible();
             await expect(page.locator("#unsetApiBaseUrl")).toBeVisible();

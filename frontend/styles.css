@@ -122,7 +122,7 @@ main {
     margin-bottom: 15px;
 }
 
-.search-box #searchInput { flex: 1; }
+.search-box #searchInput { flex: 1 1 auto; height: 40px; box-sizing: border-box; min-height: 40px; }
 
 .beta-notice {
     display: flex;
@@ -828,12 +828,12 @@ details.advanced[open] > .advanced-body {
     margin-top: auto;
     margin-left: 0;
     margin-right: 0;
-    padding: 16px 20px;
+    padding: 20px 20px 24px;
     border-top: 1px solid var(--border);
     background: transparent;
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 12px;
     align-items: flex-start;
     text-align: left;
     box-sizing: border-box;
@@ -842,7 +842,7 @@ details.advanced[open] > .advanced-body {
 .footer-links {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 10px;
     justify-content: flex-start;
     align-items: flex-start;
 }
@@ -1053,7 +1053,7 @@ details.advanced[open] > .advanced-body {
 
 @media (max-width: 767px) {
     .footer {
-        padding: 12px;
+        padding: 16px 12px 20px;
     }
 }
 
@@ -1424,7 +1424,7 @@ button:not(.nav-item):not(.icon-button):hover { background: #202025; }
 }
 
 /* Placeholder / settings views */
-.placeholder-card { padding: 22px; margin-top: 14px; max-width: 760px; }
+.placeholder-card { padding: 22px; margin-top: 14px; width: 100%; box-sizing: border-box; }
 .placeholder-card h2 { margin: 10px 0 8px; font-size: 18px; }
 .placeholder-card p { color: var(--aae-muted); line-height: 1.55; }
 .settings-row { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; }
@@ -1433,7 +1433,7 @@ button:not(.nav-item):not(.icon-button):hover { background: #202025; }
 .settings-row-block small { color: var(--aae-muted); }
 
 /* Footer */
-.footer-bottom { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.footer-bottom { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 4px; }
 .app-version { font-family: ui-monospace, Menlo, monospace; font-size: 12px; color: var(--aae-muted); }
 .footer-disclaimer { font-size: 12px; color: var(--aae-muted); text-align: left; padding: 0; margin: 0; }
 .changelog-btn {
@@ -1744,7 +1744,9 @@ button:not(.nav-item):not(.icon-button):hover { background: #202025; }
     display: flex;
     flex-direction: column;
     gap: 16px;
-    max-width: 900px;
+    width: 100%;
+    box-sizing: border-box;
+    margin-bottom: 48px;
 }
 
 .settings-section {
@@ -1858,6 +1860,19 @@ button:not(.nav-item):not(.icon-button):hover { background: #202025; }
     cursor: pointer;
 }
 .settings-tile .tile-controls button:hover { background: #202025; }
+
+.settings-tile .tile-apply-btn {
+    height: 34px;
+    padding: 0 14px;
+    font-size: 13px;
+    background: var(--aae-hover);
+    border: 1px solid var(--aae-border);
+    border-radius: 6px;
+    color: var(--aae-text);
+    cursor: pointer;
+    white-space: nowrap;
+}
+.settings-tile .tile-apply-btn:hover { background: #202025; }
 
 .settings-tile .tile-checkbox {
     display: flex;
@@ -1974,6 +1989,7 @@ button:not(.nav-item):not(.icon-button):hover { background: #202025; }
     gap: 16px;
     width: 100%;
     box-sizing: border-box;
+    margin-bottom: 48px;
 }
 
 .about-card {

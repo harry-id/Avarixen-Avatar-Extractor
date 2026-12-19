@@ -2788,6 +2788,7 @@ updateViewerDiagnostics();
 
     themeSelect?.addEventListener("change", () => {
         applyTheme(themeSelect.value);
+        showToast("success", t("settingsSaved"));
     });
 
     // --- Preferences: persisted defaults applied to exporter controls ---
@@ -2839,6 +2840,7 @@ updateViewerDiagnostics();
 
     formatSelect?.addEventListener("change", () => {
         savePrefs({ ...prefs, format: formatSelect.value });
+        showToast("success", t("settingsSaved"));
     });
     subdivisionSelect?.addEventListener("change", () => {
         savePrefs({ ...prefs, subdivision: subdivisionSelect.value });
@@ -2846,6 +2848,7 @@ updateViewerDiagnostics();
             meshQualityEl.value = subdivisionSelect.value;
             applyForcedMeshQuality();
         }
+        showToast("success", t("settingsSaved"));
     });
     rigVersionSelect?.addEventListener("change", () => {
         savePrefs({ ...prefs, rigVersion: rigVersionSelect.value });
@@ -2853,6 +2856,7 @@ updateViewerDiagnostics();
             rigVersionEl.value = rigVersionSelect.value;
             updateOptionVisibility();
         }
+        showToast("success", t("settingsSaved"));
     });
     bendAllCheckbox?.addEventListener("change", () => {
         savePrefs({ ...prefs, bendAllByDefault: String(bendAllCheckbox.checked) });
@@ -2860,6 +2864,7 @@ updateViewerDiagnostics();
             bendAccessoriesEl.checked = bendAllCheckbox.checked;
             updateOptionVisibility();
         }
+        showToast("success", t("settingsSaved"));
     });
     autoRigCheckbox?.addEventListener("change", () => {
         savePrefs({ ...prefs, autoRigByDefault: String(autoRigCheckbox.checked) });
@@ -2867,6 +2872,7 @@ updateViewerDiagnostics();
             autoRigEl.checked = autoRigCheckbox.checked;
             updateOptionVisibility();
         }
+        showToast("success", t("settingsSaved"));
     });
 
     // --- Custom export filename: locked extension + live preview ---
@@ -2888,6 +2894,14 @@ updateViewerDiagnostics();
                 break;
             }
         }
+    });
+
+    const applyExportNameBtn = document.getElementById("applyExportName");
+    applyExportNameBtn?.addEventListener("click", () => {
+        savePrefs({ ...prefs, exportName: exportNameInput.value });
+        const exporterExportName = document.getElementById("exportName");
+        if (exporterExportName) exporterExportName.value = exportNameInput.value;
+        showToast("success", t("settingsSaved"));
     });
 
     // --- Advanced: Custom API base URL (Apply / Unset, no reload) ---
@@ -2924,7 +2938,7 @@ updateViewerDiagnostics();
     unsetApiBtn?.addEventListener("click", () => {
         try { localStorage.removeItem("aae_api_base_url"); } catch { /* session-only */ }
         apiBaseInput.value = "";
-        showToast("info", "Custom API base URL unset.");
+        showToast("success", t("settingsSaved"));
         refreshApiHealth();
     });
 
