@@ -378,6 +378,14 @@
             </div>
             <div class="settings-tile">
                 <div class="tile-label">
+                    <strong data-i18n="settingsAutoRigByDefault">Enable auto-rig by default</strong>
+                </div>
+                <div class="tile-controls">
+                    <input type="checkbox" id="settingsAutoRigByDefault">
+                </div>
+            </div>
+            <div class="settings-tile">
+                <div class="tile-label">
                     <strong data-i18n="settingsCustomFilename">Custom export filename</strong>
                 </div>
                 <div class="filename-row">
@@ -439,6 +447,7 @@
     <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="changelogTitle">
         <h2 id="changelogTitle" data-i18n="changelogTitle">What's New in Avarixen</h2>
         <p data-i18n="changelogIntro">Recent highlights since the last release:</p>
+        <div class="modal-scroll">
         <div class="changelog-section changelog-added">
             <div class="changelog-section-header" data-i18n="changelogAdded">Added</div>
             <ul class="changelog-list">
@@ -464,6 +473,7 @@
                 <li data-i18n="changelogItemContrast">Disabled custom checkboxes keep visible borders and readable opacity across themes.</li>
                 <li data-i18n="changelogItemBadge">Badge shapes normalized across the sidebar and page headers.</li>
             </ul>
+        </div>
         </div>
         <button type="button" id="changelogDismiss" class="primary-button" data-i18n="changelogGotIt">Got it</button>
     </div>

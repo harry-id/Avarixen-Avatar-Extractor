@@ -2686,7 +2686,7 @@ if (flipWarningButton) {
 
 updateViewerDiagnostics();
 
-// ===== Redesigned shell wiring: sidebar, views, dev mode, changelog,
+// ===== Redesigned shell wiring: sidebar, views, changelog,
 // settings defaults, camera presets, and the debug panel. =====
 {
     const backdropEl = document.getElementById("sidebarBackdrop");
@@ -2760,6 +2760,7 @@ updateViewerDiagnostics();
     const subdivisionSelect = document.getElementById("settingsPreferredSubdivision");
     const rigVersionSelect = document.getElementById("settingsPreferredRigVersion");
     const bendAllCheckbox = document.getElementById("settingsBendAllByDefault");
+    const autoRigCheckbox = document.getElementById("settingsAutoRigByDefault");
     const exportNameInput = document.getElementById("settingsExportName");
     const extPill = document.getElementById("settingsExtPill");
     const apiBaseInput = document.getElementById("settingsApiBaseUrl");
@@ -2796,6 +2797,7 @@ updateViewerDiagnostics();
         subdivision: "0",
         rigVersion: "classic",
         bendAllByDefault: "false",
+        autoRigByDefault: "false",
         exportName: "{username}_{user-id}"
     };
 
@@ -2818,6 +2820,7 @@ updateViewerDiagnostics();
     if (subdivisionSelect) subdivisionSelect.value = prefs.subdivision;
     if (rigVersionSelect) rigVersionSelect.value = prefs.rigVersion;
     if (bendAllCheckbox) bendAllCheckbox.checked = prefs.bendAllByDefault === "true";
+    if (autoRigCheckbox) autoRigCheckbox.checked = prefs.autoRigByDefault === "true";
     if (exportNameInput) exportNameInput.value = prefs.exportName;
 
     // Apply prefs to the exporter controls immediately (override defaults).
@@ -2827,6 +2830,7 @@ updateViewerDiagnostics();
     const bendAccessoriesEl = document.getElementById("bendAccessories");
     if (meshQualityEl) meshQualityEl.value = prefs.subdivision;
     if (rigVersionEl) rigVersionEl.value = prefs.rigVersion;
+    if (autoRigEl) autoRigEl.checked = prefs.autoRigByDefault === "true";
     // Bend-all preference auto-checks Bend accessories for every avatar.
     if (bendAccessoriesEl) bendAccessoriesEl.checked = prefs.bendAllByDefault === "true";
     // Preferred format overrides the download button default (GLB).
@@ -2854,6 +2858,13 @@ updateViewerDiagnostics();
         savePrefs({ ...prefs, bendAllByDefault: String(bendAllCheckbox.checked) });
         if (bendAccessoriesEl) {
             bendAccessoriesEl.checked = bendAllCheckbox.checked;
+            updateOptionVisibility();
+        }
+    });
+    autoRigCheckbox?.addEventListener("change", () => {
+        savePrefs({ ...prefs, autoRigByDefault: String(autoRigCheckbox.checked) });
+        if (autoRigEl) {
+            autoRigEl.checked = autoRigCheckbox.checked;
             updateOptionVisibility();
         }
     });
@@ -2927,6 +2938,14 @@ updateViewerDiagnostics();
     };
     document.getElementById("changelogDismiss")?.addEventListener("click", closeChangelog);
     document.getElementById("footerChangelogBtn")?.addEventListener("click", openChangelog);
+    changelogModal?.addEventListener("click", (event) => {
+        if (event.target === changelogModal) closeChangelog();
+    });
+    document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape" && changelogModal && !changelogModal.hidden) {
+            closeChangelog();
+        }
+    });
 
     // Viewer inspector sidebar toggles.
     const viewerSidebarToggleEl = document.getElementById("viewerSidebarToggle");

@@ -1,10 +1,9 @@
 // Pure UI helpers for the redesigned frontend shell: changelog notice
-// gating, custom API base URL, camera presets, and model-tree branch
-// prefixes. Kept side-effect free (storage/location are passed in) so they
-// can be unit tested with the Node test runner.
+// version constant, custom API base URL, camera presets, and model-tree
+// branch prefixes. Kept side-effect free (storage/location are passed in) so
+// they can be unit tested with the Node test runner.
 
-// Bump when the changelog modal content changes materially; returning
-// visitors whose stored version differs get the notice once more.
+// Changelog modal version marker kept for compatibility.
 export const APP_CHANGELOG_VERSION = "frontend-redesign-1";
 
 export function shouldShowChangelog(storedVersion, currentVersion = APP_CHANGELOG_VERSION) {
