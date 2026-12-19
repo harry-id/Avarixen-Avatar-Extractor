@@ -17,8 +17,6 @@ import { FORMAT_OPTION_SUPPORT } from "./format-support.mjs";
 import { sanitizeExportName, resolveAssetFiles, objMtlFileNames, zipEntryName, expandFilenameTemplate } from "./naming.mjs";
 import { buildConversionParams, compatibilityHasLayeredClothing } from "./convert-params.mjs";
 import {
-    APP_CHANGELOG_VERSION,
-    shouldShowChangelog,
     resolveApiBaseUrl,
     cameraPositionForPreset
 } from "./ui-helpers.mjs";
@@ -2897,28 +2895,16 @@ updateViewerDiagnostics();
         refreshApiHealth();
     });
 
-    // Changelog modal: shown once per APP_CHANGELOG_VERSION.
+    // Changelog modal: opened manually via the footer button only.
     const changelogModal = document.getElementById("changelogModal");
     const openChangelog = () => {
         if (changelogModal) changelogModal.hidden = false;
     };
     const closeChangelog = () => {
         if (changelogModal) changelogModal.hidden = true;
-        try {
-            localStorage.setItem("aae_changelog_version", APP_CHANGELOG_VERSION);
-        } catch { /* session-only */ }
     };
     document.getElementById("changelogDismiss")?.addEventListener("click", closeChangelog);
     document.getElementById("footerChangelogBtn")?.addEventListener("click", openChangelog);
-    let storedChangelogVersion = null;
-    try {
-        storedChangelogVersion = localStorage.getItem("aae_changelog_version");
-    } catch {
-        storedChangelogVersion = null;
-    }
-    if (shouldShowChangelog(storedChangelogVersion)) {
-        openChangelog();
-    }
 
     // Viewer inspector sidebar toggles.
     const viewerSidebarToggleEl = document.getElementById("viewerSidebarToggle");

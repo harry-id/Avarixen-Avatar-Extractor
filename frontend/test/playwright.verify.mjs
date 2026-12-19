@@ -272,11 +272,16 @@ test.describe("frontend refactor verification", () => {
             const communityNav = page.locator('button.nav-item[data-view="community"]');
             await communityNav.click();
             await page.waitForTimeout(300);
+            const collapseBtn = page.locator("#sidebarCollapse");
+            if (await collapseBtn.isVisible()) {
+                await collapseBtn.click();
+                await page.waitForTimeout(300);
+            }
             const footer = page.locator("footer");
             const parentRect = await page.evaluate(() => {
                 const footer = document.querySelector("footer");
-                const parent = footer.parentElement;
-                return { footerWidth: footer.getBoundingClientRect().width, parentWidth: parent.getBoundingClientRect().width };
+                const main = document.querySelector(".app-main");
+                return { footerWidth: footer.getBoundingClientRect().width, parentWidth: main.getBoundingClientRect().width };
             });
             expect(Math.abs(parentRect.footerWidth - parentRect.parentWidth)).toBeLessThanOrEqual(2);
             const computedFooter = await page.evaluate(() => {
@@ -388,8 +393,8 @@ test.describe("frontend refactor verification", () => {
             const footer = page.locator("footer");
             const parentRect = await page.evaluate(() => {
                 const footer = document.querySelector("footer");
-                const parent = footer.parentElement;
-                return { footerWidth: footer.getBoundingClientRect().width, parentWidth: parent.getBoundingClientRect().width };
+                const main = document.querySelector(".app-main");
+                return { footerWidth: footer.getBoundingClientRect().width, parentWidth: main.getBoundingClientRect().width };
             });
             expect(Math.abs(parentRect.footerWidth - parentRect.parentWidth)).toBeLessThanOrEqual(2);
             const computedFooter = await page.evaluate(() => {

@@ -265,11 +265,11 @@
 
 <section id="view-about" class="app-view" hidden>
     <div class="about-view">
-        <div class="about-card">
+        <div class="about-card about-brand">
             <h2 data-i18n="aboutTitle">About Avarixen</h2>
             <p data-i18n="aboutBody">Avarixen is a free, browser-based Roblox avatar downloader and 3D exporter. Enter a Roblox username to retrieve the avatar, preview it in interactive 3D, inspect its mesh hierarchy, and export it to OBJ, FBX, GLB, or glTF for 3D modeling and animation workflows.</p>
         </div>
-        <div class="about-card">
+        <div class="about-card about-features">
             <h2 data-i18n="aboutWhatItDoes">What it does</h2>
             <ul>
                 <li data-i18n="aboutRetrieve">Roblox avatar lookup by username — fetch any public avatar by its Roblox username.</li>
@@ -278,21 +278,21 @@
                 <li data-i18n="aboutExport">Export to OBJ, GLB, glTF, and FBX with optional auto-rigging (R6/R15).</li>
             </ul>
         </div>
-        <div class="about-card">
+        <div class="about-card about-links">
             <h2 data-i18n="aboutOrigin">Project origin &amp; links</h2>
             <ul>
                 <li data-i18n="aboutOriginUpstream">Originally created by <a href="https://github.com/Avarixen/Avarixen-Avatar-Extractor" target="_blank" rel="noopener noreferrer">Avarixen/Avarixen-Avatar-Extractor</a> (upstream, deleted).</li>
                 <li data-i18n="aboutOriginFork">Maintained in this fork: <a href="https://github.com/harry-id/Avarixen-Avatar-Extractor" target="_blank" rel="noopener noreferrer">harry-id/Avarixen-Avatar-Extractor</a>.</li>
             </ul>
         </div>
-        <div class="about-card">
+        <div class="about-card about-formats">
             <h2 data-i18n="aboutFormats">Supported formats &amp; rigging modes</h2>
             <ul>
                 <li data-i18n="aboutFormatsList"><strong>OBJ</strong>, <strong>GLB</strong>, <strong>glTF</strong>, <strong>FBX</strong> — download as ZIP or single-file conversion.</li>
                 <li data-i18n="aboutRigModes"><strong>Classic</strong> (default, pre-v1.3.0-beta.3 hierarchy) and <strong>Roblox Standard</strong> (official joint positions with smooth limb skinning).</li>
             </ul>
         </div>
-        <div class="about-card">
+        <div class="about-card about-version">
             <h2 data-i18n="aboutVersion">Version &amp; feedback</h2>
             <p><strong data-i18n="aboutVersionLabel">Version:</strong> <span data-i18n="aboutVersionValue">v1.3.0-beta.3</span></p>
             <p data-i18n="aboutContact">Beta feedback: contact <strong>@furehe</strong> on Discord or open a GitHub Issue in the fork.</p>
@@ -303,7 +303,6 @@
 
 <section id="view-settings" class="app-view" hidden>
     <div class="settings-view">
-        <span class="nav-badge" data-i18n="wipBadge">WIP</span>
         <h2 data-i18n="navSettings">Settings</h2>
 
         <div class="settings-section">
@@ -370,10 +369,12 @@
                 </div>
             </div>
             <div class="settings-tile">
-                <label class="tile-checkbox">
-                    <span data-i18n="settingsBendAllByDefault">Enable "Bend accessories" by default (All type)</span>
+                <div class="tile-label">
+                    <strong data-i18n="settingsBendAllByDefault">Enable bend accessories by default</strong>
+                </div>
+                <div class="tile-controls">
                     <input type="checkbox" id="settingsBendAllByDefault">
-                </label>
+                </div>
             </div>
             <div class="settings-tile">
                 <div class="tile-label">
@@ -438,11 +439,19 @@
     <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="changelogTitle">
         <h2 id="changelogTitle" data-i18n="changelogTitle">What's New in Avarixen</h2>
         <p data-i18n="changelogIntro">The redesigned interface is live. Highlights since the last release:</p>
-        <ul class="changelog-list">
-            <li data-i18n="changelogItemUi">Collapsible sidebar navigation, a 3D debug panel with camera presets and grid, a visual model tree with per-part highlight and visibility, tidier advanced options, and toast notifications.</li>
-            <li data-i18n="changelogItemRig">R6/R15 rigging now follows Roblox's standard hierarchy and joint pivots: more accurate shoulders, hips, elbows and knees, plus smooth skinning across joints.</li>
-            <li data-i18n="changelogItemBend">Avatars with layered clothing (jackets, trousers) now auto-enable “Bend accessories” so garments deform with the body.</li>
-        </ul>
+        <div class="changelog-section changelog-added">
+            <div class="changelog-section-header" data-i18n="changelogAdded">Added</div>
+            <ul class="changelog-list">
+                <li data-i18n="changelogItemUi">Collapsible sidebar navigation, a 3D debug panel with camera presets and grid, a visual model tree with per-part highlight and visibility, tidier advanced options, and toast notifications.</li>
+                <li data-i18n="changelogItemRig">R6/R15 rigging now follows Roblox's standard hierarchy and joint pivots: more accurate shoulders, hips, elbows and knees, plus smooth skinning across joints.</li>
+            </ul>
+        </div>
+        <div class="changelog-section changelog-improved">
+            <div class="changelog-section-header" data-i18n="changelogImproved">Improved</div>
+            <ul class="changelog-list">
+                <li data-i18n="changelogItemBend">Avatars with layered clothing (jackets, trousers) now auto-enable “Bend accessories” so garments deform with the body.</li>
+            </ul>
+        </div>
         <button type="button" id="changelogDismiss" class="primary-button" data-i18n="changelogGotIt">Got it</button>
     </div>
 </div>
