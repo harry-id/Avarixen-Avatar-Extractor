@@ -716,10 +716,10 @@ details.advanced[open] > .advanced-body {
     background-position: center;
 }
 .option-checkbox input[type="checkbox"]:disabled {
-    background: #18181b;
-    border-color: #27272a;
+    background: rgba(255, 255, 255, 0.04);
+    border-color: #3f3f46;
     cursor: not-allowed;
-    opacity: 0.5;
+    opacity: 0.55;
 }
 .option-checkbox input[type="checkbox"]:checked:disabled {
     background: #3f3f46;
@@ -747,10 +747,10 @@ details.advanced[open] > .advanced-body {
     background-position: center;
 }
 .advanced-body input[type="checkbox"]:disabled {
-    background: #18181b;
-    border-color: #27272a;
+    background: rgba(255, 255, 255, 0.04);
+    border-color: #3f3f46;
     cursor: not-allowed;
-    opacity: 0.5;
+    opacity: 0.55;
 }
 .advanced-body input[type="checkbox"]:checked:disabled {
     background: #3f3f46;
@@ -788,10 +788,10 @@ details.advanced[open] > .advanced-body {
     background-position: center;
 }
 .debug-check input[type="checkbox"]:disabled {
-    background: #18181b;
-    border-color: #27272a;
+    background: rgba(255, 255, 255, 0.04);
+    border-color: #3f3f46;
     cursor: not-allowed;
-    opacity: 0.5;
+    opacity: 0.55;
 }
 
 /* Backface culling checkbox in viewer toolbar */
@@ -815,23 +815,28 @@ details.advanced[open] > .advanced-body {
     background-position: center;
 }
 .viewer-toggle input[type="checkbox"]:disabled {
-    background: #18181b;
-    border-color: #27272a;
+    background: rgba(255, 255, 255, 0.04);
+    border-color: #3f3f46;
     cursor: not-allowed;
-    opacity: 0.5;
+    opacity: 0.55;
 }
 
 /* Footer */
 .footer {
-    max-width: 1400px;
-    margin: 28px auto 0;
-    padding: 20px 20px 12px;
-    border-top: 1px solid #30394d;
+    width: 100%;
+    max-width: none;
+    margin-top: auto;
+    margin-left: 0;
+    margin-right: 0;
+    padding: 16px 20px;
+    border-top: 1px solid var(--border);
+    background: transparent;
     display: flex;
     flex-direction: column;
     gap: 10px;
     align-items: flex-start;
     text-align: left;
+    box-sizing: border-box;
 }
 
 .footer-links {
@@ -869,7 +874,7 @@ details.advanced[open] > .advanced-body {
 }
 
 .footer .copyright {
-    color: #6c7a94;
+    color: var(--aae-muted);
     font-size: 12px;
     margin: 0;
 }
@@ -1100,6 +1105,7 @@ details.advanced[open] > .advanced-body {
     --aae-panel: #111114;
     --aae-hover: #18181b;
     --aae-border: #27272a;
+    --border: #27272a;
     --aae-text: #fafafa;
     --aae-muted: #a1a1aa;
     --aae-accent: #e4e4e7;
@@ -1236,8 +1242,7 @@ body:not(.sidebar-open) .utility-brand {
 .sidebar-lang select { width: 100%; margin-top: 6px; }
 
 @media (min-width: 960px) {
-    body.sidebar-open .app-main,
-    body.sidebar-open .footer { margin-left: 240px; }
+    body.sidebar-open .app-main { margin-left: 240px; }
 }
 .app-main, .footer { transition: margin-left .25s ease; }
 
@@ -1421,13 +1426,15 @@ button:not(.nav-item):not(.icon-button):hover { background: #202025; }
 .settings-row-block small { color: var(--aae-muted); }
 
 /* Footer */
-.footer { background: var(--aae-panel); border-top: 1px solid var(--aae-border); }
 .footer-bottom { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
 .app-version { font-family: ui-monospace, Menlo, monospace; font-size: 12px; color: var(--aae-muted); }
 .footer-disclaimer { font-size: 12px; color: var(--aae-muted); text-align: left; padding: 0; }
 .changelog-btn {
     font-size: 11px;
     padding: 2px 8px;
+    line-height: 1.4;
+    height: auto;
+    min-height: 0;
     border-radius: 4px;
     background: transparent;
     border: 1px solid var(--aae-border);
@@ -1435,6 +1442,11 @@ button:not(.nav-item):not(.icon-button):hover { background: #202025; }
     cursor: pointer;
 }
 .changelog-btn:hover { color: var(--aae-text); background: var(--aae-hover); }
+/* Keep footer View Changelog button compact next to v1.3.0-beta.3 */
+#footerChangelogBtn.changelog-btn {
+    height: auto;
+    min-height: 0;
+}
 
 /* Changelog modal */
 .modal-backdrop {
@@ -1478,6 +1490,7 @@ button:not(.nav-item):not(.icon-button):hover { background: #202025; }
     --aae-panel: #ffffff;
     --aae-hover: #f0f0f3;
     --aae-border: #d4d4d8;
+    --border: #d4d4d8;
     --aae-text: #18181b;
     --aae-muted: #57575f;
     --aae-accent: #27272a;
@@ -1488,6 +1501,7 @@ button:not(.nav-item):not(.icon-button):hover { background: #202025; }
     --aae-panel: #111c32;
     --aae-hover: #172540;
     --aae-border: #243656;
+    --border: #243656;
     --aae-text: #e2e8f0;
     --aae-muted: #94a3b8;
     --aae-accent: #60a5fa;
@@ -1551,7 +1565,14 @@ button:not(.nav-item):not(.icon-button):hover { background: #202025; }
     background: #4285f4;
     border-color: #4285f4;
 }
-
+[data-theme="light"] .option-checkbox input[type="checkbox"]:disabled,
+[data-theme="light"] .advanced-body input[type="checkbox"]:disabled,
+[data-theme="light"] .debug-check input[type="checkbox"]:disabled,
+[data-theme="light"] .viewer-toggle input[type="checkbox"]:disabled {
+    background: rgba(0, 0, 0, 0.06);
+    border-color: #a0a0a0;
+    opacity: 0.6;
+}
 /* Light theme sidebar / cards / dropdowns */
 [data-theme="light"] #sidebar,
 [data-theme="light"] .placeholder-card,
@@ -1955,4 +1976,4 @@ body {
 }
 
 /* Footer pinned to bottom of flex column (inside .app-main) */
-.footer { margin-top: auto; }
+.footer { margin-top: auto; margin-left: 0; margin-right: 0; }

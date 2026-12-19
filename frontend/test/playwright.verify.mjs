@@ -265,6 +265,69 @@ test.describe("frontend refactor verification", () => {
             const innerWidth = await page.evaluate(() => window.innerWidth);
             expect(scrollWidth).toBeLessThanOrEqual(innerWidth);
         }, 30000);
+
+        test("footer width fills main column, 1px border, zero left margin", async ({ page }) => {
+            await page.goto(BASE, { waitUntil: "domcontentloaded" });
+            await dismissChangelog(page);
+            const communityNav = page.locator('button.nav-item[data-view="community"]');
+            await communityNav.click();
+            await page.waitForTimeout(300);
+            const footer = page.locator("footer");
+            const parentRect = await page.evaluate(() => {
+                const footer = document.querySelector("footer");
+                const parent = footer.parentElement;
+                return { footerWidth: footer.getBoundingClientRect().width, parentWidth: parent.getBoundingClientRect().width };
+            });
+            expect(Math.abs(parentRect.footerWidth - parentRect.parentWidth)).toBeLessThanOrEqual(2);
+            const computedFooter = await page.evaluate(() => {
+                const footer = document.querySelector("footer");
+                const cs = getComputedStyle(footer);
+                return { borderTopWidth: cs.borderTopWidth, marginLeft: cs.marginLeft };
+            });
+            expect(computedFooter.borderTopWidth).toBe("1px");
+            expect(computedFooter.marginLeft).toBe("0px");
+        }, 30000);
+
+        test("View Changelog button stays compact next to version", async ({ page }) => {
+            await page.goto(BASE, { waitUntil: "domcontentloaded" });
+            await dismissChangelog(page);
+            const settingsNav = page.locator('button.nav-item[data-view="settings"]');
+            await settingsNav.click();
+            await page.waitForTimeout(300);
+            const changelogBtn = page.locator("#footerChangelogBtn");
+            await expect(changelogBtn).toBeVisible();
+            const btnBox = await changelogBtn.boundingBox();
+            expect(btnBox).toBeTruthy();
+            expect(btnBox.height).toBeLessThanOrEqual(26);
+        }, 30000);
+
+        test("disabled Separate assets checkbox has visible border and opacity", async ({ page }) => {
+            await page.goto(BASE, { waitUntil: "domcontentloaded" });
+            await dismissChangelog(page);
+            const settingsNav = page.locator('button.nav-item[data-view="settings"]');
+            await settingsNav.click();
+            await page.waitForTimeout(300);
+            await page.locator("#settingsPreferredFormat").selectOption("obj");
+            await page.waitForTimeout(200);
+            const separateCb = page.locator("#separateAssets");
+            await expect(separateCb).toBeDisabled();
+            const computed = await page.evaluate(() => {
+                const cb = document.querySelector("#separateAssets");
+                const cs = getComputedStyle(cb);
+                return { borderTopWidth: cs.borderTopWidth, opacity: cs.opacity };
+            });
+            expect(computed.borderTopWidth).not.toBe("0px");
+            expect(parseFloat(computed.opacity)).toBeGreaterThanOrEqual(0.5);
+        }, 30000);
+
+        test("sidebar Settings nav item has no WIP badge", async ({ page }) => {
+            await page.goto(BASE, { waitUntil: "domcontentloaded" });
+            await dismissChangelog(page);
+            const settingsNav = page.locator('button.nav-item[data-view="settings"]');
+            await expect(settingsNav).toBeVisible();
+            const wipBadge = settingsNav.locator(".nav-badge");
+            await expect(wipBadge).toHaveCount(0);
+        }, 30000);
     });
 
     test.describe("mobile 390x844", () => {
@@ -309,6 +372,89 @@ test.describe("frontend refactor verification", () => {
             const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth);
             const innerWidth = await page.evaluate(() => window.innerWidth);
             expect(scrollWidth).toBeLessThanOrEqual(innerWidth);
+        }, 30000);
+
+        test("footer width fills main column, 1px border, zero left margin (mobile)", async ({ page }) => {
+            await page.goto(BASE, { waitUntil: "domcontentloaded" });
+            await dismissChangelog(page);
+            const openBtn = page.locator("#sidebarOpenBtn");
+            if (await openBtn.isVisible()) {
+                await openBtn.click();
+                await page.waitForTimeout(300);
+            }
+            const communityNav = page.locator('button.nav-item[data-view="community"]');
+            await communityNav.click();
+            await page.waitForTimeout(300);
+            const footer = page.locator("footer");
+            const parentRect = await page.evaluate(() => {
+                const footer = document.querySelector("footer");
+                const parent = footer.parentElement;
+                return { footerWidth: footer.getBoundingClientRect().width, parentWidth: parent.getBoundingClientRect().width };
+            });
+            expect(Math.abs(parentRect.footerWidth - parentRect.parentWidth)).toBeLessThanOrEqual(2);
+            const computedFooter = await page.evaluate(() => {
+                const footer = document.querySelector("footer");
+                const cs = getComputedStyle(footer);
+                return { borderTopWidth: cs.borderTopWidth, marginLeft: cs.marginLeft };
+            });
+            expect(computedFooter.borderTopWidth).toBe("1px");
+            expect(computedFooter.marginLeft).toBe("0px");
+        }, 30000);
+
+        test("View Changelog button stays compact next to version (mobile)", async ({ page }) => {
+            await page.goto(BASE, { waitUntil: "domcontentloaded" });
+            await dismissChangelog(page);
+            const openBtn = page.locator("#sidebarOpenBtn");
+            if (await openBtn.isVisible()) {
+                await openBtn.click();
+                await page.waitForTimeout(300);
+            }
+            const settingsNav = page.locator('button.nav-item[data-view="settings"]');
+            await settingsNav.click();
+            await page.waitForTimeout(300);
+            const changelogBtn = page.locator("#footerChangelogBtn");
+            await expect(changelogBtn).toBeVisible();
+            const btnBox = await changelogBtn.boundingBox();
+            expect(btnBox).toBeTruthy();
+            expect(btnBox.height).toBeLessThanOrEqual(26);
+        }, 30000);
+
+        test("disabled Separate assets checkbox has visible border and opacity (mobile)", async ({ page }) => {
+            await page.goto(BASE, { waitUntil: "domcontentloaded" });
+            await dismissChangelog(page);
+            const openBtn = page.locator("#sidebarOpenBtn");
+            if (await openBtn.isVisible()) {
+                await openBtn.click();
+                await page.waitForTimeout(300);
+            }
+            const settingsNav = page.locator('button.nav-item[data-view="settings"]');
+            await settingsNav.click();
+            await page.waitForTimeout(300);
+            await page.locator("#settingsPreferredFormat").selectOption("obj");
+            await page.waitForTimeout(200);
+            const separateCb = page.locator("#separateAssets");
+            await expect(separateCb).toBeDisabled();
+            const computed = await page.evaluate(() => {
+                const cb = document.querySelector("#separateAssets");
+                const cs = getComputedStyle(cb);
+                return { borderTopWidth: cs.borderTopWidth, opacity: cs.opacity };
+            });
+            expect(computed.borderTopWidth).not.toBe("0px");
+            expect(parseFloat(computed.opacity)).toBeGreaterThanOrEqual(0.5);
+        }, 30000);
+
+        test("sidebar Settings nav item has no WIP badge (mobile)", async ({ page }) => {
+            await page.goto(BASE, { waitUntil: "domcontentloaded" });
+            await dismissChangelog(page);
+            const openBtn = page.locator("#sidebarOpenBtn");
+            if (await openBtn.isVisible()) {
+                await openBtn.click();
+                await page.waitForTimeout(300);
+            }
+            const settingsNav = page.locator('button.nav-item[data-view="settings"]');
+            await expect(settingsNav).toBeVisible();
+            const wipBadge = settingsNav.locator(".nav-badge");
+            await expect(wipBadge).toHaveCount(0);
         }, 30000);
     });
 });
