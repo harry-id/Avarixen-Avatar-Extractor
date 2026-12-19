@@ -33,7 +33,11 @@ function setLanguage(lang) {
     setLang(lang);
 
     document.querySelectorAll("[data-i18n]").forEach((el) => {
-        el.textContent = t(el.dataset.i18n);
+        if (el.hasAttribute("data-i18n-html")) {
+            el.innerHTML = t(el.dataset.i18n);
+        } else {
+            el.textContent = t(el.dataset.i18n);
+        }
     });
 
     document.querySelectorAll("[data-i18n-placeholder]").forEach((el) => {
@@ -1255,8 +1259,22 @@ function setAccountAvatarType(rigType, compatibility) {
     if (bendHintEl) {
         bendHintEl.hidden = !hasLayered;
     }
-    if (hasLayered) {
-        const bendAccessoriesEl = document.getElementById("bendAccessories");
+    const bendAccessoriesEl = document.getElementById("bendAccessories");
+    // "Bend accessories by default (All type)" preference auto-checks the
+    // control for every avatar, not just layered-clothing ones.
+    let bendAllByDefault = false;
+    try {
+        const raw = localStorage.getItem("aae_prefs");
+        if (raw) {
+            const parsed = JSON.parse(raw);
+            bendAllByDefault = parsed.bendAllByDefault === true || parsed.bendAllByDefault === "true";
+        }
+    } catch { /* ignore */ }
+    if (bendAllByDefault) {
+        if (bendAccessoriesEl && !bendAccessoriesEl.checked) {
+            bendAccessoriesEl.checked = true;
+        }
+    } else if (hasLayered) {
         if (bendAccessoriesEl && !bendAccessoriesEl.checked) {
             bendAccessoriesEl.checked = true;
             showToast("info", t("toastLayeredAuto"));
@@ -2802,13 +2820,17 @@ updateViewerDiagnostics();
     if (bendAllCheckbox) bendAllCheckbox.checked = prefs.bendAllByDefault === "true";
     if (exportNameInput) exportNameInput.value = prefs.exportName;
 
-    // Apply prefs to the exporter controls immediately.
+    // Apply prefs to the exporter controls immediately (override defaults).
     const meshQualityEl = document.getElementById("meshQuality");
     const autoRigEl = document.getElementById("autoRig");
     const rigVersionEl = document.getElementById("rigVersion");
+    const bendAccessoriesEl = document.getElementById("bendAccessories");
     if (meshQualityEl) meshQualityEl.value = prefs.subdivision;
-    if (autoRigEl) autoRigEl.checked = prefs.bendAllByDefault === "true";
     if (rigVersionEl) rigVersionEl.value = prefs.rigVersion;
+    // Bend-all preference auto-checks Bend accessories for every avatar.
+    if (bendAccessoriesEl) bendAccessoriesEl.checked = prefs.bendAllByDefault === "true";
+    // Preferred format overrides the download button default (GLB).
+    if (typeof setSelectedFormat === "function") setSelectedFormat(prefs.format);
     updateOptionVisibility();
 
     formatSelect?.addEventListener("change", () => {
@@ -2830,8 +2852,8 @@ updateViewerDiagnostics();
     });
     bendAllCheckbox?.addEventListener("change", () => {
         savePrefs({ ...prefs, bendAllByDefault: String(bendAllCheckbox.checked) });
-        if (autoRigEl) {
-            autoRigEl.checked = bendAllCheckbox.checked;
+        if (bendAccessoriesEl) {
+            bendAccessoriesEl.checked = bendAllCheckbox.checked;
             updateOptionVisibility();
         }
     });
@@ -2882,11 +2904,11 @@ updateViewerDiagnostics();
             } else {
                 localStorage.removeItem("aae_api_base_url");
             }
+            localStorage.setItem("aae_api_pending_test", "1");
         } catch {
             // Storage unavailable; session-only override.
         }
-        showToast("info", "Custom API base URL saved.");
-        refreshApiHealth();
+        location.reload();
     });
     unsetApiBtn?.addEventListener("click", () => {
         try { localStorage.removeItem("aae_api_base_url"); } catch { /* session-only */ }
@@ -2966,4 +2988,14 @@ refreshControls();
 renderApiStatus("checking");
 checkApiStatus();
 setInterval(checkApiStatus, 30000);
+
+// A pending API test was requested by the previous session (Apply on a custom
+// API base URL reloads the page with this flag): run the health check now and
+// clear the flag so the next restart starts clean.
+try {
+    if (localStorage.getItem("aae_api_pending_test") === "1") {
+        localStorage.removeItem("aae_api_pending_test");
+        checkApiStatus();
+    }
+} catch { /* storage unavailable */ }
 

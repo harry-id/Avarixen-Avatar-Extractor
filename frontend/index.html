@@ -79,16 +79,16 @@
 <div id="sidebarBackdrop" hidden></div>
 
 <main class="app-main">
-<section id="view-exporter" class="app-view">
-    <div class="utility-bar">
-        <button type="button" id="sidebarOpenBtn" class="icon-button square" aria-label="Open sidebar" aria-controls="sidebar">»</button>
-        <span class="utility-brand" data-i18n="appTitle">Avarixen</span>
-        <span class="api-status" id="apiStatus" title="Backend API status">
-            <span class="api-dot"></span>
-            <span id="apiStatusText">API Online</span>
-        </span>
-    </div>
+<div class="utility-bar">
+    <button type="button" id="sidebarOpenBtn" class="icon-button square" aria-label="Open sidebar" aria-controls="sidebar">»</button>
+    <span class="utility-brand" data-i18n="appTitle">Avarixen</span>
+    <span class="api-status" id="apiStatus" title="Backend API status">
+        <span class="api-dot"></span>
+        <span id="apiStatusText">API Online</span>
+    </span>
+</div>
 
+<section id="view-exporter" class="app-view">
     <div class="beta-notice" role="note">
         <span class="beta-badge" data-i18n="betaBadge">Beta</span>
         <span data-i18n="betaNotice">This service is still in beta. Some models may be processed incorrectly or fail to be identified. I'm glad you found this website — if you like it, I'd really appreciate your feedback. You can reach me on Discord at @furehe or open an issue in the fork. (That's all — hope you're enjoying it!)</span>
@@ -281,21 +281,21 @@
         <div class="about-card about-links">
             <h2 data-i18n="aboutOrigin">Project origin &amp; links</h2>
             <ul>
-                <li data-i18n="aboutOriginUpstream">Originally created by <a href="https://github.com/Avarixen/Avarixen-Avatar-Extractor" target="_blank" rel="noopener noreferrer">Avarixen/Avarixen-Avatar-Extractor</a> (upstream, deleted).</li>
-                <li data-i18n="aboutOriginFork">Maintained in this fork: <a href="https://github.com/harry-id/Avarixen-Avatar-Extractor" target="_blank" rel="noopener noreferrer">harry-id/Avarixen-Avatar-Extractor</a>.</li>
+                <li data-i18n="aboutOriginUpstream" data-i18n-html>Originally created by <a href="https://github.com/Avarixen/Avarixen-Avatar-Extractor" target="_blank" rel="noopener noreferrer">Avarixen/Avarixen-Avatar-Extractor</a> (upstream, deleted).</li>
+                <li data-i18n="aboutOriginFork" data-i18n-html>Maintained in this fork: <a href="https://github.com/harry-id/Avarixen-Avatar-Extractor" target="_blank" rel="noopener noreferrer">harry-id/Avarixen-Avatar-Extractor</a>.</li>
             </ul>
         </div>
         <div class="about-card about-formats">
             <h2 data-i18n="aboutFormats">Supported formats &amp; rigging modes</h2>
             <ul>
-                <li data-i18n="aboutFormatsList"><strong>OBJ</strong>, <strong>GLB</strong>, <strong>glTF</strong>, <strong>FBX</strong> — download as ZIP or single-file conversion.</li>
-                <li data-i18n="aboutRigModes"><strong>Classic</strong> (default, pre-v1.3.0-beta.3 hierarchy) and <strong>Roblox Standard</strong> (official joint positions with smooth limb skinning).</li>
+                <li data-i18n="aboutFormatsList" data-i18n-html><strong>OBJ</strong>, <strong>GLB</strong>, <strong>glTF</strong>, <strong>FBX</strong> — download as ZIP or single-file conversion.</li>
+                <li data-i18n="aboutRigModes" data-i18n-html><strong>Classic</strong> (default, pre-v1.3.0-beta.3 hierarchy) and <strong>Roblox Standard</strong> (official joint positions with smooth limb skinning).</li>
             </ul>
         </div>
         <div class="about-card about-version">
             <h2 data-i18n="aboutVersion">Version &amp; feedback</h2>
             <p><strong data-i18n="aboutVersionLabel">Version:</strong> <span data-i18n="aboutVersionValue">v1.3.0-beta.3</span></p>
-            <p data-i18n="aboutContact">Beta feedback: contact <strong>@furehe</strong> on Discord or open a GitHub Issue in the fork.</p>
+            <p data-i18n="aboutContact" data-i18n-html>Beta feedback: contact <strong>@furehe</strong> on Discord or open a GitHub Issue in the fork.</p>
             <p data-i18n="footerDisclaimer">Avarixen is not affiliated with Roblox Corporation. Roblox is a trademark of Roblox Corporation.</p>
         </div>
     </div>
@@ -438,18 +438,31 @@
 <div id="changelogModal" class="modal-backdrop" hidden>
     <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="changelogTitle">
         <h2 id="changelogTitle" data-i18n="changelogTitle">What's New in Avarixen</h2>
-        <p data-i18n="changelogIntro">The redesigned interface is live. Highlights since the last release:</p>
+        <p data-i18n="changelogIntro">Recent highlights since the last release:</p>
         <div class="changelog-section changelog-added">
             <div class="changelog-section-header" data-i18n="changelogAdded">Added</div>
             <ul class="changelog-list">
-                <li data-i18n="changelogItemUi">Collapsible sidebar navigation, a 3D debug panel with camera presets and grid, a visual model tree with per-part highlight and visibility, tidier advanced options, and toast notifications.</li>
-                <li data-i18n="changelogItemRig">R6/R15 rigging now follows Roblox's standard hierarchy and joint pivots: more accurate shoulders, hips, elbows and knees, plus smooth skinning across joints.</li>
+                <li data-i18n="changelogItemSplit">Frontend assets split out of index.html: styles.css and app.js served with correct MIME types.</li>
+                <li data-i18n="changelogItemSettings">Settings rebuilt as single-row tiles: Theme (Obsidian/Daylight/Midnight), Preferences (format, mesh quality, rig version, bend-all default, custom filename with locked extension), Advanced API base URL Apply/Unset.</li>
+                <li data-i18n="changelogItemTemplate">Client-side filename template expansion for {display} {username} {user-id} {date} {timestamp} {is-rigged}.</li>
+                <li data-i18n="changelogItemAbout">About Website page with project origin, supported formats, rigging modes, and version info.</li>
             </ul>
         </div>
         <div class="changelog-section changelog-improved">
             <div class="changelog-section-header" data-i18n="changelogImproved">Improved</div>
             <ul class="changelog-list">
-                <li data-i18n="changelogItemBend">Avatars with layered clothing (jackets, trousers) now auto-enable “Bend accessories” so garments deform with the body.</li>
+                <li data-i18n="changelogItemDebug">Debug drawer diamond icons (◇ open / ◆ close) aligned at the same corner position with zero overlap.</li>
+                <li data-i18n="changelogItemFooter">Footer pinned to the viewport bottom edge-to-edge, clearing the open sidebar.</li>
+                <li data-i18n="changelogItemChangelog">Changelog notice grouped into color-coded sections (Added / Improved / Fixed / Removed / Security).</li>
+                <li data-i18n="changelogItemPrefs">User preferences auto-load and override defaults on refresh; Bend accessories default preference auto-checks the control for every avatar.</li>
+            </ul>
+        </div>
+        <div class="changelog-section changelog-fixed">
+            <div class="changelog-section-header" data-i18n="changelogFixed">Fixed</div>
+            <ul class="changelog-list">
+                <li data-i18n="changelogItemHtml">About Website formatting renders bold links and strong text instead of showing raw HTML.</li>
+                <li data-i18n="changelogItemContrast">Disabled custom checkboxes keep visible borders and readable opacity across themes.</li>
+                <li data-i18n="changelogItemBadge">Badge shapes normalized across the sidebar and page headers.</li>
             </ul>
         </div>
         <button type="button" id="changelogDismiss" class="primary-button" data-i18n="changelogGotIt">Got it</button>

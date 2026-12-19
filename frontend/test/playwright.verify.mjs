@@ -325,6 +325,31 @@ test.describe("frontend refactor verification", () => {
             expect(parseFloat(computed.opacity)).toBeGreaterThanOrEqual(0.5);
         }, 30000);
 
+        test("sidebar toggle buttons appear on all pages", async ({ page }) => {
+            await page.goto(BASE, { waitUntil: "domcontentloaded" });
+            await dismissChangelog(page);
+
+            // On Settings page the sidebar open button must still exist in DOM
+            const settingsNav = page.locator('button.nav-item[data-view="settings"]');
+            await settingsNav.click();
+            await page.waitForTimeout(300);
+
+            const openBtn = page.locator("#sidebarOpenBtn");
+            await expect(openBtn).toHaveCount(1);
+
+            // Collapse button inside sidebar always present
+            const collapseBtn = page.locator("#sidebarCollapse");
+            await expect(collapseBtn).toHaveCount(1);
+
+            // On mobile-sized sidebar closed, open button visible
+            const collapseBtn2 = page.locator("#sidebarCollapse");
+            if (await collapseBtn2.isVisible()) {
+                await collapseBtn2.click();
+                await page.waitForTimeout(300);
+                await expect(openBtn).toBeVisible();
+            }
+        }, 30000);
+
         test("sidebar Settings nav item has no WIP badge", async ({ page }) => {
             await page.goto(BASE, { waitUntil: "domcontentloaded" });
             await dismissChangelog(page);
@@ -460,6 +485,23 @@ test.describe("frontend refactor verification", () => {
             await expect(settingsNav).toBeVisible();
             const wipBadge = settingsNav.locator(".nav-badge");
             await expect(wipBadge).toHaveCount(0);
+        }, 30000);
+
+        test("sidebar toggle buttons appear on all pages (mobile)", async ({ page }) => {
+            await page.goto(BASE, { waitUntil: "domcontentloaded" });
+            await dismissChangelog(page);
+            const openBtn = page.locator("#sidebarOpenBtn");
+            if (await openBtn.isVisible()) {
+                await openBtn.click();
+                await page.waitForTimeout(300);
+            }
+            const settingsNav = page.locator('button.nav-item[data-view="settings"]');
+            await settingsNav.click();
+            await page.waitForTimeout(300);
+            const openBtn2 = page.locator("#sidebarOpenBtn");
+            await expect(openBtn2).toHaveCount(1);
+            const collapseBtn = page.locator("#sidebarCollapse");
+            await expect(collapseBtn).toHaveCount(1);
         }, 30000);
     });
 });
