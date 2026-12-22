@@ -9,7 +9,8 @@ const {
     begin,
     end,
     run,
-    finishSpans
+    finishSpans,
+    runInContext
 } = require("../profiler");
 
 test("profiling is disabled by default and records no spans", async () => {
@@ -80,4 +81,59 @@ test("begin and end are no-ops when profiling is disabled", () => {
     assert.equal(begin("manual_stage"), null);
     assert.equal(end(null), null);
     assert.deepEqual(finishSpans(), []);
+});
+
+test("concurrent profiler contexts stay isolated when profiling is enabled", async () => {
+    configureProfiling(true);
+
+    const task = (label, slowMs) =>
+        runInContext(async () => {
+            await run(`${label}_slow`, () =>
+                new Promise((resolve) => setTimeout(() => resolve(label), slowMs))
+            );
+            await run(`${label}_fast`, async () => label);
+            return finishSpans();
+        });
+
+    try {
+        const [spansA, spansB] = await Promise.all([
+            task("A", 40),
+            task("B", 5)
+        ]);
+
+        assert.deepEqual(
+            spansA.map((span) => span.stage).sort(),
+            ["A_fast", "A_slow"]
+        );
+        assert.deepEqual(
+            spansB.map((span) => span.stage).sort(),
+            ["B_fast", "B_slow"]
+        );
+
+        // Neither request's finishSpans() consumed the other's spans, and the
+        // ambient default context remains untouched.
+        assert.deepEqual(finishSpans(), []);
+    } finally {
+        configureProfiling(false);
+    }
+});
+
+test("finishSpans only drains the current context", async () => {
+    configureProfiling(true);
+
+    try {
+        await runInContext(async () => {
+            await run("outer_only", () => 1);
+            assert.equal(finishSpans().length, 1);
+            assert.equal(finishSpans().length, 0);
+        });
+
+        await run("default_stage", () => 2);
+        assert.deepEqual(
+            finishSpans().map((span) => span.stage),
+            ["default_stage"]
+        );
+    } finally {
+        configureProfiling(false);
+    }
 });

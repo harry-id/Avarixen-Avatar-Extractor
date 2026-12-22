@@ -4,8 +4,7 @@ const path = require("path");
 const zlib = require("zlib");
 const { getLang, t } = require("./i18n");
 const { fetchAvatar3D, fetchPlayerAvatar, fetchAvatarMetadataJson, isAllowedMetadataUrl } = require("./avatar-metadata");
-const { normalizeObjForExport, renameObjGroups } = require("./obj-utils");
-const { getPartInfo } = require("./auto-rig");
+const { normalizeObjForExport } = require("./obj-utils");
 const {
     fetchWithTimeout: defaultFetchWithTimeout,
     isTimeoutError
@@ -13,7 +12,9 @@ const {
 const { withUserLock, isUserLocked } = require("./user-lock");
 const { createAdmissionLimiter } = require("./admission-limiter");
 const { parseNonNegativeNumber, parsePositiveNumber } = require("./config");
-const { sweepDownloads, entrySize, getAvailableBytes, isOldBackupOfMissingOutput } = require("./downloads-cleanup");
+const { sweepDownloads, entrySize, getAvailableBytes, isOldBackupOfMissingOutput, touchEntry } = require("./downloads-cleanup");
+const { getSharedPool } = require("./worker/shared-pool");
+const { getRigSummary, renameBodyParts } = require("./worker/parts-client");
 const { version: APP_VERSION } = require("./package.json");
 
 const DEFAULT_MAX_CONCURRENT_DOWNLOADS = 2;
@@ -71,12 +72,16 @@ function checkLimitError(error) {
 // Per-file asset download chatter is noisy; enable with LOG_ASSETS=1.
 const logAssets = process.env.LOG_ASSETS === "1";
 
+function isGzipBuffer(buffer) {
+    return buffer.length >= 2 && buffer[0] === 0x1f && buffer[1] === 0x8b;
+}
+
 function decompress(buffer, maxBytes = DEFAULT_MAX_AVATAR_BYTES) {
     if (buffer.length > maxBytes) {
         throw new DownloadTooLargeError();
     }
 
-    if (buffer.length >= 2 && buffer[0] === 0x1f && buffer[1] === 0x8b) {
+    if (isGzipBuffer(buffer)) {
         try {
             return zlib.gunzipSync(buffer, { maxOutputLength: maxBytes });
         } catch (error) {
@@ -85,6 +90,69 @@ function decompress(buffer, maxBytes = DEFAULT_MAX_AVATAR_BYTES) {
     }
 
     return buffer;
+}
+
+// Streaming gzip decoder with a shared running byte budget. The budget is
+// committed only when a complete response is decoded successfully, and the
+// stream is destroyed as soon as cumulative decompressed bytes exceed maxBytes
+// (before the caller converts any buffer to a string).
+function decompressStream(buffer, { maxBytes = DEFAULT_MAX_AVATAR_BYTES, budget = { used: 0 } } = {}) {
+    return new Promise((resolve, reject) => {
+        const input = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
+        const limit = Number.isFinite(maxBytes) && maxBytes > 0
+            ? maxBytes
+            : DEFAULT_MAX_AVATAR_BYTES;
+        const alreadyUsed = Number.isFinite(budget.used) ? budget.used : 0;
+
+        if (!isGzipBuffer(input)) {
+            if (input.length > limit || alreadyUsed + input.length > limit) {
+                reject(new DownloadTooLargeError("Decompressed avatar data exceeds the configured size limit"));
+                return;
+            }
+            budget.used = alreadyUsed + input.length;
+            resolve(input);
+            return;
+        }
+
+        if (input.length > limit) {
+            reject(new DownloadTooLargeError());
+            return;
+        }
+
+        const gunzip = zlib.createGunzip();
+        const chunks = [];
+        let total = 0;
+        let settled = false;
+
+        const finish = (error) => {
+            if (settled) {
+                return;
+            }
+            settled = true;
+            if (error) {
+                gunzip.destroy();
+                reject(error);
+                return;
+            }
+            budget.used = alreadyUsed + total;
+            resolve(Buffer.concat(chunks, total));
+        };
+
+        gunzip.on("data", (chunk) => {
+            if (settled) {
+                return;
+            }
+            total += chunk.length;
+            if (alreadyUsed + total > limit) {
+                finish(new DownloadTooLargeError("Decompressed avatar data exceeds the configured size limit"));
+                return;
+            }
+            chunks.push(chunk);
+        });
+        gunzip.on("error", (error) => finish(checkLimitError(error)));
+        gunzip.on("end", () => finish(null));
+        gunzip.end(input);
+    });
 }
 
 function isValidAssetHash(hash) {
@@ -183,27 +251,8 @@ function planTextures(hashes, buffers, mtlText) {
  * `hint` is the Roblox playerAvatarType ("R6"/"R15"), used to disambiguate
  * borderline rigs.
  */
-function applyBodyPartNames(assetDir, objText, hint = null) {
-    try {
-        const info = getPartInfo(assetDir, { hint });
-        const renames = Object.create(null);
-
-        for (const group of info.groups) {
-            if (group.name.startsWith("Player") && group.part) {
-                // Spaces are group separators in OBJ, so Left Arm -> LeftArm.
-                renames[group.name] = group.part.replace(/\s+/g, "");
-            }
-        }
-
-        return {
-            objText: info.rigType ? renameObjGroups(objText, renames) : objText,
-            rigType: info.rigType || null,
-            compatibility: info.compatibility || null
-        };
-    } catch (error) {
-        console.warn("Body-part renaming skipped:", error.message);
-        return { objText, rigType: null, compatibility: null };
-    }
+async function applyBodyPartNames(assetDir, objText, hint = null, pool = null) {
+    return renameBodyParts(pool || getSharedPool(), assetDir, objText, hint);
 }
 
 function contentLength(response) {
@@ -214,43 +263,190 @@ function contentLength(response) {
     return Number.isFinite(number) && number >= 0 ? number : null;
 }
 
+function abortErrorForSignal(signal) {
+    if (signal && signal.reason !== undefined) {
+        return signal.reason;
+    }
+    const error = new Error("Response read aborted");
+    error.name = "AbortError";
+    return error;
+}
+
+function notifyBudgetWaiters(budget) {
+    if (!budget || !budget.waiters || budget.waiters.size === 0) {
+        return;
+    }
+    const waiters = [...budget.waiters];
+    budget.waiters.clear();
+    for (const wake of waiters) {
+        wake();
+    }
+}
+
+function waitForBudgetChange(budget, signal) {
+    if (signal && signal.aborted) {
+        return Promise.reject(abortErrorForSignal(signal));
+    }
+    return new Promise((resolve, reject) => {
+        if (!budget.waiters) {
+            budget.waiters = new Set();
+        }
+        let settled = false;
+        const cleanup = () => {
+            budget.waiters.delete(wake);
+            if (signal) {
+                signal.removeEventListener("abort", onAbort);
+            }
+        };
+        const wake = () => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolve();
+        };
+        const onAbort = () => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(abortErrorForSignal(signal));
+        };
+        budget.waiters.add(wake);
+        if (signal) {
+            signal.addEventListener("abort", onAbort, { once: true });
+        }
+    });
+}
+
+// Reserve bytes for an in-flight response so concurrent reads cannot commit
+// past the shared avatar budget. If other responses hold reservations, wait
+// until they settle: a failed sibling releases space and a successful sibling
+// makes an over-budget reservation impossible. The reservation is released on
+// failure/abort and converted into committed usage only on success.
+async function reserveBudget(budget, bytes, ownReserved = 0, signal) {
+    if (!budget || !Number.isFinite(budget.max)) {
+        return true;
+    }
+    if (!Number.isFinite(bytes) || bytes < 0) {
+        return false;
+    }
+    while (true) {
+        const used = Number.isFinite(budget.used) ? budget.used : 0;
+        const reserved = Number.isFinite(budget.reserved) ? budget.reserved : 0;
+        if (used + reserved + bytes <= budget.max) {
+            budget.reserved = reserved + bytes;
+            return true;
+        }
+        const otherReserved = reserved - ownReserved;
+        if (otherReserved <= 0) {
+            return false;
+        }
+        await waitForBudgetChange(budget, signal);
+    }
+}
+
+function releaseBudget(budget, bytes) {
+    if (!budget || !Number.isFinite(budget.reserved) || !(bytes > 0)) {
+        return;
+    }
+    budget.reserved = Math.max(0, budget.reserved - bytes);
+    notifyBudgetWaiters(budget);
+}
+
+function commitBudget(budget, reservedBytes, usedBytes) {
+    if (!budget) {
+        return;
+    }
+    const used = Number.isFinite(budget.used) ? budget.used : 0;
+    const reserved = Number.isFinite(budget.reserved) ? budget.reserved : 0;
+    budget.reserved = Math.max(0, reserved - reservedBytes);
+    budget.used = used + usedBytes;
+    notifyBudgetWaiters(budget);
+}
+
+async function cancelResponseBody(response) {
+    try {
+        const body = response && response.body;
+        if (!body) {
+            return;
+        }
+        if (typeof body.cancel === "function") {
+            await body.cancel();
+            return;
+        }
+        if (typeof body.getReader === "function") {
+            const reader = body.getReader();
+            await reader.cancel();
+        }
+    } catch {
+        // Disposal is best-effort and must never mask the validation error.
+    }
+}
+
 /**
  * Read a response body without ever buffering more than the configured limits.
  * The optional shared budget carries a per-avatar total across concurrent asset
- * downloads.
+ * downloads. Bytes are reserved while streaming, committed on success, and
+ * released on failure so retried attempts do not leak budget.
  */
-async function readResponseLimited(response, { maxBytes, budget } = {}) {
+async function readResponseLimited(response, { maxBytes, budget, signal } = {}) {
     const limit = Number.isFinite(maxBytes) && maxBytes > 0
         ? maxBytes
         : DEFAULT_MAX_ASSET_BYTES;
     const declared = contentLength(response);
 
     if (declared !== null && declared > limit) {
+        await cancelResponseBody(response);
         throw new DownloadTooLargeError();
     }
 
-    const remainingBudget = budget && Number.isFinite(budget.max)
-        ? budget.max - budget.used
-        : Infinity;
-
-    if (declared !== null && declared > remainingBudget) {
-        throw new DownloadTooLargeError("Avatar exceeds the configured total size limit");
-    }
-
     if (!response.body || typeof response.body.getReader !== "function") {
-        const buffer = Buffer.from(await response.arrayBuffer());
-        if (buffer.length > limit || buffer.length > remainingBudget) {
-            throw new DownloadTooLargeError();
+        let reserved = 0;
+        if (declared !== null) {
+            if (!(await reserveBudget(budget, declared, 0, signal))) {
+                await cancelResponseBody(response);
+                throw new DownloadTooLargeError("Avatar exceeds the configured total size limit");
+            }
+            reserved = declared;
         }
-        if (budget) budget.used += buffer.length;
-        return buffer;
+        try {
+            const buffer = Buffer.from(await response.arrayBuffer());
+            if (buffer.length > limit) {
+                throw new DownloadTooLargeError();
+            }
+            if (buffer.length > reserved) {
+                const extra = buffer.length - reserved;
+                if (!(await reserveBudget(budget, extra, reserved, signal))) {
+                    throw new DownloadTooLargeError("Avatar exceeds the configured total size limit");
+                }
+                reserved += extra;
+            }
+            commitBudget(budget, reserved, buffer.length);
+            reserved = 0;
+            return buffer;
+        } catch (error) {
+            if (reserved > 0) {
+                releaseBudget(budget, reserved);
+                reserved = 0;
+            }
+            throw checkLimitError(error);
+        }
     }
 
-    const reader = response.body.getReader();
+    let reserved = 0;
+    if (declared !== null) {
+        if (!(await reserveBudget(budget, declared, 0, signal))) {
+            await cancelResponseBody(response);
+            throw new DownloadTooLargeError("Avatar exceeds the configured total size limit");
+        }
+        reserved = declared;
+    }
+
     const chunks = [];
     let total = 0;
+    let reader = null;
 
     try {
+        reader = response.body.getReader();
         while (true) {
             const { done, value } = await reader.read();
             if (done) break;
@@ -262,21 +458,30 @@ async function readResponseLimited(response, { maxBytes, budget } = {}) {
                 throw new DownloadTooLargeError();
             }
 
-            if (budget) {
-                budget.used += chunk.length;
-                if (budget.used > budget.max) {
+            if (total > reserved) {
+                const extra = total - reserved;
+                if (!(await reserveBudget(budget, extra, reserved, signal))) {
                     throw new DownloadTooLargeError("Avatar exceeds the configured total size limit");
                 }
+                reserved += extra;
             }
-
             chunks.push(chunk);
         }
+
+        const result = Buffer.concat(chunks, total);
+        commitBudget(budget, reserved, total);
+        reserved = 0;
+        return result;
     } catch (error) {
-        await reader.cancel().catch(() => {});
+        if (reserved > 0) {
+            releaseBudget(budget, reserved);
+            reserved = 0;
+        }
+        if (reader) {
+            await reader.cancel().catch(() => {});
+        }
         throw checkLimitError(error);
     }
-
-    return Buffer.concat(chunks, total);
 }
 
 async function fetchAssetResponse(url, fetchWithTimeout, headers, signal) {
@@ -322,7 +527,8 @@ async function tryDownloadUrl(url, fetchWithTimeout, headers, options = {}) {
 
     return readResponseLimited(response, {
         maxBytes: options.maxBytes,
-        budget: options.budget
+        budget: options.budget,
+        signal: options.signal
     });
 }
 
@@ -400,12 +606,12 @@ async function enforceCacheQuota(downloadsRoot, outputDir, maxBytes, minAgeMs = 
     }
 
     return withCacheQuotaLock(async () => {
-        const oldSize = entrySize(outputDir);
+        const oldSize = await entrySize(outputDir);
 
         // Evict unlocked old entries first; the current user is locked by
         // withUserLock, so its old output and staging directory are preserved.
         // Entries younger than minAgeMs are protected (recently used).
-        sweepDownloads(downloadsRoot, Number.POSITIVE_INFINITY, Date.now(), {
+        await sweepDownloads(downloadsRoot, Number.POSITIVE_INFINITY, Date.now(), {
             maxBytes,
             minAgeMs,
             shouldSkip: (fullPath, name) => {
@@ -419,7 +625,7 @@ async function enforceCacheQuota(downloadsRoot, outputDir, maxBytes, minAgeMs = 
             }
         });
 
-        const total = entrySize(downloadsRoot);
+        const total = await entrySize(downloadsRoot);
         const committed = total - oldSize;
 
         // If the protected (young) entries alone keep the cache over quota, the
@@ -573,7 +779,7 @@ function sendDownloadSuccess(res, lang, data) {
 
 // Build a success payload from an already-cached avatar directory (used by the
 // optional cache-first window). Returns null if the cache is not usable.
-async function readCachedResult(downloadsRoot, userId) {
+async function readCachedResult(downloadsRoot, userId, pool = null) {
     const dir = path.join(downloadsRoot, userId);
     let entries;
     try {
@@ -605,6 +811,16 @@ async function readCachedResult(downloadsRoot, userId) {
     } catch {
         // avatar.json is optional
     }
+    // Recompute the same rig metadata a fresh download returns so cache-first
+    // responses keep the rig badge and layered-clothing auto-bend signal. The
+    // analysis runs in the shared worker pool and is cached by OBJ stat.
+    const summary = await getRigSummary(
+        pool || getSharedPool(),
+        dir,
+        robloxType || undefined
+    );
+    rigType = summary.rigType || null;
+    compatibility = summary.compatibility || null;
     return {
         textureCount: textureFiles.length,
         files: [
@@ -716,6 +932,7 @@ module.exports = function (app, options = {}) {
         ? options.minFreeDiskBytes
         : parseNonNegativeNumber(process.env.MIN_FREE_DISK_BYTES, 512 * 1024 * 1024);
     const getFreeDiskBytes = options.getFreeDiskBytes || getAvailableBytes;
+    const pool = options.pool || getSharedPool();
     const downloadsRoot = options.downloadsRoot || path.join(__dirname, "downloads");
     const downloadLimiter = options.downloadLimiter || createAdmissionLimiter({
         maxConcurrent: parsePositiveNumber(process.env.MAX_CONCURRENT_DOWNLOADS, DEFAULT_MAX_CONCURRENT_DOWNLOADS),
@@ -766,7 +983,7 @@ module.exports = function (app, options = {}) {
 
         let release;
         try {
-            release = await downloadLimiter.acquire();
+            release = await downloadLimiter.acquire({ signal });
         } catch (error) {
             if (error && error.code === "EDOWNLOADBUSY") {
                 throw downloadResponseError(503, "download.busy", "EDOWNLOADBUSY");
@@ -783,6 +1000,12 @@ module.exports = function (app, options = {}) {
         if (typeof deadline.unref === "function") deadline.unref();
 
         try {
+            if (signal.aborted) {
+                throw signal.reason || Object.assign(new Error("Download aborted"), {
+                    name: "AbortError"
+                });
+            }
+
             // Serialize same-user cache mutations with conversions/explorer.
             return await withUserLock(userId, async () => {
                 const avatar = await fetchAvatar3D(
@@ -859,31 +1082,67 @@ module.exports = function (app, options = {}) {
                     throw downloadResponseError(502, "download.metadata_incomplete");
                 }
 
-                const byteBudget = { used: 0, max: maxAvatarBytes };
-                const [objRaw, mtlRaw, ...textureRawBuffers] =
-                    await Promise.all([
+                const byteBudget = { used: 0, reserved: 0, max: maxAvatarBytes };
+                // Sibling assets share a per-download controller: a required
+                // failure cancels the remaining requests without touching the
+                // parent request signal or other users' downloads.
+                const assetController = new AbortController();
+                const abortAssets = () => assetController.abort(signal.reason);
+                if (signal.aborted) {
+                    assetController.abort(signal.reason);
+                } else {
+                    signal.addEventListener("abort", abortAssets, { once: true });
+                }
+
+                let objRaw;
+                let mtlRaw;
+                let textureRawBuffers;
+                try {
+                    const results = await Promise.all([
                         downloadAsset(metadata.obj, fetchWithTimeout, {
-                            signal,
+                            signal: assetController.signal,
                             maxBytes: maxAssetBytes,
                             budget: byteBudget
                         }),
                         downloadAsset(metadata.mtl, fetchWithTimeout, {
-                            signal,
+                            signal: assetController.signal,
                             maxBytes: maxAssetBytes,
                             budget: byteBudget
                         }),
                         ...metadata.textures.map((hash) =>
                             downloadAsset(hash, fetchWithTimeout, {
                                 allowFailure: true,
-                                signal,
+                                signal: assetController.signal,
                                 maxBytes: maxAssetBytes,
                                 budget: byteBudget
                             })
                         )
                     ]);
+                    [objRaw, mtlRaw, ...textureRawBuffers] = results;
+                } catch (error) {
+                    if (!assetController.signal.aborted) {
+                        const abortError = new Error("Sibling asset download aborted");
+                        abortError.name = "AbortError";
+                        abortError.code = "EASSETABORT";
+                        abortError.cause = error;
+                        assetController.abort(abortError);
+                    }
+                    throw error;
+                } finally {
+                    signal.removeEventListener("abort", abortAssets);
+                }
 
-                let obj = decompress(objRaw, maxAvatarBytes).toString("utf8");
-                let mtl = decompress(mtlRaw, maxAvatarBytes).toString("utf8");
+                const decompressBudget = { used: 0 };
+                const objBuffer = await decompressStream(objRaw, {
+                    maxBytes: maxAvatarBytes,
+                    budget: decompressBudget
+                });
+                const mtlBuffer = await decompressStream(mtlRaw, {
+                    maxBytes: maxAvatarBytes,
+                    budget: decompressBudget
+                });
+                let obj = objBuffer.toString("utf8");
+                let mtl = mtlBuffer.toString("utf8");
 
                 if (
                     Buffer.byteLength(obj) + Buffer.byteLength(mtl) > maxAvatarBytes
@@ -953,8 +1212,13 @@ module.exports = function (app, options = {}) {
                         )
                         .catch(() => {});
 
-                    // Rename PlayerN groups, then persist again.
-                    const partInfo = applyBodyPartNames(stagingDir, obj, robloxType);
+                    // Rename PlayerN groups in the worker, then persist again.
+                    const partInfo = await applyBodyPartNames(
+                        stagingDir,
+                        obj,
+                        robloxType,
+                        pool
+                    );
                     obj = partInfo.objText;
                     await fs.writeFile(path.join(stagingDir, "avatar.obj"), obj);
 
@@ -1057,8 +1321,9 @@ module.exports = function (app, options = {}) {
         // calls. NOTE: the frontend deliberately re-downloads to show outfit
         // changes, so enabling this can show a slightly stale avatar.
         if (await isCacheFresh(downloadsRoot, userId, downloadsCacheFirstMs)) {
-            const cached = await readCachedResult(downloadsRoot, userId);
+            const cached = await readCachedResult(downloadsRoot, userId, pool);
             if (cached) {
+                await touchEntry(path.join(downloadsRoot, userId));
                 return sendDownloadSuccess(res, lang, cached);
             }
         }
@@ -1114,6 +1379,9 @@ module.exports.planTextures = planTextures;
 module.exports.readResponseLimited = readResponseLimited;
 module.exports.fetchAssetResponse = fetchAssetResponse;
 module.exports.decompress = decompress;
+module.exports.decompressStream = decompressStream;
+module.exports.readCachedResult = readCachedResult;
+module.exports.applyBodyPartNames = applyBodyPartNames;
 module.exports.isValidAssetHash = isValidAssetHash;
 module.exports.recoverDownloads = recoverDownloads;
 module.exports.DownloadTooLargeError = DownloadTooLargeError;

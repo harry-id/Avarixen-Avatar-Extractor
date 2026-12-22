@@ -18,19 +18,83 @@ const {
 } = require("./auto-rig");
 const { deriveHasLayeredClothing, countAccessoryAssets } = require("./avatar-assets");
 const { effectiveSubdivisionLevel, MAX_OUTPUT_FACES_FBX } = require("./conversion-budget");
+const { parsePositiveNumber } = require("./config");
 const profile = require("./profiler");
+
+const DEFAULT_MAX_TEXTURE_PIXELS = 4096 * 4096;
+const DEFAULT_MAX_JOB_TEXTURE_PIXELS = 64 * 1024 * 1024;
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 let THREE = null;
 let FBXExporter = null;
+let modulesPromise = null;
 
-async function ensureModules() {
-    if (!THREE) {
-        const threeMod = await import("three");
-        THREE = threeMod;
-        const fbxMod = await import("@comfyorg/fbx-exporter-three");
-        FBXExporter = fbxMod.FBXExporter;
+async function loadDefaultModules() {
+    const [threeMod, fbxMod] = await Promise.all([
+        import("three"),
+        import("@comfyorg/fbx-exporter-three")
+    ]);
+    return { THREE: threeMod, FBXExporter: fbxMod.FBXExporter };
+}
+
+async function ensureModules(loader = loadDefaultModules) {
+    if (THREE && FBXExporter) {
+        return { THREE, FBXExporter };
     }
-    return { THREE, FBXExporter };
+
+    if (!modulesPromise) {
+        modulesPromise = Promise.resolve()
+            .then(() => loader())
+            .then((modules) => {
+                if (!modules || !modules.THREE || !modules.FBXExporter) {
+                    throw new Error("FBX conversion modules are unavailable");
+                }
+                THREE = modules.THREE;
+                FBXExporter = modules.FBXExporter;
+                return { THREE, FBXExporter };
+            })
+            .catch((error) => {
+                THREE = null;
+                FBXExporter = null;
+                modulesPromise = null;
+                throw error;
+            });
+    }
+
+    return modulesPromise;
+}
+
+function __resetModulesForTests() {
+    THREE = null;
+    FBXExporter = null;
+    modulesPromise = null;
+}
+
+function parsePngDimensions(buf) {
+    if (!Buffer.isBuffer(buf) || buf.length < 24) {
+        return null;
+    }
+    if (!buf.subarray(0, 8).equals(PNG_SIGNATURE)) {
+        return null;
+    }
+    const ihdrLength = buf.readUInt32BE(8);
+    const ihdrType = buf.toString("ascii", 12, 16);
+    if (ihdrLength !== 13 || ihdrType !== "IHDR") {
+        return null;
+    }
+    const width = buf.readUInt32BE(16);
+    const height = buf.readUInt32BE(20);
+    if (!width || !height) {
+        return null;
+    }
+    return { width, height };
+}
+
+function pixelsWithinLimit(width, height, limit) {
+    if (!Number.isFinite(limit) || limit <= 0 || width <= 0 || height <= 0) {
+        return false;
+    }
+    return width <= Math.floor(limit / height);
 }
 
 function parseObj(text) {
@@ -198,12 +262,18 @@ function resolveTexture(assetDir, filename) {
     return resolved;
 }
 
-async function loadTexture(assetDir, filename, cache = null) {
+async function loadTexture(assetDir, filename, cache = null, options = {}) {
     const resolved = resolveTexture(assetDir, filename);
 
     if (!resolved) {
         return null;
     }
+
+    const maxTexturePixels = Number.isFinite(options.maxTexturePixels) && options.maxTexturePixels > 0
+        ? options.maxTexturePixels
+        : DEFAULT_MAX_TEXTURE_PIXELS;
+    const pixelBudget = options.pixelBudget || null;
+    let reservedPixels = 0;
 
     try {
         const buf = fs.readFileSync(resolved);
@@ -217,7 +287,32 @@ async function loadTexture(assetDir, filename, cache = null) {
             return cache.get(hash);
         }
 
+        // Validate PNG dimensions from IHDR before pngjs allocates a buffer
+        // sized by attacker-controlled width/height values.
+        const dimensions = parsePngDimensions(buf);
+        if (!dimensions) {
+            return null;
+        }
+        const pixels = dimensions.width * dimensions.height;
+        if (!pixelsWithinLimit(dimensions.width, dimensions.height, maxTexturePixels)) {
+            return null;
+        }
+        if (pixelBudget) {
+            const remaining = pixelBudget.max - pixelBudget.used;
+            if (!pixelsWithinLimit(dimensions.width, dimensions.height, remaining)) {
+                return null;
+            }
+            pixelBudget.used += pixels;
+            reservedPixels = pixels;
+        }
+
         const png = PNG.sync.read(buf);
+        if (!pixelsWithinLimit(png.width, png.height, maxTexturePixels)) {
+            if (pixelBudget && reservedPixels > 0) {
+                pixelBudget.used -= reservedPixels;
+            }
+            return null;
+        }
 
         const texture = new THREE.DataTexture(
             new Uint8ClampedArray(png.data),
@@ -232,9 +327,13 @@ async function loadTexture(assetDir, filename, cache = null) {
         if (cache) {
             cache.set(hash, texture);
         }
+        reservedPixels = 0;
 
         return texture;
     } catch {
+        if (pixelBudget && reservedPixels > 0) {
+            pixelBudget.used -= reservedPixels;
+        }
         return null;
     }
 }
@@ -259,6 +358,279 @@ function extendBounds(bounds, x, y, z) {
     if (z > bounds.maxZ) bounds.maxZ = z;
 }
 
+function buildPartGeometry({
+    T,
+    obj,
+    offsetX,
+    offsetY,
+    offsetZ,
+    polys,
+    fixedGroupName = null,
+    recenter = null,
+    rigData = null,
+    skinFn = null,
+    excludeSubdivisionSet,
+    safeSubdivision
+}) {
+    const usedNames = [...new Set(polys.map((poly) => poly.material || "default"))];
+    const nameToIndex = new Map(usedNames.map((name, i) => [name, i]));
+
+    const groupCounts = {};
+    const skinned = Boolean(rigData && !recenter);
+
+    // Deduplicate by (position, normal, uv, color[, group]) so shared mesh
+    // corners emit once while UV seams, hard normals, vertex colors, and
+    // per-group skinning stay distinct.
+    const vertexMap = new Map();
+    const uniqueVertices = [];
+    const cornerCache = new Map();
+    const midpointCache = new Map();
+    let midpointSeq = 0;
+
+    const vertexKey = (c, groupName) => {
+        const key =
+            `${c.p[0]},${c.p[1]},${c.p[2]}|` +
+            `${c.n[0]},${c.n[1]},${c.n[2]}|` +
+            `${c.t[0]},${c.t[1]}|` +
+            `${c.c[0]},${c.c[1]},${c.c[2]}`;
+        return skinned ? `${key}|${groupName}` : key;
+    };
+
+    const addVertex = (c, groupName) => {
+        const key = vertexKey(c, groupName);
+        const existing = vertexMap.get(key);
+        if (existing !== undefined) {
+            return existing;
+        }
+
+        const index = uniqueVertices.length;
+        vertexMap.set(key, index);
+        const skin = skinned
+            ? (skinFn || rigData.skinFor)(groupName, c.raw[0], c.raw[1], c.raw[2])
+            : null;
+        uniqueVertices.push({
+            p: c.p,
+            n: c.n,
+            t: c.t,
+            c: c.c,
+            skin
+        });
+        return index;
+    };
+
+    // Pre-count emitted triangles so the index buffer can be allocated once.
+    let triangleCount = 0;
+    for (const poly of polys) {
+        const level =
+            isBodyGroup(poly.group || "") &&
+            !excludeSubdivisionSet.has(poly.group)
+                ? safeSubdivision
+                : 0;
+        const baseTriangles = Math.max(0, poly.corners.length - 2);
+        triangleCount += baseTriangles * Math.pow(4, level);
+    }
+    const indices = new Uint32Array(triangleCount * 3);
+    let indexOffset = 0;
+
+    const cornerData = (poly, cornerIndex) => {
+        const idx = poly.corners[cornerIndex];
+        const cacheKey = `${idx.p}/${idx.t}/${idx.n}`;
+        const cached = cornerCache.get(cacheKey);
+        if (cached) {
+            return cached;
+        }
+
+        const pos = obj.positions[idx.p];
+
+        let n = [0, 1, 0];
+        if (idx.n !== null && obj.normals[idx.n]) {
+            n = obj.normals[idx.n];
+        }
+
+        let uv = [0, 0];
+        if (idx.t !== null && obj.uvs[idx.t]) {
+            uv = [obj.uvs[idx.t][0], 1 - obj.uvs[idx.t][1]];
+        }
+
+        const corner = {
+            id: cacheKey,
+            p: [
+                -(pos[0] - offsetX),
+                pos[1] - offsetY,
+                -(pos[2] - offsetZ)
+            ],
+            n: [-n[0], n[1], -n[2]],
+            t: uv,
+            c: obj.colors[idx.p] || [1, 1, 1, 1],
+            // Raw OBJ position, used for skin-weight evaluation.
+            raw: [pos[0], pos[1], pos[2]]
+        };
+        cornerCache.set(cacheKey, corner);
+        return corner;
+    };
+
+    const midpoint = (c1, c2) => {
+        const [first, second] = c1.id < c2.id ? [c1, c2] : [c2, c1];
+        const cacheKey = `${first.id}|${second.id}`;
+        const cached = midpointCache.get(cacheKey);
+        if (cached) {
+            return cached;
+        }
+
+        const n = [
+            (c1.n[0] + c2.n[0]) / 2,
+            (c1.n[1] + c2.n[1]) / 2,
+            (c1.n[2] + c2.n[2]) / 2
+        ];
+        const length = Math.hypot(n[0], n[1], n[2]);
+
+        const mid = {
+            id: `m${++midpointSeq}`,
+            p: [
+                (c1.p[0] + c2.p[0]) / 2,
+                (c1.p[1] + c2.p[1]) / 2,
+                (c1.p[2] + c2.p[2]) / 2
+            ],
+            n: length > 0
+                ? [n[0] / length, n[1] / length, n[2] / length]
+                : [0, 1, 0],
+            t: [
+                (c1.t[0] + c2.t[0]) / 2,
+                (c1.t[1] + c2.t[1]) / 2
+            ],
+            c: [
+                (c1.c[0] + c2.c[0]) / 2,
+                (c1.c[1] + c2.c[1]) / 2,
+                (c1.c[2] + c2.c[2]) / 2,
+                (c1.c[3] + c2.c[3]) / 2
+            ],
+            raw: [
+                (c1.raw[0] + c2.raw[0]) / 2,
+                (c1.raw[1] + c2.raw[1]) / 2,
+                (c1.raw[2] + c2.raw[2]) / 2
+            ]
+        };
+        midpointCache.set(cacheKey, mid);
+        return mid;
+    };
+
+    const emitTriangle = (c1, c2, c3, mi, level, groupName) => {
+        if (level === 0) {
+            groupCounts[mi] = (groupCounts[mi] || 0) + 3;
+            indices[indexOffset++] = addVertex(c1, groupName);
+            indices[indexOffset++] = addVertex(c2, groupName);
+            indices[indexOffset++] = addVertex(c3, groupName);
+            return;
+        }
+
+        const ab = midpoint(c1, c2);
+        const bc = midpoint(c2, c3);
+        const ca = midpoint(c3, c1);
+
+        emitTriangle(c1, ab, ca, mi, level - 1, groupName);
+        emitTriangle(c2, bc, ab, mi, level - 1, groupName);
+        emitTriangle(c3, ca, bc, mi, level - 1, groupName);
+        emitTriangle(ab, bc, ca, mi, level - 1, groupName);
+    };
+
+    for (const poly of polys) {
+        const mi = nameToIndex.get(poly.material || "default");
+        const c0 = cornerData(poly, 0);
+        const groupName = fixedGroupName || poly.group || "Avatar";
+
+        // Mesh quality refines anatomy only; accessories (Handle* groups)
+        // and any explicitly excluded groups (e.g. the head) keep their
+        // original density.
+        const level =
+            isBodyGroup(poly.group || "") &&
+            !excludeSubdivisionSet.has(poly.group)
+                ? safeSubdivision
+                : 0;
+
+        // Triangle fan, subdivided when a mesh-quality level is selected.
+        for (let i = 1; i < poly.corners.length - 1; i++) {
+            emitTriangle(
+                c0,
+                cornerData(poly, i),
+                cornerData(poly, i + 1),
+                mi,
+                level,
+                groupName
+            );
+        }
+    }
+
+    const vertexCount = uniqueVertices.length;
+    const positions = new Float32Array(vertexCount * 3);
+    const normals = new Float32Array(vertexCount * 3);
+    const uvs = new Float32Array(vertexCount * 2);
+    const colors = new Float32Array(vertexCount * 3);
+    const skinIndices = skinned ? new Uint16Array(vertexCount * 4) : null;
+    const skinWeights = skinned ? new Float32Array(vertexCount * 4) : null;
+
+    const recenterX = recenter ? recenter.x : 0;
+    const recenterY = recenter ? recenter.y : 0;
+    const recenterZ = recenter ? recenter.z : 0;
+
+    for (let i = 0; i < vertexCount; i++) {
+        const vertex = uniqueVertices[i];
+        const p3 = i * 3;
+        positions[p3] = vertex.p[0] - recenterX;
+        positions[p3 + 1] = vertex.p[1] - recenterY;
+        positions[p3 + 2] = vertex.p[2] - recenterZ;
+        normals[p3] = vertex.n[0];
+        normals[p3 + 1] = vertex.n[1];
+        normals[p3 + 2] = vertex.n[2];
+        colors[p3] = vertex.c[0];
+        colors[p3 + 1] = vertex.c[1];
+        colors[p3 + 2] = vertex.c[2];
+
+        const p2 = i * 2;
+        uvs[p2] = vertex.t[0];
+        uvs[p2 + 1] = vertex.t[1];
+
+        if (skinned && vertex.skin) {
+            const s4 = i * 4;
+            skinIndices[s4] = vertex.skin.indices[0];
+            skinIndices[s4 + 1] = vertex.skin.indices[1];
+            skinIndices[s4 + 2] = vertex.skin.indices[2];
+            skinIndices[s4 + 3] = vertex.skin.indices[3];
+            skinWeights[s4] = vertex.skin.weights[0];
+            skinWeights[s4 + 1] = vertex.skin.weights[1];
+            skinWeights[s4 + 2] = vertex.skin.weights[2];
+            skinWeights[s4 + 3] = vertex.skin.weights[3];
+        }
+    }
+
+    const finalIndices = vertexCount <= 65535
+        ? new Uint16Array(indices)
+        : indices;
+
+    const geometry = new T.BufferGeometry();
+    geometry.setAttribute("position", new T.BufferAttribute(positions, 3));
+    geometry.setAttribute("normal", new T.BufferAttribute(normals, 3));
+    geometry.setAttribute("uv", new T.BufferAttribute(uvs, 2));
+    geometry.setAttribute("color", new T.BufferAttribute(colors, 3));
+
+    if (skinned) {
+        geometry.setAttribute("skinIndex", new T.BufferAttribute(skinIndices, 4));
+        geometry.setAttribute("skinWeight", new T.BufferAttribute(skinWeights, 4));
+    }
+
+    geometry.setIndex(new T.BufferAttribute(finalIndices, 1));
+
+    let offset = 0;
+    for (let mi = 0; mi < usedNames.length; mi++) {
+        const count = groupCounts[mi] || 0;
+        if (count > 0) {
+            geometry.addGroup(offset, count, mi);
+        }
+        offset += count;
+    }
+
+    return { geometry, usedNames };
+};
+
 async function buildFbx({
     objText,
     mtlText,
@@ -271,9 +643,18 @@ async function buildFbx({
     rig = false,
     moreJoints = false,
     bendAccessories = false,
-    rigVersion = "classic"
+    rigVersion = "classic",
+    maxTexturePixels: maxTexturePixelsOption,
+    maxJobTexturePixels: maxJobTexturePixelsOption
 }) {
     assertObjTextLimits(objText);
+
+    const maxTexturePixels = maxTexturePixelsOption !== undefined
+        ? maxTexturePixelsOption
+        : parsePositiveNumber(process.env.MAX_TEXTURE_PIXELS, DEFAULT_MAX_TEXTURE_PIXELS);
+    const maxJobTexturePixels = maxJobTexturePixelsOption !== undefined
+        ? maxJobTexturePixelsOption
+        : parsePositiveNumber(process.env.MAX_JOB_TEXTURE_PIXELS, DEFAULT_MAX_JOB_TEXTURE_PIXELS);
 
     const { THREE: T, FBXExporter } = await ensureModules();
 
@@ -398,11 +779,17 @@ async function buildFbx({
 
         const texMap = new Map();
         const textureCache = new Map();
+        const pixelBudget = { used: 0, max: maxJobTexturePixels };
         for (const name of matNames) {
             const material = mtl.get(name);
 
             if (material?.map_Kd) {
-                const texture = await loadTexture(assetDir, material.map_Kd, textureCache);
+                const texture = await loadTexture(
+                    assetDir,
+                    material.map_Kd,
+                    textureCache,
+                    { maxTexturePixels, pixelBudget }
+                );
 
                 if (texture) {
                     texMap.set(name, texture);
@@ -437,174 +824,20 @@ async function buildFbx({
     });
 
     const buildPart = (polys, fixedGroupName = null, recenter = null, skinFn = null) => {
-        const usedNames = [...new Set(polys.map((poly) => poly.material || "default"))];
-        const nameToIndex = new Map(usedNames.map((name, i) => [name, i]));
-
-        const positions = [];
-        const normals = [];
-        const uvs = [];
-        const colors = [];
-        const indices = [];
-        const groupCounts = {};
-        const skinIndices = [];
-        const skinWeights = [];
-
-        let vertexIndex = 0;
-
-        const cornerData = (poly, cornerIndex) => {
-            const idx = poly.corners[cornerIndex];
-            const pos = obj.positions[idx.p];
-
-            let n = [0, 1, 0];
-            if (idx.n !== null && obj.normals[idx.n]) {
-                n = obj.normals[idx.n];
-            }
-
-            let uv = [0, 0];
-            if (idx.t !== null && obj.uvs[idx.t]) {
-                uv = [obj.uvs[idx.t][0], 1 - obj.uvs[idx.t][1]];
-            }
-
-            return {
-                p: [
-                    -(pos[0] - offsetX),
-                    pos[1] - offsetY,
-                    -(pos[2] - offsetZ)
-                ],
-                n: [-n[0], n[1], -n[2]],
-                t: uv,
-                c: obj.colors[idx.p] || [1, 1, 1, 1],
-                // Raw OBJ position, used for skin-weight evaluation.
-                raw: [pos[0], pos[1], pos[2]]
-            };
-        };
-
-        const midpoint = (c1, c2) => {
-            const n = [
-                (c1.n[0] + c2.n[0]) / 2,
-                (c1.n[1] + c2.n[1]) / 2,
-                (c1.n[2] + c2.n[2]) / 2
-            ];
-            const length = Math.hypot(n[0], n[1], n[2]);
-
-            return {
-                p: [
-                    (c1.p[0] + c2.p[0]) / 2,
-                    (c1.p[1] + c2.p[1]) / 2,
-                    (c1.p[2] + c2.p[2]) / 2
-                ],
-                n: length > 0
-                    ? [n[0] / length, n[1] / length, n[2] / length]
-                    : [0, 1, 0],
-                t: [
-                    (c1.t[0] + c2.t[0]) / 2,
-                    (c1.t[1] + c2.t[1]) / 2
-                ],
-                c: [
-                    (c1.c[0] + c2.c[0]) / 2,
-                    (c1.c[1] + c2.c[1]) / 2,
-                    (c1.c[2] + c2.c[2]) / 2,
-                    (c1.c[3] + c2.c[3]) / 2
-                ],
-                raw: [
-                    (c1.raw[0] + c2.raw[0]) / 2,
-                    (c1.raw[1] + c2.raw[1]) / 2,
-                    (c1.raw[2] + c2.raw[2]) / 2
-                ]
-            };
-        };
-
-        const emitTriangle = (c1, c2, c3, mi, level, groupName) => {
-            if (level === 0) {
-                groupCounts[mi] = (groupCounts[mi] || 0) + 3;
-
-                for (const c of [c1, c2, c3]) {
-                    positions.push(
-                        c.p[0] - (recenter ? recenter.x : 0),
-                        c.p[1] - (recenter ? recenter.y : 0),
-                        c.p[2] - (recenter ? recenter.z : 0)
-                    );
-                    normals.push(c.n[0], c.n[1], c.n[2]);
-                    uvs.push(c.t[0], c.t[1]);
-                    colors.push(c.c[0], c.c[1], c.c[2]);
-
-                    if (rigData && !recenter) {
-                        const skin = (skinFn || rigData.skinFor)(groupName, c.raw[0], c.raw[1], c.raw[2]);
-                        skinIndices.push(
-                            skin.indices[0], skin.indices[1],
-                            skin.indices[2], skin.indices[3]
-                        );
-                        skinWeights.push(
-                            skin.weights[0], skin.weights[1],
-                            skin.weights[2], skin.weights[3]
-                        );
-                    }
-
-                    indices.push(vertexIndex++);
-                }
-
-                return;
-            }
-
-            const a = midpoint(c1, c2);
-            const b = midpoint(c2, c3);
-            const c = midpoint(c3, c1);
-
-            emitTriangle(c1, a, c, mi, level - 1, groupName);
-            emitTriangle(c2, b, a, mi, level - 1, groupName);
-            emitTriangle(c3, c, b, mi, level - 1, groupName);
-            emitTriangle(a, b, c, mi, level - 1, groupName);
-        };
-
-        for (const poly of polys) {
-            const mi = nameToIndex.get(poly.material || "default");
-            const c0 = cornerData(poly, 0);
-            const groupName = fixedGroupName || poly.group || "Avatar";
-
-            // Mesh quality refines anatomy only; accessories (Handle* groups)
-            // and any explicitly excluded groups (e.g. the head) keep their
-            // original density.
-            const level =
-                isBodyGroup(poly.group || "") &&
-                !excludeSubdivisionSet.has(poly.group)
-                    ? safeSubdivision
-                    : 0;
-
-            // Triangle fan, subdivided when a mesh-quality level is selected.
-            for (let i = 1; i < poly.corners.length - 1; i++) {
-                emitTriangle(
-                    c0,
-                    cornerData(poly, i),
-                    cornerData(poly, i + 1),
-                    mi,
-                    level,
-                    groupName
-                );
-            }
-        }
-
-        const geometry = new T.BufferGeometry();
-        geometry.setAttribute("position", new T.Float32BufferAttribute(positions, 3));
-        geometry.setAttribute("normal", new T.Float32BufferAttribute(normals, 3));
-        geometry.setAttribute("uv", new T.Float32BufferAttribute(uvs, 2));
-        geometry.setAttribute("color", new T.Float32BufferAttribute(colors, 3));
-
-        if (rigData && !recenter) {
-            geometry.setAttribute("skinIndex", new T.Uint16BufferAttribute(skinIndices, 4));
-            geometry.setAttribute("skinWeight", new T.Float32BufferAttribute(skinWeights, 4));
-        }
-
-        geometry.setIndex(indices);
-
-        let offset = 0;
-        for (let mi = 0; mi < usedNames.length; mi++) {
-            const count = groupCounts[mi] || 0;
-            if (count > 0) {
-                geometry.addGroup(offset, count, mi);
-            }
-            offset += count;
-        }
-
+        const { geometry, usedNames } = buildPartGeometry({
+            T,
+            obj,
+            offsetX,
+            offsetY,
+            offsetZ,
+            polys,
+            fixedGroupName,
+            recenter,
+            rigData,
+            skinFn,
+            excludeSubdivisionSet,
+            safeSubdivision
+        });
         return { geometry, materials: usedNames.map(materialFor) };
     };
 
@@ -874,7 +1107,18 @@ async function buildFbx({
         preset: "blender"
     }));
 
-    return Buffer.from(fbxBytes);
+    // Return a Buffer view over the exporter's exact ArrayBuffer without
+    // copying, so worker_threads can transfer the underlying buffer directly.
+    if (fbxBytes instanceof ArrayBuffer) {
+        return Buffer.from(fbxBytes);
+    }
+    return Buffer.from(fbxBytes.buffer, fbxBytes.byteOffset, fbxBytes.byteLength);
 }
 
-module.exports = { buildFbx };
+module.exports = {
+    buildFbx,
+    buildPartGeometry,
+    ensureModules,
+    parsePngDimensions,
+    __resetModulesForTests
+};

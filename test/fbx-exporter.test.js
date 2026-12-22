@@ -7,7 +7,13 @@ const os = require("os");
 const path = require("path");
 const { PNG } = require("pngjs");
 
-const { buildFbx } = require("../fbx-exporter");
+const {
+    buildFbx,
+    buildPartGeometry,
+    ensureModules,
+    parsePngDimensions,
+    __resetModulesForTests
+} = require("../fbx-exporter");
 
 async function loadFbx(buffer) {
     const { FBXLoader } = await import("three/examples/jsm/loaders/FBXLoader.js");
@@ -530,6 +536,178 @@ test("FBX keeps layered R15 handles as SkinnedMesh with skin attributes", async 
     }
 });
 
+function pngHeaderOnly(width, height) {
+    const buf = Buffer.alloc(33);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0);
+    buf.writeUInt32BE(13, 8);
+    buf.write("IHDR", 12, "ascii");
+    buf.writeUInt32BE(width, 16);
+    buf.writeUInt32BE(height, 20);
+    buf[24] = 8; // bit depth
+    buf[25] = 6; // RGBA
+    return buf;
+}
+
+function countPngSignatures(buffer) {
+    const pngSignature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    let embedded = 0;
+    let index = 0;
+    while ((index = buffer.indexOf(pngSignature, index)) !== -1) {
+        embedded += 1;
+        index += pngSignature.length;
+    }
+    return embedded;
+}
+
+test("FBX rejects a PNG header dimension bomb before decoding it", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aae-fbx-"));
+
+    try {
+        const obj = [
+            "mtllib avatar.mtl",
+            "v 0 0 0",
+            "v 1 0 0",
+            "v 0 1 0",
+            "vt 0 0",
+            "vt 1 0",
+            "vt 0 1",
+            "usemtl cloth",
+            "f 1/1 2/2 3/3",
+            ""
+        ].join("\n");
+        const mtl = "newmtl cloth\nmap_Kd bomb.png\n";
+        const bomb = pngHeaderOnly(100_000, 100_000);
+        assert.deepEqual(parsePngDimensions(bomb), { width: 100_000, height: 100_000 });
+
+        fs.writeFileSync(path.join(dir, "avatar.obj"), obj);
+        fs.writeFileSync(path.join(dir, "avatar.mtl"), mtl);
+        fs.writeFileSync(path.join(dir, "bomb.png"), bomb);
+
+        const fbx = await buildFbx({
+            objText: obj,
+            mtlText: mtl,
+            assetDir: dir,
+            splitParts: true,
+            groupName: "Tester"
+        });
+
+        assert.ok(Buffer.isBuffer(fbx));
+        assert.equal(countPngSignatures(fbx), 0, "dimension bomb must not be decoded/embedded");
+        assert.equal(fbx.includes(Buffer.from("bomb.png")), false);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test("FBX enforces a shared per-job decoded-pixel budget across textures", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aae-fbx-"));
+
+    try {
+        const obj = [
+            "mtllib avatar.mtl",
+            "v 0 0 0",
+            "v 1 0 0",
+            "v 0 1 0",
+            "vt 0 0",
+            "vt 1 0",
+            "vt 0 1",
+            "usemtl clothA",
+            "g Head",
+            "f 1/1 2/2 3/3",
+            "usemtl clothB",
+            "g Torso",
+            "f 1/1 2/2 3/3",
+            ""
+        ].join("\n");
+        const mtl = [
+            "newmtl clothA",
+            "Kd 1 1 1",
+            "map_Kd texture1.png",
+            "",
+            "newmtl clothB",
+            "Kd 0.5 0.5 0.5",
+            "map_Kd texture2.png",
+            ""
+        ].join("\n");
+        const pngA = new PNG({ width: 2, height: 2 });
+        pngA.data.fill(100);
+        const pngB = new PNG({ width: 2, height: 2 });
+        pngB.data.fill(200);
+
+        fs.writeFileSync(path.join(dir, "avatar.obj"), obj);
+        fs.writeFileSync(path.join(dir, "avatar.mtl"), mtl);
+        fs.writeFileSync(path.join(dir, "texture1.png"), PNG.sync.write(pngA));
+        fs.writeFileSync(path.join(dir, "texture2.png"), PNG.sync.write(pngB));
+
+        const fbx = await buildFbx({
+            objText: obj,
+            mtlText: mtl,
+            assetDir: dir,
+            splitParts: true,
+            groupName: "Tester",
+            // Each 2x2 texture is 4 pixels; only the first fits the job budget.
+            maxTexturePixels: 4,
+            maxJobTexturePixels: 4
+        });
+
+        assert.equal(countPngSignatures(fbx), 1, "only one texture fits the shared pixel budget");
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test("buildFbx returns a zero-copy view over its exact ArrayBuffer", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aae-fbx-"));
+
+    try {
+        const fbx = await buildFbx({
+            objText: OBJ,
+            mtlText: MTL,
+            assetDir: dir
+        });
+
+        assert.equal(fbx.byteOffset, 0);
+        assert.equal(fbx.buffer.byteLength, fbx.byteLength);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test("ensureModules retries after a failed import instead of poisoning the worker", async () => {
+    __resetModulesForTests();
+    const fakeThree = { fake: "three" };
+    const FakeExporter = class FakeExporter {};
+    let attempts = 0;
+
+    try {
+        await assert.rejects(
+            () => ensureModules(async () => {
+                attempts += 1;
+                throw new Error("simulated import failure");
+            }),
+            /simulated import failure/
+        );
+
+        const loaded = await ensureModules(async () => {
+            attempts += 1;
+            return { THREE: fakeThree, FBXExporter: FakeExporter };
+        });
+        assert.equal(attempts, 2, "failed import must not be cached");
+        assert.equal(loaded.THREE, fakeThree);
+        assert.equal(loaded.FBXExporter, FakeExporter);
+
+        const cached = await ensureModules(async () => {
+            attempts += 1;
+            return { THREE: {}, FBXExporter: class Other {} };
+        });
+        assert.equal(attempts, 2, "successful import is cached");
+        assert.equal(cached.THREE, fakeThree);
+        assert.equal(cached.FBXExporter, FakeExporter);
+    } finally {
+        __resetModulesForTests();
+    }
+});
+
 test("FBX missing metadata preserves the geometric fallback", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aae-fbx-"));
     const obj = r15ObjWithMultiRegionHandle();
@@ -555,5 +733,208 @@ test("FBX missing metadata preserves the geometric fallback", async () => {
         assert.equal(handle.isSkinnedMesh, true);
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+// ---- Geometry deduplication / typed-array allocation ----
+
+function quadObj() {
+    return {
+        positions: [
+            [0, 0, 0],
+            [1, 0, 0],
+            [1, 1, 0],
+            [0, 1, 0]
+        ],
+        normals: [[0, 0, 1]],
+        uvs: [
+            [0, 0],
+            [1, 0],
+            [1, 1],
+            [0, 1],
+            [0.5, 0.5],
+            [0.5, 0]
+        ],
+        colors: [
+            [1, 1, 1, 1],
+            [1, 1, 1, 1],
+            [1, 1, 1, 1],
+            [1, 1, 1, 1]
+        ],
+        polygons: [
+            {
+                corners: [
+                    { p: 0, t: 0, n: 0 },
+                    { p: 1, t: 1, n: 0 },
+                    { p: 2, t: 2, n: 0 }
+                ],
+                material: "cloth",
+                group: "Torso"
+            },
+            {
+                corners: [
+                    { p: 0, t: 0, n: 0 },
+                    { p: 2, t: 2, n: 0 },
+                    { p: 3, t: 3, n: 0 }
+                ],
+                material: "cloth",
+                group: "Torso"
+            }
+        ]
+    };
+}
+
+function makeGeometry(obj, options = {}) {
+    return buildPartGeometry({
+        T: options.T,
+        obj,
+        offsetX: 0,
+        offsetY: 0,
+        offsetZ: 0,
+        polys: obj.polygons,
+        fixedGroupName: "Torso",
+        recenter: null,
+        rigData: null,
+        skinFn: null,
+        excludeSubdivisionSet: new Set(),
+        safeSubdivision: 0,
+        ...options
+    });
+}
+
+test("buildPartGeometry deduplicates shared vertices with typed index arrays", async () => {
+    const { THREE: T } = await ensureModules();
+    const obj = quadObj();
+
+    const { geometry } = makeGeometry(obj, { T });
+
+    // Two triangles = 6 corners, but the shared edge deduplicates to 4 vertices.
+    assert.equal(geometry.attributes.position.count, 4);
+    assert.equal(geometry.index.count, 6);
+    assert.ok(geometry.index.array instanceof Uint16Array, "small mesh uses Uint16 indices");
+    assert.ok(geometry.attributes.position.array instanceof Float32Array);
+    assert.ok(geometry.attributes.uv.array instanceof Float32Array);
+    assert.ok(geometry.attributes.color.array instanceof Float32Array);
+});
+
+test("buildPartGeometry preserves UV seams, hard normals, and vertex colors", async () => {
+    const { THREE: T } = await ensureModules();
+
+    // UV seam: same position, different UV on the second triangle.
+    const seam = quadObj();
+    seam.polygons[1].corners[0].t = 4;
+    const seamGeometry = makeGeometry(seam, { T }).geometry;
+    assert.equal(seamGeometry.attributes.position.count, 5, "seam vertex stays separate");
+    assert.ok(seamGeometry.attributes.position.count < 6, "other shared corners still dedup");
+
+    // Hard normal: same position/UV, different normal on the second triangle.
+    const hardNormal = quadObj();
+    hardNormal.normals.push([1, 0, 0]);
+    hardNormal.polygons[1].corners[0].n = 1;
+    const normalGeometry = makeGeometry(hardNormal, { T }).geometry;
+    assert.equal(normalGeometry.attributes.position.count, 5, "hard normal stays separate");
+
+    // Vertex color: same position/normal/UV, different color on the second triangle.
+    const colored = quadObj();
+    colored.colors[0] = [1, 0, 0, 1];
+    // Give the second triangle its own color by using a distinct position index
+    // with identical coordinates but different vertex color.
+    colored.positions.push([0, 0, 0]);
+    colored.colors.push([0, 0, 1, 1]);
+    colored.polygons[1].corners[0].p = 4;
+    const colorGeometry = makeGeometry(colored, { T }).geometry;
+    assert.equal(colorGeometry.attributes.position.count, 5, "vertex color stays separate");
+});
+
+test("buildPartGeometry caches shared subdivision edge midpoints", async () => {
+    const { THREE: T } = await ensureModules();
+    const obj = quadObj();
+
+    const { geometry } = makeGeometry(obj, { T, safeSubdivision: 1 });
+
+    // 2 triangles -> 8 triangles -> 24 indices. Unique vertices are the 4
+    // corners plus 5 shared edge midpoints (4 boundary + 1 diagonal).
+    assert.equal(geometry.index.count, 24);
+    assert.equal(geometry.attributes.position.count, 9);
+});
+
+test("buildPartGeometry computes skin weights once per unique vertex", async () => {
+    const { THREE: T } = await ensureModules();
+    const obj = quadObj();
+    let skinCalls = 0;
+    const rigData = {
+        skinFor: (_groupName, x) => {
+            skinCalls += 1;
+            return {
+                indices: [0, 0, 0, 0],
+                weights: [1, 0, 0, 0]
+            };
+        }
+    };
+
+    const { geometry } = makeGeometry(obj, {
+        T,
+        rigData,
+        excludeSubdivisionSet: new Set()
+    });
+
+    assert.equal(skinCalls, 4, "one skin evaluation per unique vertex, not per corner");
+    assert.equal(geometry.attributes.skinIndex.count, 4);
+    assert.equal(geometry.attributes.skinWeight.count, 4);
+    assert.ok(geometry.attributes.skinIndex.array instanceof Uint16Array);
+    assert.ok(geometry.attributes.skinWeight.array instanceof Float32Array);
+    for (let i = 0; i < 4; i++) {
+        assert.equal(geometry.attributes.skinWeight.getX(i), 1);
+    }
+});
+
+test("buildFbx skinned meshes stay valid for Classic and Standard rigs", async () => {
+    for (const rigVersion of ["classic", "standard"]) {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aae-fbx-rig-"));
+        try {
+            fs.writeFileSync(path.join(dir, "avatar.obj"), R6_OBJ);
+            fs.writeFileSync(path.join(dir, "avatar.mtl"), "");
+
+            const fbx = await buildFbx({
+                objText: R6_OBJ,
+                mtlText: "",
+                assetDir: dir,
+                splitParts: true,
+                groupName: "Tester",
+                rig: true,
+                moreJoints: true,
+                rigVersion
+            });
+
+            const meshes = await fbxMeshes(fbx);
+            const skinned = meshes.filter((mesh) => mesh.isSkinnedMesh);
+            assert.ok(skinned.length > 0, `${rigVersion} rig produces skinned meshes`);
+
+            for (const mesh of skinned) {
+                const position = mesh.geometry.attributes.position;
+                const skinIndex = mesh.geometry.attributes.skinIndex;
+                const skinWeight = mesh.geometry.attributes.skinWeight;
+                assert.ok(skinIndex, `${rigVersion} mesh has skinIndex`);
+                assert.ok(skinWeight, `${rigVersion} mesh has skinWeight`);
+                assert.equal(skinIndex.count, position.count);
+                assert.equal(skinWeight.count, position.count);
+                assert.ok(
+                    mesh.geometry.attributes.position.array instanceof Float32Array
+                );
+                for (let i = 0; i < position.count; i++) {
+                    const sum =
+                        skinWeight.getX(i) +
+                        skinWeight.getY(i) +
+                        skinWeight.getZ(i) +
+                        skinWeight.getW(i);
+                    assert.ok(
+                        Math.abs(sum - 1) < 1e-3,
+                        `${rigVersion} skin weights sum to 1 (got ${sum})`
+                    );
+                }
+            }
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
     }
 });

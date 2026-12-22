@@ -3,9 +3,10 @@
 // Worker / IP guard middleware tests.
 //
 // Part A: Spawns `backend/server.js` on a free port with the guard-related
-// env vars set, then exercises /api/health and /api/roblox/user over HTTP to
-// verify that BLOCK_CF_WORKERS, BLOCKED_IPS, and TRACE_BLOCKED_REQUESTS
-// return the correct HTTP status codes.
+// env vars set, then exercises /api/health and /api/roblox routes over HTTP to
+// verify that BLOCK_CF_WORKERS, BLOCKED_IPS, trusted proxy identity, and
+// TRACE_BLOCKED_REQUESTS return the correct HTTP status codes and response
+// shape.
 //
 // Part B: Inline Express app test that mounts the same guard middleware logic
 // to verify the [worker-guard] console output.
@@ -17,6 +18,8 @@ const net = require("net");
 const path = require("path");
 
 const BACKEND = path.join(__dirname, "..");
+const GUARD_MESSAGE_EN = "Automated or Worker requests are not permitted.";
+const GUARD_MESSAGE_ID = "Permintaan otomatis atau Worker tidak diizinkan.";
 
 // ---------------------------------------------------------------------------
 // Part A: child-process tests against a real server.js instance
@@ -81,6 +84,23 @@ async function withGuardServer(run, envOverrides = {}) {
     }
 }
 
+function postUser(base, headers = {}, body = { username: "" }) {
+    return fetch(`${base}/api/roblox/user`, {
+        method: "POST",
+        headers: {
+            "content-type": "application/json",
+            ...headers
+        },
+        body: JSON.stringify(body)
+    });
+}
+
+function assertGuardResponse(body, expectedMessage = GUARD_MESSAGE_EN) {
+    assert.equal(body.success, false);
+    assert.equal(body.message, expectedMessage);
+    assert.equal(body.error, undefined);
+}
+
 test("/api/health is never blocked (no guard vars set)", async () => {
     await withGuardServer(async (base) => {
         const r = await fetch(`${base}/api/health`);
@@ -102,70 +122,113 @@ test("OPTIONS /api/roblox/user is never blocked", async () => {
 
 test("normal request without cf-worker or blocked IP passes through", async () => {
     await withGuardServer(async (base) => {
-        const r = await fetch(`${base}/api/roblox/user`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ username: "does-not-exist" })
-        });
-        assert.notEqual(r.status, 403);
+        const r = await postUser(base);
+        assert.equal(r.status, 400);
     });
 });
 
-test("BLOCKED_IPS via cf-connecting-ip returns 403", async () => {
+test("guard blocks download, convert, and parts routes", async () => {
     await withGuardServer(async (base) => {
-        const r = await fetch(`${base}/api/roblox/user`, {
-            method: "POST",
-            headers: {
-                "content-type": "application/json",
-                "cf-connecting-ip": "203.0.113.5"
-            },
-            body: JSON.stringify({ username: "does-not-exist" })
-        });
-        assert.equal(r.status, 403);
-        const body = await r.json();
-        assert.equal(body.error, "Automated or Worker requests are not permitted.");
+        const paths = [
+            "/api/roblox/download/1",
+            "/api/roblox/convert/1/glb",
+            "/api/roblox/parts/1"
+        ];
+
+        for (const route of paths) {
+            const r = await fetch(`${base}${route}`, {
+                headers: { "cf-worker": "1" }
+            });
+            assert.equal(r.status, 403, `${route} should be guarded`);
+            assertGuardResponse(await r.json());
+        }
     },
     {
-        BLOCKED_IPS: "203.0.113.5",
-        TRACE_BLOCKED_REQUESTS: "true"
+        BLOCK_CF_WORKERS: "1",
+        TRACE_BLOCKED_REQUESTS: "false"
     }
     );
 });
 
-test("BLOCKED_IPS comma-list trimmed/lowercased matching returns 403", async () => {
+test("BLOCKED_IPS trusts CF-Connecting-IP in cloudflare mode from loopback", async () => {
     await withGuardServer(async (base) => {
-        const r = await fetch(`${base}/api/roblox/user`, {
-            method: "POST",
-            headers: {
-                "content-type": "application/json",
-                "cf-connecting-ip": "  2A06:98C0:3600::103 , 203.0.113.9 "
-            },
-            body: JSON.stringify({ username: "does-not-exist" })
-        });
+        const r = await postUser(base, { "cf-connecting-ip": "203.0.113.5" });
         assert.equal(r.status, 403);
-        const body = await r.json();
-        assert.equal(body.error, "Automated or Worker requests are not permitted.");
+        assertGuardResponse(await r.json());
     },
     {
-        BLOCKED_IPS: "2a06:98c0:3600::103, 203.0.113.9",
-        TRACE_BLOCKED_REQUESTS: "true"
+        TRUST_PROXY: "cloudflare",
+        BLOCKED_IPS: "203.0.113.5",
+        TRACE_BLOCKED_REQUESTS: "false"
+    }
+    );
+});
+
+test("BLOCKED_IPS normalizes IPv6 CF-Connecting-IP in cloudflare mode", async () => {
+    await withGuardServer(async (base) => {
+        const r = await postUser(base, {
+            "cf-connecting-ip": "2A06:98C0:3600::103"
+        });
+        assert.equal(r.status, 403);
+        assertGuardResponse(await r.json());
+    },
+    {
+        TRUST_PROXY: "cloudflare",
+        BLOCKED_IPS: "2a06:98c0:3600::103",
+        TRACE_BLOCKED_REQUESTS: "false"
+    }
+    );
+});
+
+test("untrusted CF-Connecting-IP header cannot spoof a blocked IP", async () => {
+    await withGuardServer(async (base) => {
+        const r = await postUser(base, { "cf-connecting-ip": "203.0.113.5" });
+        assert.notEqual(r.status, 403);
+        assert.equal(r.status, 400);
+    },
+    {
+        TRUST_PROXY: "false",
+        BLOCKED_IPS: "203.0.113.5",
+        TRACE_BLOCKED_REQUESTS: "false"
+    }
+    );
+});
+
+test("BLOCKED_IPS matches the direct socket address", async () => {
+    await withGuardServer(async (base) => {
+        const r = await postUser(base);
+        assert.equal(r.status, 403);
+        assertGuardResponse(await r.json());
+    },
+    {
+        TRUST_PROXY: "false",
+        BLOCKED_IPS: "127.0.0.1",
+        TRACE_BLOCKED_REQUESTS: "false"
+    }
+    );
+});
+
+test("BLOCKED_IPS uses Express trusted-proxy X-Forwarded-For identity", async () => {
+    await withGuardServer(async (base) => {
+        const r = await postUser(base, {
+            "x-forwarded-for": "203.0.113.5"
+        });
+        assert.equal(r.status, 403);
+        assertGuardResponse(await r.json());
+    },
+    {
+        TRUST_PROXY: "1",
+        BLOCKED_IPS: "203.0.113.5",
+        TRACE_BLOCKED_REQUESTS: "false"
     }
     );
 });
 
 test("cf-worker header returns 403 when BLOCK_CF_WORKERS=true", async () => {
     await withGuardServer(async (base) => {
-        const r = await fetch(`${base}/api/roblox/user`, {
-            method: "POST",
-            headers: {
-                "content-type": "application/json",
-                "cf-worker": "1"
-            },
-            body: JSON.stringify({ username: "does-not-exist" })
-        });
+        const r = await postUser(base, { "cf-worker": "1" });
         assert.equal(r.status, 403);
-        const body = await r.json();
-        assert.equal(body.error, "Automated or Worker requests are not permitted.");
+        assertGuardResponse(await r.json());
     },
     {
         BLOCK_CF_WORKERS: "1",
@@ -174,17 +237,26 @@ test("cf-worker header returns 403 when BLOCK_CF_WORKERS=true", async () => {
     );
 });
 
+test("guard 403 response is localized in Indonesian", async () => {
+    await withGuardServer(async (base) => {
+        const r = await postUser(base, {
+            "cf-worker": "1",
+            "accept-language": "id-ID"
+        });
+        assert.equal(r.status, 403);
+        assertGuardResponse(await r.json(), GUARD_MESSAGE_ID);
+    },
+    {
+        BLOCK_CF_WORKERS: "1",
+        TRACE_BLOCKED_REQUESTS: "false"
+    }
+    );
+});
+
 test("cf-worker header passes through when BLOCK_CF_WORKERS=false", async () => {
     await withGuardServer(async (base) => {
-        const r = await fetch(`${base}/api/roblox/user`, {
-            method: "POST",
-            headers: {
-                "content-type": "application/json",
-                "cf-worker": "1"
-            },
-            body: JSON.stringify({ username: "does-not-exist" })
-        });
-        assert.notEqual(r.status, 403);
+        const r = await postUser(base, { "cf-worker": "1" });
+        assert.equal(r.status, 400);
     },
     {
         TRACE_BLOCKED_REQUESTS: "true"
@@ -194,14 +266,7 @@ test("cf-worker header passes through when BLOCK_CF_WORKERS=false", async () => 
 
 test("BLOCK_CF_WORKERS accepts true (case-insensitive)", async () => {
     await withGuardServer(async (base) => {
-        const r = await fetch(`${base}/api/roblox/user`, {
-            method: "POST",
-            headers: {
-                "content-type": "application/json",
-                "cf-worker": "yes"
-            },
-            body: JSON.stringify({ username: "does-not-exist" })
-        });
+        const r = await postUser(base, { "cf-worker": "yes" });
         assert.equal(r.status, 403);
     },
     {
@@ -215,9 +280,10 @@ test("BLOCK_CF_WORKERS accepts true (case-insensitive)", async () => {
 // Part B: inline Express app test for [worker-guard] console output
 // ---------------------------------------------------------------------------
 
-test("[worker-guard] logs blocked requests", async (t) => {
+test("[worker-guard] logs blocked requests", async () => {
     const express = require("express");
     const http = require("http");
+    const { getClientIp } = require("../client-identity");
 
     // Capture process.stderr output.
     const origWrite = process.stderr.write.bind(process.stderr);
@@ -239,11 +305,10 @@ test("[worker-guard] logs blocked requests", async (t) => {
             if (req.method === "OPTIONS") {
                 return next();
             }
-            const ip = String(
-                (Array.isArray(req.headers["cf-connecting-ip"])
-                    ? req.headers["cf-connecting-ip"][0]
-                    : req.headers["cf-connecting-ip"]) || req.ip || ""
-            ).trim().toLowerCase().replace(/^::ffff:/, "");
+            const ip = String(getClientIp(req, "cloudflare") || "")
+                .trim()
+                .toLowerCase()
+                .replace(/^::ffff:/, "");
             const cfWorker = Boolean(req.headers["cf-worker"]);
             const action = cfWorker
                 ? "worker"
@@ -283,7 +348,8 @@ test("[worker-guard] logs blocked requests", async (t) => {
                 })}\n`
             );
             return res.status(403).json({
-                error: "Automated or Worker requests are not permitted."
+                success: false,
+                message: "Automated or Worker requests are not permitted."
             });
         });
 
@@ -310,6 +376,7 @@ test("[worker-guard] logs blocked requests", async (t) => {
                         resolve({ status: res.statusCode, body: data });
                     });
                 });
+                req.on("error", reject);
                 req.write(JSON.stringify({ username: "x" }));
                 req.end();
             });
@@ -332,7 +399,7 @@ test("[worker-guard] logs blocked requests", async (t) => {
     }
 });
 
-test("[worker-guard] logs traced worker when blocking disabled", async (t) => {
+test("[worker-guard] logs traced worker when blocking disabled", async () => {
     const express = require("express");
     const http = require("http");
 
@@ -354,11 +421,7 @@ test("[worker-guard] logs traced worker when blocking disabled", async (t) => {
             if (req.method === "OPTIONS") {
                 return next();
             }
-            const ip = String(
-                (Array.isArray(req.headers["cf-connecting-ip"])
-                    ? req.headers["cf-connecting-ip"][0]
-                    : req.headers["cf-connecting-ip"]) || req.ip || ""
-            ).trim().toLowerCase().replace(/^::ffff:/, "");
+            const ip = String(req.ip || "").trim().toLowerCase().replace(/^::ffff:/, "");
             const cfWorker = Boolean(req.headers["cf-worker"]);
             const action = cfWorker ? "worker" : null;
             if (!action) {
@@ -405,6 +468,7 @@ test("[worker-guard] logs traced worker when blocking disabled", async (t) => {
                         resolve({ status: res.statusCode, body: data });
                     });
                 });
+                req.on("error", reject);
                 req.write(JSON.stringify({ username: "x" }));
                 req.end();
             });

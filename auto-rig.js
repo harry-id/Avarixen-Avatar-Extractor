@@ -53,9 +53,13 @@ function assertObjTextLimits(text, limits = readObjLimits()) {
                 throw objLimitError("vertex", limits.maxVertices);
             }
         } else if (tag === "f") {
-            faces += 1;
-            if (faces > limits.maxFaces) {
-                throw objLimitError("face", limits.maxFaces);
+            const parts = trimmed.split(/\s+/);
+            const corners = parts.length - 1;
+            if (corners >= 3) {
+                faces += corners - 2;
+                if (faces > limits.maxFaces) {
+                    throw objLimitError("face", limits.maxFaces);
+                }
             }
         }
     }
@@ -238,7 +242,9 @@ function parseObjString(text, limits = readObjLimits()) {
             }
 
             const group = currentGroup || currentObject || "Avatar";
-            faceCount += 1;
+            // Count emitted triangles (an n-gon becomes n - 2 triangles), not
+            // raw `f` lines, so quads/n-gons cannot double memory past the cap.
+            faceCount += vertIdx.length - 2;
             if (faceCount > limits.maxFaces) {
                 throw objLimitError("face", limits.maxFaces);
             }
@@ -965,8 +971,14 @@ function computeJoints(partMapping, boxes, offsetX, offsetY, offsetZ, rigType, m
     const r6TorsoBox = boxes[partMapping.Torso];
     const torsoBox = upperTorsoBox || lowerTorsoBox || r6TorsoBox;
     const headBox = boxes[partMapping.Head];
-    const rootX = torsoBox ? torsoBox.cx : 0;
-    const rootZ = torsoBox ? torsoBox.cz : 0;
+    const torsoRef = torsoBox || headBox;
+    const rootX = torsoRef ? torsoRef.cx : 0;
+    const rootZ = torsoRef ? torsoRef.cz : 0;
+    // R6 normally has a Torso box, but partial/unmapped rigs can omit it.
+    // Fall back through torsoBox/headBox instead of dereferencing undefined.
+    const r6TorsoRef = r6TorsoBox || torsoBox || headBox || {
+        cx: 0, cy: 0, cz: 0, xmin: 0, xmax: 0, ymin: 0, ymax: 0, sx: 0, sy: 0
+    };
     let rootY, rootName;
     if (classic) {
         // Classic: root at the bottom of the torso (R6: ymin of Torso; R15:
@@ -1077,22 +1089,22 @@ function computeJoints(partMapping, boxes, offsetX, offsetY, offsetZ, rigType, m
         const r6Box = partMapping[r6Name] ? get(r6Name) : null;
 
         if (rigType === "R6" && r6Box && !upperBox) {
-            const isArm = r6Box.cy > r6TorsoBox.cy - 0.5;
+            const isArm = r6Box.cy > r6TorsoRef.cy - 0.5;
             const side = r6Name.split(" ")[0];
             if (classic) {
                 // Classic: Shoulder at arm center X, torso top for arms /
                 // torso bottom for legs. Hip at leg center X, torso bottom.
                 const attachX = r6Box.cx;
-                const attachY = isArm ? r6TorsoBox.ymax : r6TorsoBox.ymin;
-                J[r6Name] = sub([attachX, attachY, r6TorsoBox.cz]);
+                const attachY = isArm ? r6TorsoRef.ymax : r6TorsoRef.ymin;
+                J[r6Name] = sub([attachX, attachY, r6TorsoRef.cz]);
             } else {
                 // Standard: Shoulder at the torso edge (Motor6D pivot), hip
                 // at the torso edge and bottom.
-                const attachX = side === "Left" ? r6TorsoBox.xmin : r6TorsoBox.xmax;
+                const attachX = side === "Left" ? r6TorsoRef.xmin : r6TorsoRef.xmax;
                 const attachY = isArm
-                    ? r6TorsoBox.cy + r6TorsoBox.sy * 0.25
-                    : r6TorsoBox.ymin;
-                J[r6Name] = sub([attachX, attachY, r6TorsoBox.cz]);
+                    ? r6TorsoRef.cy + r6TorsoRef.sy * 0.25
+                    : r6TorsoRef.ymin;
+                J[r6Name] = sub([attachX, attachY, r6TorsoRef.cz]);
             }
 
             if (isArm) {
@@ -2150,6 +2162,9 @@ function buildParentMap(rigType, joints, rigVersion = "classic") {
 
     if (rigType === "R6") {
         parentOf.Torso = rootName;
+        if (joints.Waist) {
+            parentOf.Waist = joints.Torso ? "Torso" : rootName;
+        }
         parentOf.Neck = "Torso";
         parentOf.Head = "Neck";
         parentOf["Left Arm"] = "Torso";
@@ -2606,6 +2621,9 @@ function buildDocument(parsed, partMapping, joints, offsetX, offsetY, offsetZ, r
 
         if (torsoNode) {
             rootNode.addChild(torsoNode);
+        }
+        if (jointNodeMap["Waist"]) {
+            (torsoNode || rootNode).addChild(jointNodeMap["Waist"]);
         }
 
         if (jointNodeMap["Neck"] && jointNodeMap["Head"]) {
@@ -3169,7 +3187,7 @@ function computeRig(parsed, {
     }
     Object.assign(groupToPart, extraGroupParts);
 
-    const { parentOf, rootName } = buildParentMap(rigType, joints);
+    const { parentOf, rootName } = buildParentMap(rigType, joints, rigVersion);
     addTerminalTips(joints, parentOf);
 
     const boneNameToIdx = {};

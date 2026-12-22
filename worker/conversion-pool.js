@@ -18,6 +18,41 @@ const { Worker } = require("worker_threads");
 
 const WORKER_PATH = path.join(__dirname, "conversion-worker.js");
 
+// Explicit environment allowlist for conversion workers. Do not forward the
+// full process env: it would expose server secrets such as ROBLOX_API_KEY to
+// worker threads. Only variables read by conversion code and Node itself are
+// forwarded.
+const WORKER_ENV_ALLOWLIST = Object.freeze([
+    "NODE_ENV",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "MAX_OBJ_BYTES",
+    "MAX_OBJ_VERTICES",
+    "MAX_OBJ_FACES",
+    "MAX_OUTPUT_FACES",
+    "MAX_OUTPUT_FACES_FBX",
+    "MAX_TEXTURE_PIXELS",
+    "MAX_JOB_TEXTURE_PIXELS",
+    "AAE_PROFILE_STAGES",
+    "MAX_WORKER_HEAP_MB",
+    "MAX_WORKER_RECYCLE_JOBS",
+    "CONVERSION_DEADLINE_MS"
+]);
+
+function buildWorkerEnv(sourceEnv = process.env, allowlist = WORKER_ENV_ALLOWLIST) {
+    const env = {};
+    if (!sourceEnv) {
+        return env;
+    }
+    for (const key of allowlist) {
+        if (sourceEnv[key] !== undefined && sourceEnv[key] !== null) {
+            env[key] = String(sourceEnv[key]);
+        }
+    }
+    return env;
+}
+
 function abortError() {
     const err = new Error("Conversion cancelled");
     err.name = "AbortError";
@@ -49,6 +84,7 @@ class ConversionPool {
         this.recycleAfter = Math.max(1, Math.floor(options.recycleAfter || 50));
         this.resourceLimits = options.resourceLimits || { maxOldGenerationSizeMb: 512 };
         this.workerPath = options.workerPath || WORKER_PATH;
+        this.sourceEnv = options.env || process.env;
         this.log = options.log || ((level, args) => {
             // Default: forward to the main console.
             if (level === "warn") console.warn(...args);
@@ -70,7 +106,7 @@ class ConversionPool {
         const record = { worker: null, idle: true, job: null, jobsDone: 0, dead: false };
         const w = new Worker(this.workerPath, {
             resourceLimits: this.resourceLimits,
-            env: process.env
+            env: buildWorkerEnv(this.sourceEnv)
         });
         record.worker = w;
 
@@ -259,4 +295,12 @@ class ConversionPool {
     }
 }
 
-module.exports = { ConversionPool, decodeError, abortError, crashError, WORKER_PATH };
+module.exports = {
+    ConversionPool,
+    decodeError,
+    abortError,
+    crashError,
+    WORKER_PATH,
+    WORKER_ENV_ALLOWLIST,
+    buildWorkerEnv
+};

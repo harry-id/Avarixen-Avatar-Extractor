@@ -26,6 +26,15 @@ function createAdmissionLimiter({
     let active = 0;
     const queue = [];
 
+    function abortReason(signal) {
+        if (signal && signal.reason !== undefined) {
+            return signal.reason;
+        }
+        const error = new Error("Admission wait aborted");
+        error.name = "AbortError";
+        return error;
+    }
+
     function grant(increment = true) {
         if (increment) active += 1;
         let released = false;
@@ -36,6 +45,9 @@ function createAdmissionLimiter({
 
             const next = queue.shift();
             if (next) {
+                if (next.onAbort) {
+                    next.signal.removeEventListener("abort", next.onAbort);
+                }
                 next.resolve();
             } else {
                 active -= 1;
@@ -43,7 +55,12 @@ function createAdmissionLimiter({
         };
     }
 
-    function acquire() {
+    function acquire(options = {}) {
+        const signal = options && options.signal;
+        if (signal && signal.aborted) {
+            return Promise.reject(abortReason(signal));
+        }
+
         if (active < concurrency) {
             return Promise.resolve(grant());
         }
@@ -52,8 +69,19 @@ function createAdmissionLimiter({
             return Promise.reject(new AdmissionBusyError(busyCode, busyMessage));
         }
 
-        return new Promise((resolve) => {
-            queue.push({ resolve });
+        return new Promise((resolve, reject) => {
+            const entry = { resolve, reject, signal, onAbort: null };
+            if (signal) {
+                entry.onAbort = () => {
+                    const index = queue.indexOf(entry);
+                    if (index !== -1) {
+                        queue.splice(index, 1);
+                        reject(abortReason(signal));
+                    }
+                };
+                signal.addEventListener("abort", entry.onAbort, { once: true });
+            }
+            queue.push(entry);
         }).then(() => grant(false));
     }
 

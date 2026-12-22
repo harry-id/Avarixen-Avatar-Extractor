@@ -22,7 +22,7 @@ const devPreset = applyDevPreset(process.env);
 
 // Start file logging before anything else logs. Tees console output to a log
 // file (ANSI stripped); disable with AAE_LOG_FILE=false.
-const { initLogger } = require("./logger");
+const { initLogger, flushLogger, closeLogger } = require("./logger");
 const logTarget = initLogger();
 if (logTarget.enabled) {
     console.log(`[log] file logging enabled: ${logTarget.filePath}`);
@@ -417,52 +417,13 @@ app.use("/api/roblox/download", (req, res, next) => {
     next();
 });
 
-function getApiKey() {
-    const apiKey = process.env.ROBLOX_API_KEY;
-    if (!apiKey || apiKey === "your_roblox_api_key_here") {
-        return null;
-    }
-    return apiKey;
-}
-
-require("./avatar-downloader")(app, {
-    fetchWithTimeout,
-    getApiKey,
-    downloadsMaxBytes,
-    downloadsMinAgeMs,
-    minFreeDiskBytes
-});
-
-// Conversion worker pool, created on boot and closed on shutdown.
-const { ConversionPool } = require("./worker/conversion-pool");
-const conversionPool = new ConversionPool({
-    size: parsePositiveNumber(process.env.MAX_CONCURRENT_CONVERSIONS, 2),
-    recycleAfter: parsePositiveNumber(process.env.MAX_WORKER_RECYCLE_JOBS, 50),
-    resourceLimits: {
-        maxOldGenerationSizeMb: parsePositiveNumber(process.env.MAX_WORKER_HEAP_MB, 512)
-    }
-});
-require("./convert")(app, { pool: conversionPool });
-
-app.get("/", (req, res) => {
-    res.json({
-        status: "online",
-        name: "Avarixen Avatar Extractor",
-        version: APP_VERSION
-    });
-});
-
-// Lightweight health probe used by the frontend status badge.
-app.get("/api/health", (req, res) => {
-    res.json({ status: "online", version: APP_VERSION });
-});
-
 // ---------------------------------------------------------------------------
 // Worker / IP guard middleware for /api/roblox.
 //
 // Blocks Cloudflare Worker requests (cf-worker header) and requests from IPs
 // listed in BLOCKED_IPS, with optional trace-only logging. Defaults are off
-// / empty so existing self-hosters and tests are unaffected.
+// / empty so existing self-hosters and tests are unaffected. Registered
+// before every /api/roblox route module so download/convert/parts are covered.
 // ---------------------------------------------------------------------------
 function parseBlockedIps(value) {
     if (!value) {
@@ -484,16 +445,11 @@ const traceBlockedRequests =
 const blockedIps = parseBlockedIps(process.env.BLOCKED_IPS);
 
 function clientIpForGuard(req) {
-    const cfIp = req.headers["cf-connecting-ip"];
-    // cf-connecting-ip may carry a comma-separated chain (leftmost is the
-    // original client). Express may deliver it as a single string or an array.
-    const raw = Array.isArray(cfIp) ? cfIp[0] : cfIp;
-    const first = String(raw || "")
-        .split(",")
-        .map((part) => part.trim())
-        .filter(Boolean)[0] || "";
-    const ip = (first || String(req.ip || "")).trim().toLowerCase();
-    return ip.replace(/^::ffff:/, "");
+    // Reuse the trusted-proxy/client identity implementation so
+    // CF-Connecting-IP is only honored in cloudflare mode from loopback, and
+    // Express's validated req.ip is used for explicit trust proxy configs.
+    const ip = getClientIp(req, clientIdentity.mode) || "";
+    return String(ip).trim().toLowerCase().replace(/^::ffff:/, "");
 }
 
 function logWorkerGuard(entry) {
@@ -551,8 +507,46 @@ app.use("/api/roblox", (req, res, next) => {
 
     const lang = getLang(req);
     return res.status(403).json({
-        error: "Automated or Worker requests are not permitted."
+        success: false,
+        message: t(lang, "guard.blocked")
     });
+});
+
+function getApiKey() {
+    const apiKey = process.env.ROBLOX_API_KEY;
+    if (!apiKey || apiKey === "your_roblox_api_key_here") {
+        return null;
+    }
+    return apiKey;
+}
+
+// Shared worker pool for conversions and worker-backed OBJ/rig analysis.
+// Created on boot and closed on shutdown.
+const { getSharedPool } = require("./worker/shared-pool");
+const conversionPool = getSharedPool();
+
+require("./avatar-downloader")(app, {
+    fetchWithTimeout,
+    getApiKey,
+    downloadsMaxBytes,
+    downloadsMinAgeMs,
+    minFreeDiskBytes,
+    pool: conversionPool
+});
+
+require("./convert")(app, { pool: conversionPool });
+
+app.get("/", (req, res) => {
+    res.json({
+        status: "online",
+        name: "Avarixen Avatar Extractor",
+        version: APP_VERSION
+    });
+});
+
+// Lightweight health probe used by the frontend status badge.
+app.get("/api/health", (req, res) => {
+    res.json({ status: "online", version: APP_VERSION });
 });
 
 app.post("/api/roblox/user", async (req, res) => {
@@ -784,6 +778,28 @@ server.on("error", (error) => {
 });
 
 let shuttingDown = false;
+let finalizingShutdown = false;
+
+async function finalizeShutdown() {
+    if (finalizingShutdown) {
+        return;
+    }
+    finalizingShutdown = true;
+
+    try {
+        await flushLogger();
+        await closeLogger();
+    } catch (error) {
+        // Logging cleanup is best-effort; still exit promptly.
+        try {
+            process.stderr.write(`Logger shutdown failed: ${error && error.message}\n`);
+        } catch {
+            // ignore
+        }
+    }
+
+    process.exit(0);
+}
 
 function shutdown(signal) {
     if (shuttingDown) {
@@ -803,10 +819,14 @@ function shutdown(signal) {
         console.error("Error closing conversion pool:", error);
     }
 
-    server.close(() => process.exit(0));
+    server.close(() => {
+        finalizeShutdown();
+    });
 
     // Do not hang forever if keep-alive connections stay open.
-    setTimeout(() => process.exit(0), 10_000).unref();
+    setTimeout(() => {
+        finalizeShutdown();
+    }, 10_000).unref();
 }
 
 process.on("SIGTERM", () => shutdown("SIGTERM"));

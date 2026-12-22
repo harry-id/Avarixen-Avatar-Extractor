@@ -39,7 +39,8 @@ const MESSAGES = {
         "error.bad_request": "Permintaan tidak valid.",
         "error.not_found": "Endpoint tidak ditemukan.",
         "error.internal": "Terjadi kesalahan pada server.",
-        "rate_limited": "Terlalu banyak permintaan. Coba lagi nanti."
+        "rate_limited": "Terlalu banyak permintaan. Coba lagi nanti.",
+        "guard.blocked": "Permintaan otomatis atau Worker tidak diizinkan."
     },
     en: {
         "user.empty": "Username cannot be empty.",
@@ -81,7 +82,8 @@ const MESSAGES = {
         "error.bad_request": "Invalid request.",
         "error.not_found": "Endpoint not found.",
         "error.internal": "An internal server error occurred.",
-        "rate_limited": "Too many requests. Try again later."
+        "rate_limited": "Too many requests. Try again later.",
+        "guard.blocked": "Automated or Worker requests are not permitted."
     }
 };
 

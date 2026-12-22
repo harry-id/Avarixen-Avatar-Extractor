@@ -50,12 +50,13 @@ function isOldBackupOfMissingOutput(dir, name) {
 
 /**
  * Recursively total the size of a cache entry without following symlinks.
+ * Uses fs.promises so large cache entries never block the event loop.
  */
-function entrySize(full) {
+async function entrySize(full) {
     let stat;
 
     try {
-        stat = fs.lstatSync(full);
+        stat = await fs.promises.lstat(full);
     } catch {
         return 0;
     }
@@ -72,13 +73,13 @@ function entrySize(full) {
     let children = [];
 
     try {
-        children = fs.readdirSync(full);
+        children = await fs.promises.readdir(full);
     } catch {
         return total;
     }
 
     for (const child of children) {
-        total += entrySize(path.join(full, child));
+        total += await entrySize(path.join(full, child));
     }
 
     return total;
@@ -99,7 +100,7 @@ function entrySize(full) {
  *               (e.g. an avatar read moments ago); if the quota cannot be met
  *               without evicting them, they are left in place.
  */
-function sweepDownloads(
+async function sweepDownloads(
     dir,
     maxAgeMs = DEFAULTS.maxAgeMs,
     now = Date.now(),
@@ -114,7 +115,7 @@ function sweepDownloads(
 
     let entries;
     try {
-        entries = fs.readdirSync(dir, { withFileTypes: true });
+        entries = await fs.promises.readdir(dir, { withFileTypes: true });
     } catch (err) {
         if (err.code !== "ENOENT") {
             result.errors += 1;
@@ -132,11 +133,11 @@ function sweepDownloads(
         }
 
         try {
-            const stat = fs.lstatSync(full);
+            const stat = await fs.promises.lstat(full);
             candidates.push({
                 full,
                 mtimeMs: stat.mtimeMs,
-                size: entrySize(full)
+                size: await entrySize(full)
             });
         } catch {
             // A file can disappear between readdir and stat (another request).
@@ -145,9 +146,9 @@ function sweepDownloads(
         }
     }
 
-    const removeEntry = (candidate) => {
+    const removeEntry = async (candidate) => {
         try {
-            fs.rmSync(candidate.full, { recursive: true, force: true });
+            await fs.promises.rm(candidate.full, { recursive: true, force: true });
             result.removed += 1;
             result.removedBytes += candidate.size;
             candidate.deleted = true;
@@ -164,7 +165,7 @@ function sweepDownloads(
             continue;
         }
 
-        removeEntry(candidate);
+        await removeEntry(candidate);
     }
 
     // 2. Optional total-size quota: oldest surviving entries go first.
@@ -185,7 +186,7 @@ function sweepDownloads(
                     break;
                 }
 
-                if (removeEntry(candidate)) {
+                if (await removeEntry(candidate)) {
                     total -= candidate.size;
                 }
             }
@@ -225,19 +226,29 @@ function startDownloadsCleanup(options = {}) {
     const minAgeMs = Number(options.minAgeMs) || 0;
     const shouldSkip = options.shouldSkip;
     const log = options.log || ((message) => console.log(message));
+    const sweepFn = typeof options.sweep === "function"
+        ? options.sweep
+        : sweepDownloads;
 
     if (!dir) {
-        return { stop() {}, sweep: () => ({ removed: 0, errors: 0 }) };
+        return {
+            stop() {},
+            sweep: async () => ({ removed: 0, errors: 0, removedBytes: 0 }),
+            run: async () => null,
+            get running() { return false; }
+        };
     }
 
-    const sweep = () => sweepDownloads(dir, maxAgeMs, Date.now(), {
+    const sweep = () => sweepFn(dir, maxAgeMs, Date.now(), {
         maxBytes,
         minAgeMs,
         shouldSkip
     });
 
-    const run = () => {
-        const { removed, errors, removedBytes } = sweep();
+    let inFlight = null;
+
+    const execute = async () => {
+        const { removed, errors, removedBytes } = await sweep();
 
         if (removed > 0 || errors > 0) {
             log(
@@ -250,9 +261,37 @@ function startDownloadsCleanup(options = {}) {
         return { removed, errors, removedBytes };
     };
 
-    run();
+    // Skip a scheduled run while a previous sweep is still in progress. The
+    // returned promise is null in that case so callers/timers cannot overlap.
+    const run = () => {
+        if (inFlight) {
+            return null;
+        }
+        inFlight = execute().finally(() => {
+            inFlight = null;
+        });
+        return inFlight;
+    };
 
-    const timer = setInterval(run, intervalMs);
+    const logSweepError = (error) => {
+        try {
+            log(`[cleanup] sweep failed: ${error && error.message ? error.message : error}`);
+        } catch {
+            // Logging must never break the timer.
+        }
+    };
+
+    const initial = run();
+    if (initial) {
+        initial.catch(logSweepError);
+    }
+
+    const timer = setInterval(() => {
+        const pending = run();
+        if (pending) {
+            pending.catch(logSweepError);
+        }
+    }, intervalMs);
     if (typeof timer.unref === "function") {
         timer.unref();
     }
@@ -261,7 +300,11 @@ function startDownloadsCleanup(options = {}) {
         stop() {
             clearInterval(timer);
         },
-        sweep
+        sweep,
+        run,
+        get running() {
+            return Boolean(inFlight);
+        }
     };
 }
 

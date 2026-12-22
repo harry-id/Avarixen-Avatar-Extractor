@@ -22,6 +22,7 @@ const BACKEND = path.join(__dirname, "..");
 const { NodeIO } = require("@gltf-transform/core");
 const rig = require("../auto-rig");
 const { buildFbx } = require("../fbx-exporter");
+const { isTaskType, runTask } = require("./tasks");
 
 // Forward worker logs to the main thread so the file logger captures them.
 function forwardConsole(level) {
@@ -50,9 +51,19 @@ console.warn = forwardConsole("warn");
 console.error = forwardConsole("error");
 
 function toTransferable(buffer) {
-    // Return a standalone ArrayBuffer (transferable) copy of a Buffer/Uint8Array.
-    const u8 = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
-    return u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
+    // Return a standalone ArrayBuffer (transferable) view. Avoid copying when
+    // the input already spans its entire backing ArrayBuffer (e.g. the FBX
+    // exporter's output); only slice pooled/sub-range buffers.
+    if (buffer instanceof ArrayBuffer) {
+        return buffer;
+    }
+    const view = ArrayBuffer.isView(buffer)
+        ? new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength)
+        : Buffer.from(buffer);
+    if (view.byteOffset === 0 && view.byteLength === view.buffer.byteLength) {
+        return view.buffer;
+    }
+    return view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength);
 }
 
 async function serializeGlb(doc) {
@@ -158,6 +169,20 @@ async function convertJob(job) {
     return serializeGltfEmbedded(doc);
 }
 
+function postError(job, t0, err) {
+    parentPort.postMessage({
+        ok: false,
+        id: job.id,
+        ms: Date.now() - t0,
+        error: {
+            name: err && err.name,
+            message: err && err.message ? String(err.message) : String(err),
+            stack: err && err.stack,
+            code: err && err.code
+        }
+    });
+}
+
 async function handle(job) {
     const t0 = Date.now();
     try {
@@ -172,17 +197,22 @@ async function handle(job) {
         }
         parentPort.postMessage(result, transfer);
     } catch (err) {
+        postError(job, t0, err);
+    }
+}
+
+async function handleTask(job) {
+    const t0 = Date.now();
+    try {
+        const result = await runTask(job.task, job);
         parentPort.postMessage({
-            ok: false,
+            ...result,
+            ok: true,
             id: job.id,
-            ms: Date.now() - t0,
-            error: {
-                name: err && err.name,
-                message: err && err.message ? String(err.message) : String(err),
-                stack: err && err.stack,
-                code: err && err.code
-            }
+            ms: Date.now() - t0
         });
+    } catch (err) {
+        postError(job, t0, err);
     }
 }
 
@@ -204,5 +234,19 @@ parentPort.on("message", (job) => {
         }, job.ms || 1000);
         return;
     }
-    handle(job);
+
+    const task = job && job.task ? job.task : "convert";
+    if (!isTaskType(task)) {
+        const error = new Error(`Unknown worker task: ${String(task)}`);
+        error.name = "UnknownTaskError";
+        error.code = "EUNKNOWNTASK";
+        postError(job || {}, Date.now(), error);
+        return;
+    }
+
+    if (task === "convert") {
+        handle(job);
+    } else {
+        handleTask(job);
+    }
 });

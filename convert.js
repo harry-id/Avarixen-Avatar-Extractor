@@ -1,26 +1,26 @@
 const fs = require("fs/promises");
 const path = require("path");
-const os = require("os");
 const crypto = require("crypto");
-const { NodeIO } = require("@gltf-transform/core");
 const JSZip = require("jszip");
 const { getLang, t } = require("./i18n");
 const { buildFbx } = require("./fbx-exporter");
-const { convertAvatar, getPartInfo, readCachedAvatarMeta } = require("./auto-rig");
+const { readCachedAvatarMeta } = require("./auto-rig");
 const { deriveHasLayeredClothing } = require("./avatar-assets");
 const { createConversionLimiter } = require("./conversion-limiter");
 const { createAdmissionLimiter } = require("./admission-limiter");
 const { parseNonNegativeNumber, parsePositiveNumber } = require("./config");
 const { isUserLocked, tryWithUserLock } = require("./user-lock");
 const { touchEntry } = require("./downloads-cleanup");
-const { ConversionPool } = require("./worker/conversion-pool");
+const { getSharedPool } = require("./worker/shared-pool");
+const { getPartsInfo, getFbxHeadGroups } = require("./worker/parts-client");
 const profile = require("./profiler");
 
 const SUPPORTED_FORMATS = ["glb", "gltf", "fbx"];
 
-// Conversion deadline (env CONVERSION_DEADLINE_MS, default 110s — below the 120s
-// request timeout). On expiry the in-flight worker is terminated and respawned.
-const conversionDeadlineMs = parsePositiveNumber(process.env.CONVERSION_DEADLINE_MS, 110_000);
+// Conversion deadline (env CONVERSION_DEADLINE_MS, default 90s — leaves headroom
+// below the 120s request timeout and edge proxy timeouts so Express can return a
+// clean 504). On expiry the in-flight worker is terminated and respawned.
+const conversionDeadlineMs = parsePositiveNumber(process.env.CONVERSION_DEADLINE_MS, 90_000);
 
 // Cap simultaneous conversions so a burst cannot exhaust memory/CPU. Requests
 // beyond the queue limit get a retryable 503 instead of piling up.
@@ -60,83 +60,6 @@ function sanitizeGroupName(value) {
         .slice(0, 64);
 
     return cleaned || "Avatar";
-}
-
-/**
- * Write a glTF document to a temporary directory as separate files
- * (.gltf + .bin + textures). Returns the list of file paths.
- */
-async function writeGltfSeparate(doc, outDir) {
-    const io = new NodeIO();
-    // NodeIO writes external .bin + textures when the target is a .gltf path
-    // and resources have URIs. Force external URIs first.
-    const buffers = doc.getRoot().listBuffers();
-    buffers.forEach((buf, i) => {
-        if (!buf.getURI()) buf.setURI(i === 0 ? "model.bin" : `buffer${i}.bin`);
-    });
-    const textures = doc.getRoot().listTextures();
-    textures.forEach((tex, i) => {
-        if (!tex.getURI()) tex.setURI(`texture${i}.png`);
-    });
-
-    const gltfPath = path.join(outDir, "model.gltf");
-    await io.write(gltfPath, doc);
-
-    const files = [];
-    const entries = await fs.readdir(outDir);
-    for (const entry of entries) {
-        files.push({ name: entry, path: path.join(outDir, entry) });
-    }
-    return files;
-}
-
-/**
- * Write a glTF document as a single embedded .gltf (data URIs for buffer + images).
- * Returns the JSON string.
- */
-async function writeGltfEmbedded(doc) {
-    const io = new NodeIO();
-    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "aae-embed-"));
-    try {
-        const buffers = doc.getRoot().listBuffers();
-        buffers.forEach((buf, i) => {
-            if (!buf.getURI()) buf.setURI(i === 0 ? "model.bin" : `buffer${i}.bin`);
-        });
-        const textures = doc.getRoot().listTextures();
-        textures.forEach((tex, i) => {
-            if (!tex.getURI()) tex.setURI(`texture${i}.png`);
-        });
-
-        const gltfPath = path.join(tmpDir, "model.gltf");
-        await io.write(gltfPath, doc);
-
-        const json = JSON.parse(await fs.readFile(gltfPath, "utf8"));
-
-        if (json.buffers) {
-            for (const buf of json.buffers) {
-                if (buf.uri && !buf.uri.startsWith("data:")) {
-                    const data = await fs.readFile(path.join(tmpDir, buf.uri));
-                    const mime = buf.uri.endsWith(".bin") ? "application/octet-stream" : "application/octet-stream";
-                    buf.uri = `data:${mime};base64,${data.toString("base64")}`;
-                }
-            }
-        }
-
-        if (json.images) {
-            for (const img of json.images) {
-                if (img.uri && !img.uri.startsWith("data:")) {
-                    const data = await fs.readFile(path.join(tmpDir, img.uri));
-                    const ext = path.extname(img.uri).toLowerCase();
-                    const mime = ext === ".png" ? "image/png" : ext === ".jpg" || ext === ".jpeg" ? "image/jpeg" : "image/png";
-                    img.uri = `data:${mime};base64,${data.toString("base64")}`;
-                }
-            }
-        }
-
-        return JSON.stringify(json);
-    } finally {
-        await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
-    }
 }
 
 function streamZip(res, zip, filename) {
@@ -179,29 +102,6 @@ function streamZip(res, zip, filename) {
     });
 }
 
-function sendGeneratedFile(res, filePath, filename, contentType) {
-    res.setHeader("Content-Type", contentType);
-    res.setHeader(
-        "Content-Disposition",
-        `attachment; filename="${filename}"`
-    );
-
-    return new Promise((resolve, reject) => {
-        res.sendFile(filePath, (error) => {
-            fs.unlink(filePath).catch(() => {});
-            if (error) {
-                if (!res.headersSent) {
-                    reject(error);
-                } else {
-                    resolve();
-                }
-            } else {
-                resolve();
-            }
-        });
-    });
-}
-
 /**
  * Map a conversion/export failure to its client-visible outcome: oversized
  * exports are a 413, a requested-rig failure is a 422, and any other failure is
@@ -230,24 +130,14 @@ function handleExportError(res, lang, error, { rig, logLabel }) {
     });
 }
 
-// Reusable conversion worker pool (size = MAX_CONCURRENT_CONVERSIONS). Created
-// lazily once and shared across route registrations. Tests can inject a pool via
-// options.pool.
-let defaultPool = null;
+// Reusable worker pool (size = MAX_CONCURRENT_CONVERSIONS). Shared with the
+// downloader/parts paths so one bounded pool covers all background work. Tests
+// can inject a pool via options.pool.
 function getPool(options = {}) {
     if (options.pool) {
         return options.pool;
     }
-    if (!defaultPool) {
-        defaultPool = new ConversionPool({
-            size: parsePositiveNumber(process.env.MAX_CONCURRENT_CONVERSIONS, 2),
-            recycleAfter: parsePositiveNumber(process.env.MAX_WORKER_RECYCLE_JOBS, 50),
-            resourceLimits: {
-                maxOldGenerationSizeMb: parsePositiveNumber(process.env.MAX_WORKER_HEAP_MB, 512)
-            }
-        });
-    }
-    return defaultPool;
+    return getSharedPool();
 }
 
 // Send a worker conversion result using the same response shapes as before.
@@ -364,10 +254,10 @@ module.exports = function (app, options = {}) {
             // explorer cannot read avatar.json/avatar.obj across a cache swap.
             // tryWithUserLock is non-blocking: if a same-user download/conversion
             // grabbed the lock while we waited for a slot, fail fast instead of
-            // blocking while holding the slot. getPartInfo does not take the
+            // blocking while holding the slot. The worker task does not take the
             // lock itself, so there is no re-entry/deadlock.
             const attempt = tryWithUserLock(userId, () =>
-                getPartInfo(assetDir, { moreJoints, rigVersion })
+                getPartsInfo(pool, assetDir, { moreJoints, rigVersion })
             );
 
             if (attempt.locked) {
@@ -405,6 +295,7 @@ module.exports = function (app, options = {}) {
     });
 
     app.get("/api/roblox/convert/:userId/:format", async (req, res) => {
+        await profile.runInContext(async () => {
         const lang = getLang(req);
         const { userId } = req.params;
         const fmt = (req.params.format || "").toLowerCase();
@@ -524,18 +415,11 @@ module.exports = function (app, options = {}) {
 
         try {
             // Keep the head out of the mesh-quality subdivision for FBX (matches
-            // the GLB/GLTF behaviour).
+            // the GLB/GLTF behaviour). Run the OBJ analysis in the worker pool.
             let excludeSubdivision = [];
             if (fmt === "fbx" && subdivision > 0) {
                 try {
-                    const info = getPartInfo(assetDir);
-                    excludeSubdivision = info.groups
-                        .filter(
-                            (g) =>
-                                !/^handle/i.test(g.name) &&
-                                (g.part === "Head" || /^head$/i.test(g.name))
-                        )
-                        .map((g) => g.name);
+                    excludeSubdivision = await getFbxHeadGroups(pool, assetDir);
                 } catch {
                     excludeSubdivision = [];
                 }
@@ -661,5 +545,6 @@ module.exports = function (app, options = {}) {
                 );
             }
         }
+        });
     });
 };

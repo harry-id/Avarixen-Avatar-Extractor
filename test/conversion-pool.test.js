@@ -2,8 +2,11 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
 
-const { ConversionPool } = require("../worker/conversion-pool");
+const { ConversionPool, buildWorkerEnv } = require("../worker/conversion-pool");
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -135,7 +138,63 @@ test("cancel while queued drops the job without spawning/leaking", async () => {
 // ---- Step 5: server lifecycle (shutdown with an in-flight job) ----
 
 const { spawn } = require("child_process");
-const path = require("path");
+
+test("worker env allowlist excludes secrets and forwards worker config", () => {
+    const env = buildWorkerEnv({
+        ROBLOX_API_KEY: "super-secret",
+        CORS_ORIGINS: "https://example.com",
+        PATH: "/usr/bin",
+        TMPDIR: "/tmp/custom",
+        NODE_ENV: "production",
+        MAX_OBJ_FACES: "123",
+        MAX_OUTPUT_FACES_FBX: "456",
+        MAX_TEXTURE_PIXELS: "789",
+        MAX_JOB_TEXTURE_PIXELS: "1011",
+        AAE_PROFILE_STAGES: "true"
+    });
+
+    assert.equal(env.ROBLOX_API_KEY, undefined);
+    assert.equal(env.CORS_ORIGINS, undefined);
+    assert.equal(env.PATH, undefined);
+    assert.equal(env.TMPDIR, "/tmp/custom");
+    assert.equal(env.NODE_ENV, "production");
+    assert.equal(env.MAX_OBJ_FACES, "123");
+    assert.equal(env.MAX_OUTPUT_FACES_FBX, "456");
+    assert.equal(env.MAX_TEXTURE_PIXELS, "789");
+    assert.equal(env.MAX_JOB_TEXTURE_PIXELS, "1011");
+    assert.equal(env.AAE_PROFILE_STAGES, "true");
+});
+
+test("pool workers do not receive ROBLOX_API_KEY", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aae-pool-env-"));
+    const workerPath = path.join(dir, "env-worker.js");
+    fs.writeFileSync(workerPath, [
+        "const { parentPort } = require('worker_threads');",
+        "parentPort.on('message', (job) => {",
+        "  parentPort.postMessage({",
+        "    ok: true,",
+        "    id: job.id,",
+        "    hasKey: Object.prototype.hasOwnProperty.call(process.env, 'ROBLOX_API_KEY'),",
+        "    value: process.env.ROBLOX_API_KEY || null",
+        "  });",
+        "});"
+    ].join("\n"));
+
+    const previousKey = process.env.ROBLOX_API_KEY;
+    process.env.ROBLOX_API_KEY = "super-secret-key";
+    const pool = new ConversionPool({ size: 1, workerPath, log: () => {} });
+
+    try {
+        const result = await pool.run({ cmd: "env" });
+        assert.equal(result.hasKey, false);
+        assert.equal(result.value, null);
+    } finally {
+        pool.close();
+        if (previousKey === undefined) delete process.env.ROBLOX_API_KEY;
+        else process.env.ROBLOX_API_KEY = previousKey;
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
 
 test("shutdown closes the pool with an in-flight job without hanging", async () => {
     const backend = path.join(__dirname, "..");
