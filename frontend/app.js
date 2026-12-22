@@ -461,10 +461,24 @@ const downloadToggle =
 const downloadDropdown =
     document.getElementById("downloadDropdown");
 
+const downloadSplitButton =
+    downloadButton.closest(".split-button");
+
 const dropdownItems =
     document.querySelectorAll(".dropdown-item");
 
 let selectedFormat = "obj";
+let modelReady = false;
+
+// The Download split button stays neutral until a model is fully loaded and
+// both halves are enabled; disabled/loading/cleared states remain neutral.
+function refreshDownloadReadyState() {
+    if (!downloadSplitButton) {
+        return;
+    }
+    const ready = modelReady && !downloadButton.disabled && !downloadToggle.disabled;
+    downloadSplitButton.classList.toggle("is-ready", ready);
+}
 
 const DOWNLOAD_LABEL_KEYS = {
     obj: "downloadObj",
@@ -490,6 +504,7 @@ function refreshControls() {
     if (reloadButton) {
         reloadButton.disabled = !hasAvatar;
     }
+    refreshDownloadReadyState();
 }
 
 function setSelectedFormat(format) {
@@ -1090,6 +1105,8 @@ function prepareModel(root) {
 function loadModel(userId = null, bustCache = false) {
 
     const loadToken = ++modelLoadToken;
+    modelReady = false;
+    refreshDownloadReadyState();
     const cacheBustVersion = bustCache ? String(Date.now()) : "";
     const cacheBust = bustCache ? `?v=${cacheBustVersion}` : "";
 
@@ -1241,6 +1258,7 @@ function loadModel(userId = null, bustCache = false) {
                     applyCameraPreset("threequarter");
 
                     setStatus("statusLoaded");
+                    modelReady = true;
                     refreshControls();
 
                 },
@@ -1257,6 +1275,7 @@ function loadModel(userId = null, bustCache = false) {
 
                     console.error(error);
 
+                    modelReady = false;
                     refreshControls();
 
                     setStatus(userId ? "statusLoadObjFailed" : "statusNoLocalModel");
@@ -1276,6 +1295,7 @@ function loadModel(userId = null, bustCache = false) {
 
             console.error(error);
 
+            modelReady = false;
             refreshControls();
 
             setStatus(userId ? "statusLoadMtlFailed" : "statusNoLocalModel");
@@ -1332,6 +1352,8 @@ function clearPreview() {
     currentUsername = null;
 
     accountInfo.style.display = "none";
+
+    modelReady = false;
 
     buildExplorer(null);
 
@@ -2237,6 +2259,8 @@ reloadButton.addEventListener(
         const userId = currentUserId;
         downloadAbort = newAbort(downloadAbort);
         reloadButton.disabled = true;
+        modelReady = false;
+        refreshDownloadReadyState();
 
         try {
 
@@ -2431,6 +2455,7 @@ async function runDownload(format) {
 
     downloadButton.disabled = true;
     downloadToggle.disabled = true;
+    refreshDownloadReadyState();
 
     try {
 
@@ -2468,6 +2493,7 @@ async function runDownload(format) {
             downloadToggle.disabled = false;
             setDownloadButtonLabel();
             refreshControls();
+            refreshDownloadReadyState();
         }
 
     }

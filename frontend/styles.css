@@ -9,7 +9,7 @@
 body {
     margin: 0;
     background: var(--aae-bg);
-    color: white;
+    color: var(--aae-text);
     font-family: Arial, sans-serif;
 }
 
@@ -172,7 +172,7 @@ button {
     border: none;
     border-radius: 8px;
     background: var(--accent);
-    color: white;
+    color: var(--accent-contrast);
     font-weight: bold;
     cursor: pointer;
 }
@@ -1029,28 +1029,27 @@ details.advanced[open] > .advanced-body {
     min-width: 140px;
     height: 38px;
     padding: 0 16px;
-    border: 1px solid var(--aae-border);
+    background: var(--aae-button-bg);
+    color: var(--aae-text);
+    border: 1px solid var(--border);
+    border-right: none;
     border-radius: 6px 0 0 6px;
-    border-right: 1px solid var(--aae-border);
-    border-top-right-radius: 0;
-    border-bottom-right-radius: 0;
     margin: 0;
     box-sizing: border-box;
 }
 
-.split-button .arrow-button {
+.split-button #downloadToggle {
     background: var(--aae-button-bg);
+    color: var(--aae-text);
     height: 38px;
     width: 34px;
     min-width: 34px;
     padding: 0;
     font-size: 17px;
     line-height: 1;
-    border: 1px solid var(--aae-border);
-    border-left: none;
+    border: 1px solid var(--border);
+    border-left: 1px solid var(--border);
     border-radius: 0 6px 6px 0;
-    border-top-left-radius: 0;
-    border-bottom-left-radius: 0;
     text-align: center;
     margin: 0;
     box-sizing: border-box;
@@ -1094,7 +1093,7 @@ details.advanced[open] > .advanced-body {
     text-align: left;
     background: none;
     border: none;
-    color: white;
+    color: var(--aae-text);
     cursor: pointer;
     font-size: 13px;
     white-space: nowrap;
@@ -2355,29 +2354,100 @@ body {
    Accent emphasis, settings swatches, and final interaction polish
    ======================================================================== */
 #searchButton,
-#downloadButton,
 #reloadButton,
 .primary-button,
 .placeholder-action {
     border-color: var(--accent-border);
 }
 #searchButton:hover,
-#downloadButton:hover,
 #reloadButton:hover,
 .primary-button:hover,
 .placeholder-action:hover,
 #searchButton:focus-visible,
-#downloadButton:focus-visible,
 #reloadButton:focus-visible {
     border-color: var(--accent);
     background: var(--accent-soft);
     color: var(--aae-text);
 }
-#downloadToggle:hover,
-#downloadToggle[aria-expanded="true"] {
+
+/* Download split button: one clean 1px seam; neutral until loaded/ready,
+   then both halves use the active accent fill. */
+.split-button {
+    gap: 0;
+    padding: 0;
+    border: none;
+    background: transparent;
+    box-shadow: none;
+}
+.split-button #downloadButton,
+.split-button #downloadToggle {
+    height: 38px;
+    margin: 0;
+    box-sizing: border-box;
+    background: var(--aae-button-bg);
+    color: var(--aae-text);
+    border: 1px solid var(--border);
+    box-shadow: none;
+}
+.split-button #downloadButton {
+    border-right: none;
+    border-radius: 6px 0 0 6px;
+    padding: 0 16px;
+}
+.split-button #downloadToggle {
+    width: 34px;
+    min-width: 34px;
+    padding: 0;
+    border-left: 1px solid var(--border);
+    border-radius: 0 6px 6px 0;
+}
+.split-button:not(.is-ready) #downloadButton:not(:disabled):hover,
+.split-button:not(.is-ready) #downloadButton:not(:disabled):focus-visible,
+.split-button:not(.is-ready) #downloadToggle:not(:disabled):hover,
+.split-button:not(.is-ready) #downloadToggle:not(:disabled):focus-visible,
+.split-button:not(.is-ready) #downloadToggle:not(:disabled)[aria-expanded="true"] {
+    background: var(--aae-button-hover);
+    color: var(--aae-text);
+    border-color: var(--border);
+}
+.split-button:not(.is-ready) #downloadToggle:not(:disabled):hover,
+.split-button:not(.is-ready) #downloadToggle:not(:disabled):focus-visible,
+.split-button:not(.is-ready) #downloadToggle:not(:disabled)[aria-expanded="true"] {
+    border-left-color: var(--border);
+}
+.split-button.is-ready #downloadButton,
+.split-button.is-ready #downloadToggle {
+    background: var(--accent);
+    color: var(--accent-contrast);
     border-color: var(--accent);
-    color: var(--accent);
-    background: var(--accent-soft);
+}
+.split-button.is-ready #downloadButton {
+    border-right: none;
+}
+.split-button.is-ready #downloadToggle {
+    border-left-color: rgba(255, 255, 255, 0.22);
+    border-left-color: color-mix(in srgb, var(--accent-contrast) 24%, transparent);
+}
+.split-button.is-ready #downloadButton:not(:disabled):hover,
+.split-button.is-ready #downloadButton:not(:disabled):focus-visible {
+    background: var(--accent-hover);
+    color: var(--accent-contrast);
+    border-color: var(--accent-hover);
+    border-right: none;
+}
+.split-button.is-ready #downloadToggle:not(:disabled):hover,
+.split-button.is-ready #downloadToggle:not(:disabled):focus-visible,
+.split-button.is-ready #downloadToggle:not(:disabled)[aria-expanded="true"] {
+    background: var(--accent-hover);
+    color: var(--accent-contrast);
+    border-color: var(--accent-hover);
+    border-left-color: rgba(255, 255, 255, 0.22);
+    border-left-color: color-mix(in srgb, var(--accent-contrast) 24%, transparent);
+}
+.split-button #downloadButton:disabled,
+.split-button #downloadToggle:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
 }
 .modal-card .primary-button {
     background: var(--accent);

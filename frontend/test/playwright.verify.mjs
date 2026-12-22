@@ -1310,6 +1310,65 @@ test.describe("batch 5 regressions", () => {
 
 // ---- Batch 6 regression coverage: preview textures/lights + split button ----
 
+function hexToRgbString(hex) {
+    const value = String(hex).replace("#", "");
+    const num = parseInt(value, 16);
+    return `rgb(${(num >> 16) & 255}, ${(num >> 8) & 255}, ${num & 255})`;
+}
+
+function colorAlpha(color) {
+    const text = String(color);
+    const rgba = text.match(/rgba?\([^)]*,\s*([\d.]+)\)/);
+    if (rgba) {
+        return Number(rgba[1]);
+    }
+    const slash = text.match(/\/\s*([\d.]+)\s*\)/);
+    if (slash) {
+        return Number(slash[1]);
+    }
+    return 1;
+}
+
+async function readSplitState(page) {
+    return await page.evaluate(() => {
+        const button = document.querySelector("#downloadButton");
+        const toggle = document.querySelector("#downloadToggle");
+        const split = button.closest(".split-button");
+        const buttonStyle = getComputedStyle(button);
+        const toggleStyle = getComputedStyle(toggle);
+        const buttonRect = button.getBoundingClientRect();
+        const toggleRect = toggle.getBoundingClientRect();
+        const rootStyle = getComputedStyle(document.documentElement);
+        return {
+            ready: split.classList.contains("is-ready"),
+            accentToken: rootStyle.getPropertyValue("--accent").trim(),
+            contrastToken: rootStyle.getPropertyValue("--accent-contrast").trim(),
+            buttonBg: buttonStyle.backgroundColor,
+            toggleBg: toggleStyle.backgroundColor,
+            buttonColor: buttonStyle.color,
+            toggleColor: toggleStyle.color,
+            buttonBorderTop: buttonStyle.borderTopColor,
+            toggleBorderTop: toggleStyle.borderTopColor,
+            buttonBorderLeft: buttonStyle.borderLeftColor,
+            toggleBorderLeft: toggleStyle.borderLeftColor,
+            buttonBorderRight: buttonStyle.borderRightColor,
+            toggleBorderRight: toggleStyle.borderRightColor,
+            buttonBorderRightWidth: buttonStyle.borderRightWidth,
+            buttonBorderLeftWidth: buttonStyle.borderLeftWidth,
+            toggleBorderLeftWidth: toggleStyle.borderLeftWidth,
+            toggleBorderRightWidth: toggleStyle.borderRightWidth,
+            buttonHeight: buttonStyle.height,
+            toggleHeight: toggleStyle.height,
+            buttonRadius: buttonStyle.borderTopRightRadius,
+            toggleRadius: toggleStyle.borderTopLeftRadius,
+            buttonOuterRadius: buttonStyle.borderTopLeftRadius,
+            toggleOuterRadius: toggleStyle.borderTopRightRadius,
+            gap: Math.round(toggleRect.left - buttonRect.right),
+            disabled: button.disabled || toggle.disabled
+        };
+    });
+}
+
 function assertValidLights(lights) {
     const types = lights.map((light) => light.type);
     expect(types).toContain("AmbientLight");
@@ -1426,5 +1485,216 @@ test.describe("batch 6 regressions", () => {
         expect(failedRequests).toEqual([]);
     }, 60000);
 
+    test("download split button has a single seam and accent ready state across themes/presets", async ({ page }) => {
+        let releaseConvert;
+        const convertGate = new Promise((resolve) => { releaseConvert = resolve; });
+        let markConvertStarted;
+        const convertStarted = new Promise((resolve) => { markConvertStarted = resolve; });
+
+        const profiles = {
+            ...mockProfiles(),
+            broken: {
+                id: "555",
+                username: "broken",
+                displayName: "Broken",
+                rigType: "R15",
+                compatibility: {
+                    status: "compatible",
+                    matched: 15,
+                    expected: 15,
+                    missing: [],
+                    hasLayeredClothing: false
+                }
+            }
+        };
+        await installMockApi(page, {
+            profiles,
+            onAsset: async (route, clean) => {
+                if (clean.includes("/555/avatar.obj")) {
+                    await route.fulfill({ status: 500, contentType: "text/plain", body: "boom" });
+                    return true;
+                }
+                return false;
+            },
+            onConvert: async (route) => {
+                markConvertStarted();
+                await convertGate;
+                await route.fulfill({
+                    status: 200,
+                    contentType: "model/gltf-binary",
+                    body: Buffer.from("glb")
+                });
+            }
+        });
+        await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        await dismissChangelog(page);
+
+        // Unloaded: neutral theme button style with one clean internal seam.
+        const neutral = await readSplitState(page);
+        expect(neutral.ready).toBe(false);
+        expect(neutral.buttonBg).toBe("rgb(24, 24, 27)");
+        expect(neutral.toggleBg).toBe(neutral.buttonBg);
+        expect(neutral.buttonColor).toBe("rgb(228, 228, 231)");
+        expect(neutral.toggleColor).toBe(neutral.buttonColor);
+        expect(neutral.buttonBorderTop).toBe("rgb(39, 39, 42)");
+        expect(neutral.toggleBorderTop).toBe(neutral.buttonBorderTop);
+        expect(neutral.toggleBorderLeft).toBe(neutral.buttonBorderTop);
+        expect(neutral.buttonBorderRightWidth).toBe("0px");
+        expect(neutral.toggleBorderLeftWidth).toBe("1px");
+        expect(neutral.buttonBorderLeftWidth).toBe("1px");
+        expect(neutral.toggleBorderRightWidth).toBe("1px");
+        expect(neutral.buttonHeight).toBe("38px");
+        expect(neutral.toggleHeight).toBe("38px");
+        expect(neutral.gap).toBe(0);
+        expect(neutral.buttonRadius).toBe("0px");
+        expect(neutral.toggleRadius).toBe("0px");
+
+        await searchFor(page, "model");
+        await expect(page.locator(".split-button")).toHaveClass(/is-ready/);
+
+        const loaded = await readSplitState(page);
+        const accentRgb = hexToRgbString(loaded.accentToken);
+        const contrastRgb = hexToRgbString(loaded.contrastToken);
+        expect(loaded.ready).toBe(true);
+        expect(loaded.buttonBg).toBe(accentRgb);
+        expect(loaded.toggleBg).toBe(accentRgb);
+        expect(loaded.buttonColor).toBe(contrastRgb);
+        expect(loaded.toggleColor).toBe(contrastRgb);
+        expect(loaded.buttonBorderTop).toBe(accentRgb);
+        expect(loaded.toggleBorderTop).toBe(accentRgb);
+        expect(loaded.buttonBorderRightWidth).toBe("0px");
+        expect(loaded.toggleBorderLeftWidth).toBe("1px");
+        expect(loaded.toggleBorderLeft).not.toBe(accentRgb);
+        expect(colorAlpha(loaded.toggleBorderLeft)).toBeGreaterThan(0.1);
+        expect(colorAlpha(loaded.toggleBorderLeft)).toBeLessThan(0.5);
+        expect(loaded.buttonHeight).toBe("38px");
+        expect(loaded.toggleHeight).toBe("38px");
+        expect(loaded.gap).toBe(0);
+
+        // Hover uses accent-hover only on the hovered half; seam stays intact.
+        const accentHoverRgb = "rgb(147, 197, 253)";
+        await page.locator("#downloadButton").hover();
+        const hoverButton = await readSplitState(page);
+        expect(hoverButton.buttonBg).toBe(accentHoverRgb);
+        expect(hoverButton.buttonBorderTop).toBe(accentHoverRgb);
+        expect(hoverButton.toggleBg).toBe(accentRgb);
+        expect(hoverButton.toggleBorderTop).toBe(accentRgb);
+        expect(colorAlpha(hoverButton.toggleBorderLeft)).toBeGreaterThan(0.1);
+
+        await page.locator("#downloadToggle").hover();
+        const hoverToggle = await readSplitState(page);
+        expect(hoverToggle.buttonBg).toBe(accentRgb);
+        expect(hoverToggle.toggleBg).toBe(accentHoverRgb);
+        expect(hoverToggle.toggleBorderTop).toBe(accentHoverRgb);
+        expect(hoverToggle.toggleBorderLeft).not.toBe(accentHoverRgb);
+        expect(colorAlpha(hoverToggle.toggleBorderLeft)).toBeGreaterThan(0.1);
+        await page.mouse.move(0, 0);
+
+        // Every theme + cyan/amber/mono (and blue) uses full accent on both halves.
+        const combos = await page.evaluate(() => {
+            const themes = ["dark", "light", "blue"];
+            const accents = ["blue", "cyan", "amber", "mono"];
+            const out = [];
+            const setSelect = (selector, value) => {
+                const select = document.querySelector(selector);
+                select.value = value;
+                select.dispatchEvent(new Event("change", { bubbles: true }));
+            };
+            const clickAccent = (accent) => {
+                document.querySelector(`.accent-swatch[data-accent-choice="${accent}"]`).click();
+            };
+            for (const theme of themes) {
+                for (const accent of accents) {
+                    setSelect("#settingsTheme", theme);
+                    clickAccent(accent);
+                    const rootStyle = getComputedStyle(document.documentElement);
+                    const button = document.querySelector("#downloadButton");
+                    const toggle = document.querySelector("#downloadToggle");
+                    const buttonStyle = getComputedStyle(button);
+                    const toggleStyle = getComputedStyle(toggle);
+                    out.push({
+                        theme,
+                        accent,
+                        accentToken: rootStyle.getPropertyValue("--accent").trim(),
+                        contrastToken: rootStyle.getPropertyValue("--accent-contrast").trim(),
+                        buttonBg: buttonStyle.backgroundColor,
+                        toggleBg: toggleStyle.backgroundColor,
+                        buttonColor: buttonStyle.color,
+                        toggleColor: toggleStyle.color,
+                        buttonBorder: buttonStyle.borderTopColor,
+                        toggleBorder: toggleStyle.borderTopColor,
+                        seam: toggleStyle.borderLeftColor
+                    });
+                }
+            }
+            return out;
+        });
+        expect(combos).toHaveLength(12);
+        for (const combo of combos) {
+            const accentRgb = hexToRgbString(combo.accentToken);
+            const contrastRgb = hexToRgbString(combo.contrastToken);
+            expect(combo.buttonBg).toBe(accentRgb);
+            expect(combo.toggleBg).toBe(accentRgb);
+            expect(combo.buttonColor).toBe(contrastRgb);
+            expect(combo.toggleColor).toBe(contrastRgb);
+            expect(combo.buttonBorder).toBe(accentRgb);
+            expect(combo.toggleBorder).toBe(accentRgb);
+            expect(combo.seam).not.toBe(accentRgb);
+            expect(colorAlpha(combo.seam)).toBeGreaterThan(0.1);
+            expect(colorAlpha(combo.seam)).toBeLessThan(0.5);
+        }
+
+        // The opened format menu stays on the neutral elevated surface theme.
+        await page.evaluate(() => {
+            const select = document.querySelector("#settingsTheme");
+            select.value = "dark";
+            select.dispatchEvent(new Event("change", { bubbles: true }));
+            document.querySelector('.accent-swatch[data-accent-choice="blue"]').click();
+        });
+        await page.locator("#downloadToggle").click();
+        await expect(page.locator("#downloadDropdown")).toBeVisible();
+        const dropdownStyles = await page.evaluate(() => {
+            const menu = document.querySelector("#downloadDropdown");
+            const item = menu.querySelector(".dropdown-item");
+            const selected = menu.querySelector(".dropdown-item.selected");
+            const rootStyle = getComputedStyle(document.documentElement);
+            return {
+                accent: rootStyle.getPropertyValue("--accent").trim(),
+                menuBg: getComputedStyle(menu).backgroundColor,
+                itemColor: getComputedStyle(item).color,
+                selectedBg: getComputedStyle(selected).backgroundColor
+            };
+        });
+        expect(dropdownStyles.menuBg).toBe("rgb(17, 17, 20)");
+        expect(dropdownStyles.menuBg).not.toBe(hexToRgbString(dropdownStyles.accent));
+        expect(dropdownStyles.itemColor).toBe("rgb(228, 228, 231)");
+        expect(dropdownStyles.selectedBg).not.toBe(hexToRgbString(dropdownStyles.accent));
+        await page.locator("#downloadToggle").click();
+
+        // Disabled/exporting state drops back to neutral until re-enabled.
+        await page.locator("#downloadToggle").click();
+        await page.locator('.dropdown-item[data-format="glb"]').click();
+        await page.locator("#downloadButton").click();
+        await convertStarted;
+        const disabled = await readSplitState(page);
+        expect(disabled.disabled).toBe(true);
+        expect(disabled.ready).toBe(false);
+        expect(disabled.buttonBg).toBe("rgb(24, 24, 27)");
+        expect(disabled.toggleBg).toBe("rgb(24, 24, 27)");
+        releaseConvert();
+        await expect(page.locator("#downloadButton")).toBeEnabled({ timeout: 15000 });
+        await expect(page.locator(".split-button")).toHaveClass(/is-ready/);
+
+        // Clear/error reverts to neutral and removes is-ready.
+        await page.locator("#searchInput").fill("broken");
+        await page.locator("#searchButton").click();
+        await expect(page.locator("#status")).toContainText("Failed to load OBJ model.", { timeout: 15000 });
+        await expect(page.locator(".split-button")).not.toHaveClass(/is-ready/);
+        const afterError = await readSplitState(page);
+        expect(afterError.buttonBg).toBe("rgb(24, 24, 27)");
+        expect(afterError.toggleBg).toBe("rgb(24, 24, 27)");
+        expect(afterError.buttonBorderTop).toBe("rgb(39, 39, 42)");
+        expect(afterError.toggleBorderLeft).toBe("rgb(39, 39, 42)");
+    }, 60000);
 });
 
