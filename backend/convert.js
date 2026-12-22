@@ -1,8 +1,6 @@
 const fs = require("fs/promises");
 const path = require("path");
-const os = require("os");
 const crypto = require("crypto");
-const { NodeIO } = require("@gltf-transform/core");
 const JSZip = require("jszip");
 const { getLang, t } = require("./i18n");
 const { buildFbx } = require("./fbx-exporter");
@@ -19,9 +17,10 @@ const profile = require("./profiler");
 
 const SUPPORTED_FORMATS = ["glb", "gltf", "fbx"];
 
-// Conversion deadline (env CONVERSION_DEADLINE_MS, default 110s — below the 120s
-// request timeout). On expiry the in-flight worker is terminated and respawned.
-const conversionDeadlineMs = parsePositiveNumber(process.env.CONVERSION_DEADLINE_MS, 110_000);
+// Conversion deadline (env CONVERSION_DEADLINE_MS, default 90s — leaves headroom
+// below the 120s request timeout and edge proxy timeouts so Express can return a
+// clean 504). On expiry the in-flight worker is terminated and respawned.
+const conversionDeadlineMs = parsePositiveNumber(process.env.CONVERSION_DEADLINE_MS, 90_000);
 
 // Cap simultaneous conversions so a burst cannot exhaust memory/CPU. Requests
 // beyond the queue limit get a retryable 503 instead of piling up.
@@ -63,83 +62,6 @@ function sanitizeGroupName(value) {
     return cleaned || "Avatar";
 }
 
-/**
- * Write a glTF document to a temporary directory as separate files
- * (.gltf + .bin + textures). Returns the list of file paths.
- */
-async function writeGltfSeparate(doc, outDir) {
-    const io = new NodeIO();
-    // NodeIO writes external .bin + textures when the target is a .gltf path
-    // and resources have URIs. Force external URIs first.
-    const buffers = doc.getRoot().listBuffers();
-    buffers.forEach((buf, i) => {
-        if (!buf.getURI()) buf.setURI(i === 0 ? "model.bin" : `buffer${i}.bin`);
-    });
-    const textures = doc.getRoot().listTextures();
-    textures.forEach((tex, i) => {
-        if (!tex.getURI()) tex.setURI(`texture${i}.png`);
-    });
-
-    const gltfPath = path.join(outDir, "model.gltf");
-    await io.write(gltfPath, doc);
-
-    const files = [];
-    const entries = await fs.readdir(outDir);
-    for (const entry of entries) {
-        files.push({ name: entry, path: path.join(outDir, entry) });
-    }
-    return files;
-}
-
-/**
- * Write a glTF document as a single embedded .gltf (data URIs for buffer + images).
- * Returns the JSON string.
- */
-async function writeGltfEmbedded(doc) {
-    const io = new NodeIO();
-    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "aae-embed-"));
-    try {
-        const buffers = doc.getRoot().listBuffers();
-        buffers.forEach((buf, i) => {
-            if (!buf.getURI()) buf.setURI(i === 0 ? "model.bin" : `buffer${i}.bin`);
-        });
-        const textures = doc.getRoot().listTextures();
-        textures.forEach((tex, i) => {
-            if (!tex.getURI()) tex.setURI(`texture${i}.png`);
-        });
-
-        const gltfPath = path.join(tmpDir, "model.gltf");
-        await io.write(gltfPath, doc);
-
-        const json = JSON.parse(await fs.readFile(gltfPath, "utf8"));
-
-        if (json.buffers) {
-            for (const buf of json.buffers) {
-                if (buf.uri && !buf.uri.startsWith("data:")) {
-                    const data = await fs.readFile(path.join(tmpDir, buf.uri));
-                    const mime = buf.uri.endsWith(".bin") ? "application/octet-stream" : "application/octet-stream";
-                    buf.uri = `data:${mime};base64,${data.toString("base64")}`;
-                }
-            }
-        }
-
-        if (json.images) {
-            for (const img of json.images) {
-                if (img.uri && !img.uri.startsWith("data:")) {
-                    const data = await fs.readFile(path.join(tmpDir, img.uri));
-                    const ext = path.extname(img.uri).toLowerCase();
-                    const mime = ext === ".png" ? "image/png" : ext === ".jpg" || ext === ".jpeg" ? "image/jpeg" : "image/png";
-                    img.uri = `data:${mime};base64,${data.toString("base64")}`;
-                }
-            }
-        }
-
-        return JSON.stringify(json);
-    } finally {
-        await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
-    }
-}
-
 function streamZip(res, zip, filename) {
     res.setHeader("Content-Type", "application/zip");
     res.setHeader(
@@ -177,29 +99,6 @@ function streamZip(res, zip, filename) {
             finish();
         });
         stream.pipe(res);
-    });
-}
-
-function sendGeneratedFile(res, filePath, filename, contentType) {
-    res.setHeader("Content-Type", contentType);
-    res.setHeader(
-        "Content-Disposition",
-        `attachment; filename="${filename}"`
-    );
-
-    return new Promise((resolve, reject) => {
-        res.sendFile(filePath, (error) => {
-            fs.unlink(filePath).catch(() => {});
-            if (error) {
-                if (!res.headersSent) {
-                    reject(error);
-                } else {
-                    resolve();
-                }
-            } else {
-                resolve();
-            }
-        });
     });
 }
 
