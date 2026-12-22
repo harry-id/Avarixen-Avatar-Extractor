@@ -25,6 +25,7 @@ const {
     assignHandleBone,
     splitHandleGroups,
     computeJoints,
+    computeRig,
     buildParentMap,
     subdivideParsed
 } = require("../auto-rig");
@@ -726,6 +727,111 @@ test("R6 classic more-joints adds Waist bone", () => {
 
     const { parentOf } = buildParentMap("R6", joints);
     assert.equal(parentOf["Left Leg"], "HumanoidRootPart");
+    assert.equal(parentOf.Waist, "Torso");
+});
+
+test("R6 classic more-joints Waist is attached in glTF exports", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aae-test-"));
+    const boxes = {
+        Head: makeBox(-0.5, 0.5, 4.5, 5.5, -0.5, 0.5),
+        Torso: makeBox(-1, 1, 2, 4, -0.5, 0.5),
+        "Left Arm": makeBox(-2, -1, 2, 4, -0.5, 0.5),
+        "Right Arm": makeBox(1, 2, 2, 4, -0.5, 0.5),
+        "Left Leg": makeBox(-1, 0, 0, 2, -0.5, 0.5),
+        "Right Leg": makeBox(0, 1, 0, 2, -0.5, 0.5)
+    };
+
+    try {
+        const objText = objFromBoxes(boxes);
+        fs.writeFileSync(path.join(dir, "avatar.obj"), objText);
+        fs.writeFileSync(path.join(dir, "avatar.mtl"), "newmtl cloth\nKd 1 1 1\n");
+
+        const parsed = parseObjString(objText);
+        const rig = computeRig(parsed, { moreJoints: true });
+        assert.ok(rig.joints.Waist);
+        assert.equal(rig.parentOf.Waist, "Torso");
+
+        const conversion = await convertAvatar(dir, {
+            rig: true,
+            splitParts: true,
+            moreJoints: true
+        });
+        const nodes = conversion.doc.getRoot().listNodes();
+        const waist = nodes.find((node) => node.getName() === "Waist");
+        const torso = nodes.find((node) => node.getName() === "Torso");
+        assert.ok(waist, "Waist node exists");
+        assert.ok(torso, "Torso node exists");
+        assert.equal(waist.getParentNode(), torso, "Waist is not orphaned");
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test("computeRig propagates rigVersion into parentOf", () => {
+    const parsed = parseObjString(objFromBoxes(r15Body()));
+
+    const classic = computeRig(parsed);
+    assert.equal(classic.rigType, "R15");
+    assert.equal(classic.rootName, "Root");
+    assert.equal(classic.parentOf.UpperTorso, "Root");
+    assert.equal(classic.parentOf.Waist, undefined);
+
+    const standard = computeRig(parsed, { rigVersion: "standard" });
+    assert.equal(standard.rigType, "R15");
+    assert.equal(standard.rootName, "HumanoidRootPart");
+    assert.equal(standard.parentOf.LowerTorso, "HumanoidRootPart");
+    assert.equal(standard.parentOf.Waist, "LowerTorso");
+    assert.equal(standard.parentOf.UpperTorso, "Waist");
+});
+
+test("FBX standard rig hierarchy follows computeRig parentOf", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aae-fbx-rig-"));
+
+    try {
+        const objText = objFromBoxes(r15Body());
+        const fbx = await buildFbx({
+            objText,
+            mtlText: "",
+            assetDir: dir,
+            splitParts: true,
+            groupName: "Tester",
+            rig: true,
+            rigVersion: "standard"
+        });
+        const { FBXLoader } = await import("three/examples/jsm/loaders/FBXLoader.js");
+        const scene = new FBXLoader().parse(
+            fbx.buffer.slice(fbx.byteOffset, fbx.byteOffset + fbx.byteLength),
+            ""
+        );
+        const bones = new Map();
+        scene.traverse((object) => {
+            if (object.isBone && !bones.has(object.name)) {
+                bones.set(object.name, object);
+            }
+        });
+        assert.equal(bones.get("LowerTorso").parent.name, "HumanoidRootPart");
+        assert.equal(bones.get("Waist").parent.name, "LowerTorso");
+        assert.equal(bones.get("UpperTorso").parent.name, "Waist");
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test("R6 rig tolerates an unmapped Torso", () => {
+    const boxes = {
+        Head: makeBox(-0.5, 0.5, 4.5, 5.5, -0.5, 0.5),
+        "Left Arm": makeBox(-2, -1, 2, 4, -0.5, 0.5),
+        "Left Leg": makeBox(-1, 0, 0, 2, -0.5, 0.5)
+    };
+    const mapping = { Head: "Head", "Left Arm": "Left Arm", "Left Leg": "Left Leg" };
+    const joints = computeJoints(mapping, boxes, 0, 0, 0, "R6", true, "classic");
+    assert.ok(joints["Left Arm"]);
+    assert.ok(joints["Left Leg"]);
+    assert.equal(joints.Waist, undefined);
+
+    const rig = computeRig(parseObjString(objFromBoxes(boxes)), { hint: "R6", moreJoints: true });
+    assert.ok(rig.joints["Left Arm"]);
+    assert.ok(rig.joints["Left Leg"]);
 });
 
 test("R15 classic root and torso (default rigVersion)", () => {
@@ -1885,6 +1991,57 @@ test("OBJ byte, vertex, and face limits are enforced", () => {
         maxVertices: 10,
         maxFaces: 10
     }));
+});
+
+test("OBJ face limit counts triangulated quads and n-gons", () => {
+    const { assertObjTextLimits } = require("../auto-rig");
+    const quad = [
+        "v 0 0 0",
+        "v 1 0 0",
+        "v 1 1 0",
+        "v 0 1 0",
+        "f 1 2 3 4",
+        ""
+    ].join("\n");
+    const ngon = [
+        "v 0 0 0",
+        "v 1 0 0",
+        "v 1 1 0",
+        "v 0 1 0",
+        "v -1 1 0",
+        "f 1 2 3 4 5",
+        ""
+    ].join("\n");
+
+    // A quad emits 2 triangles even though it is one `f` line.
+    assert.throws(
+        () => parseObjString(quad, { maxBytes: 1000, maxVertices: 10, maxFaces: 1 }),
+        (error) => error.code === "EOBJTOOLARGE"
+    );
+    assert.doesNotThrow(() => parseObjString(quad, {
+        maxBytes: 1000,
+        maxVertices: 10,
+        maxFaces: 2
+    }));
+    assert.throws(
+        () => assertObjTextLimits(quad, { maxBytes: 1000, maxVertices: 10, maxFaces: 1 }),
+        (error) => error.code === "EOBJTOOLARGE"
+    );
+
+    // An n-gon emits n - 2 triangles.
+    assert.throws(
+        () => parseObjString(ngon, { maxBytes: 1000, maxVertices: 10, maxFaces: 2 }),
+        (error) => error.code === "EOBJTOOLARGE"
+    );
+    assert.doesNotThrow(() => parseObjString(ngon, {
+        maxBytes: 1000,
+        maxVertices: 10,
+        maxFaces: 3
+    }));
+    assert.throws(
+        () => assertObjTextLimits(ngon, { maxBytes: 1000, maxVertices: 10, maxFaces: 2 }),
+        (error) => error.code === "EOBJTOOLARGE"
+    );
 });
 
 test("generated GLB rig produces valid skin weights and intact bone hierarchy", async () => {
