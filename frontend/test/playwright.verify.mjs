@@ -1034,7 +1034,82 @@ function contrastRatio(foreground, background) {
     return (light + 0.05) / (dark + 0.05);
 }
 
+const LONG_DISPLAY_NAME = "SuperLongDisplayNameWithoutSpaces".repeat(5);
+const LONG_USERNAME = "very_long_username_segment_".repeat(5);
+
 test.describe("batch 5 regressions", () => {
+    const accountViewports = [
+        { name: "desktop 1280x800", width: 1280, height: 800 },
+        { name: "mobile 390x844", width: 390, height: 844 },
+        { name: "mobile 360x740", width: 360, height: 740 }
+    ];
+
+    for (const viewport of accountViewports) {
+        test(`account card stays inside preview and avoids Debug toggle (${viewport.name})`, async ({ page }) => {
+            await page.setViewportSize({ width: viewport.width, height: viewport.height });
+            const longProfile = {
+                id: "999888777",
+                username: LONG_USERNAME,
+                displayName: LONG_DISPLAY_NAME,
+                rigType: "R15",
+                compatibility: {
+                    status: "compatible",
+                    matched: 15,
+                    expected: 15,
+                    missing: [],
+                    hasLayeredClothing: false
+                }
+            };
+            await installMockApi(page, { profiles: { long: longProfile } });
+            await page.goto(BASE, { waitUntil: "domcontentloaded" });
+            await dismissChangelog(page);
+            await searchFor(page, LONG_USERNAME);
+
+            const card = page.locator("#accountInfo");
+            await expect(card).toBeVisible();
+            await expect(card).toContainText("Account Information");
+            await expect(card).toContainText(LONG_DISPLAY_NAME);
+            await expect(card).toContainText("Compatible");
+
+            const geometry = await page.evaluate(() => {
+                const cardRect = document.querySelector("#accountInfo").getBoundingClientRect();
+                const viewerRect = document.querySelector("#viewer").getBoundingClientRect();
+                const toggleRect = document.querySelector("#viewerSidebarToggle").getBoundingClientRect();
+                const rect = (r) => ({ left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height });
+                return {
+                    card: rect(cardRect),
+                    viewer: rect(viewerRect),
+                    toggle: rect(toggleRect),
+                    scrollWidth: document.documentElement.scrollWidth,
+                    innerWidth: window.innerWidth
+                };
+            });
+
+            expect(geometry.card.left).toBeGreaterThanOrEqual(geometry.viewer.left - 1);
+            expect(geometry.card.top).toBeGreaterThanOrEqual(geometry.viewer.top - 1);
+            expect(geometry.card.right).toBeLessThanOrEqual(geometry.viewer.right + 1);
+            expect(geometry.card.bottom).toBeLessThanOrEqual(geometry.viewer.bottom + 1);
+
+            const overlapsToggle = !(
+                geometry.card.right <= geometry.toggle.left ||
+                geometry.card.left >= geometry.toggle.right ||
+                geometry.card.bottom <= geometry.toggle.top ||
+                geometry.card.top >= geometry.toggle.bottom
+            );
+            expect(overlapsToggle).toBe(false);
+            expect(geometry.scrollWidth).toBeLessThanOrEqual(geometry.innerWidth);
+
+            if (viewport.width < 768) {
+                await page.locator("#viewerSidebarToggle").click();
+                await expect(page.locator("#viewerSidebar")).toBeVisible();
+                await expect(card).toBeHidden();
+                await page.locator("#viewerSidebarClose").click();
+                await expect(page.locator("#viewerSidebar")).toBeHidden();
+                await expect(card).toBeVisible();
+            }
+        }, 45000);
+    }
+
     test("all three themes apply coherent surface palettes, contrast, and color-scheme", async ({ page }) => {
         await page.goto(`${BASE}/?debug=1`, { waitUntil: "domcontentloaded" });
         await dismissChangelog(page);

@@ -1401,10 +1401,19 @@ function renderAccountInfo() {
     const safeUsername = currentUsername ? escapeHTML(currentUsername) : "";
 
     accountInfo.innerHTML = `
-        <strong>${t("accountInfoTitle")}</strong><br>
-        ${t("userLabel")}: ${safeDisplay}${safeUsername ? ` (@${safeUsername})` : ""}<br>
-        ${t("userIdLabel")}: ${escapeHTML(String(userId))}<br>
-        ${t("avatarTypeLabel")}: <span id="accountAvatarType">${t("avatarTypeUnknown")}</span>
+        <div class="account-title"><strong>${escapeHTML(t("accountInfoTitle"))}</strong></div>
+        <div class="account-row">
+            <span class="account-label">${escapeHTML(t("userLabel"))}:</span>
+            <span class="account-value">${safeDisplay}${safeUsername ? ` (@${safeUsername})` : ""}</span>
+        </div>
+        <div class="account-row">
+            <span class="account-label">${escapeHTML(t("userIdLabel"))}:</span>
+            <span class="account-value">${escapeHTML(String(userId))}</span>
+        </div>
+        <div class="account-row account-type-row">
+            <span class="account-label">${escapeHTML(t("avatarTypeLabel"))}:</span>
+            <span id="accountAvatarType" class="account-value">${escapeHTML(t("avatarTypeUnknown"))}</span>
+        </div>
     `;
     accountInfo.style.display = "block";
 
@@ -3064,6 +3073,7 @@ updateViewerDiagnostics();
     viewerSidebarToggleEl?.addEventListener("click", () => {
         const opening = viewerSidebarEl.hidden;
         viewerSidebarEl.hidden = !opening;
+        viewer.classList.toggle("debug-open", opening);
         viewerSidebarToggleEl.setAttribute("aria-expanded", String(opening));
         // Hide the canvas-corner ◇ button while the drawer is open so
         // nothing sits behind it; show it again when closed.
@@ -3072,6 +3082,7 @@ updateViewerDiagnostics();
     });
     viewerSidebarCloseEl?.addEventListener("click", () => {
         viewerSidebarEl.hidden = true;
+        viewer.classList.remove("debug-open");
         viewerSidebarToggleEl.setAttribute("aria-expanded", "false");
         viewerSidebarToggleEl.hidden = false;
         resizeViewer();
