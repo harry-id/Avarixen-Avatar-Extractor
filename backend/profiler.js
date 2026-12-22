@@ -4,20 +4,37 @@
 //
 // Enabled only when the AAE_PROFILE_STAGES environment flag is truthy
 // (parsed via the shared config parser; disabled by default). Uses Node
-// built-ins only (process.hrtime.bigint, process.cpuUsage, process.memoryUsage)
-// and adds no dependencies.
+// built-ins only (AsyncLocalStorage, process.hrtime.bigint, process.cpuUsage,
+// process.memoryUsage) and adds no dependencies.
+//
+// Each request runs inside its own AsyncLocalStorage context, so concurrent
+// conversions keep independent active/finished span lists and cannot mix or
+// clear each other's stage timings. Calls made outside runInContext() use a
+// process-default context for backwards compatibility and unit tests.
 
+const { AsyncLocalStorage } = require("node:async_hooks");
 const { parseBoolean } = require("./config");
 
 let enabled = parseBoolean(process.env.AAE_PROFILE_STAGES, false);
 
-const activeSpans = new Map();
-const finishedSpans = [];
+const storage = new AsyncLocalStorage();
+
+function createContext() {
+    return {
+        active: new Map(),
+        finished: []
+    };
+}
+
+let defaultContext = createContext();
 let spanSeq = 0;
 
+function getContext() {
+    return storage.getStore() || defaultContext;
+}
+
 function resetProfilingState() {
-    activeSpans.clear();
-    finishedSpans.length = 0;
+    defaultContext = createContext();
 }
 
 function configureProfiling(enabledValue) {
@@ -38,8 +55,9 @@ function begin(name, meta = {}) {
         return null;
     }
 
+    const context = getContext();
     const id = `span-${++spanSeq}`;
-    activeSpans.set(id, {
+    context.active.set(id, {
         name,
         meta,
         start: process.hrtime.bigint(),
@@ -55,12 +73,13 @@ function end(id) {
         return null;
     }
 
-    const span = activeSpans.get(id);
+    const context = getContext();
+    const span = context.active.get(id);
     if (!span) {
         return null;
     }
 
-    activeSpans.delete(id);
+    context.active.delete(id);
 
     const endCpu = process.cpuUsage();
     const durationMs = Number(process.hrtime.bigint() - span.start) / 1e6;
@@ -79,7 +98,7 @@ function end(id) {
         ...span.meta
     };
 
-    finishedSpans.push(record);
+    context.finished.push(record);
 
     return record;
 }
@@ -102,8 +121,17 @@ async function run(name, fn, meta = {}) {
 }
 
 function finishSpans() {
-    const spans = finishedSpans.splice(0);
-    return spans;
+    const context = getContext();
+    return context.finished.splice(0);
+}
+
+/**
+ * Run `fn` inside an isolated profiler context. The context propagates across
+ * awaits/async resources created by `fn`, so every stage begun inside belongs
+ * to this request only.
+ */
+function runInContext(fn, context = createContext()) {
+    return storage.run(context, fn);
 }
 
 module.exports = {
@@ -113,5 +141,7 @@ module.exports = {
     begin,
     end,
     run,
-    finishSpans
+    finishSpans,
+    runInContext,
+    createContext
 };

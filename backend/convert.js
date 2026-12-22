@@ -396,6 +396,7 @@ module.exports = function (app, options = {}) {
     });
 
     app.get("/api/roblox/convert/:userId/:format", async (req, res) => {
+        await profile.runInContext(async () => {
         const lang = getLang(req);
         const { userId } = req.params;
         const fmt = (req.params.format || "").toLowerCase();
@@ -645,5 +646,6 @@ module.exports = function (app, options = {}) {
                 );
             }
         }
+        });
     });
 };
