@@ -25,6 +25,10 @@ import {
     formatProfileCount,
     filterGroups,
     isPartialFailure,
+    isValidAssetId,
+    catalogItemUrl,
+    formatAssetType,
+    filterEquipped,
     escapeHTML,
     explorerNode,
     disposeMaterial,
@@ -367,4 +371,54 @@ test("partial failure detection and hostile profile text escaping", () => {
     assert.equal(escapeHTML(hostileBio).includes("<img"), false);
     assert.equal(escapeHTML(hostileBio).includes("<script>"), false);
     assert.equal(escapeHTML(hostileGroup), "&lt;script&gt;alert(3)&lt;/script&gt;Group &amp; &quot;Friends&quot;");
+});
+
+
+test("asset type formatting splits PascalCase and separators into friendly labels", () => {
+    assert.equal(formatAssetType("HairAccessory"), "Hair Accessory");
+    assert.equal(formatAssetType("Shirt"), "Shirt");
+    assert.equal(formatAssetType("NeckAccessory"), "Neck Accessory");
+    assert.equal(formatAssetType("DynamicHead"), "Dynamic Head");
+    assert.equal(formatAssetType("TShirt"), "T Shirt");
+    assert.equal(formatAssetType("neck_accessory"), "neck accessory");
+    assert.equal(formatAssetType({ id: 8, name: "HairAccessory" }), "Hair Accessory");
+    assert.equal(formatAssetType({ id: 11, name: "Shirt" }), "Shirt");
+    assert.equal(formatAssetType(""), "");
+    assert.equal(formatAssetType(null), "");
+    assert.equal(formatAssetType({ id: 8 }), "");
+});
+
+test("safe catalog URL validation accepts only positive numeric asset IDs", () => {
+    assert.equal(isValidAssetId(301811432), true);
+    assert.equal(isValidAssetId("301811432"), true);
+    assert.equal(isValidAssetId("12345678901234567890"), true);
+    assert.equal(isValidAssetId(0), false);
+    assert.equal(isValidAssetId(-1), false);
+    assert.equal(isValidAssetId(1.5), false);
+    assert.equal(isValidAssetId("0"), false);
+    assert.equal(isValidAssetId("01"), false);
+    assert.equal(isValidAssetId("abc"), false);
+    assert.equal(isValidAssetId("123abc"), false);
+    assert.equal(isValidAssetId(""), false);
+    assert.equal(isValidAssetId(null), false);
+    assert.equal(catalogItemUrl(301811432), "https://www.roblox.com/catalog/301811432");
+    assert.equal(catalogItemUrl("607702162"), "https://www.roblox.com/catalog/607702162");
+    assert.equal(catalogItemUrl("abc"), null);
+    assert.equal(catalogItemUrl(0), null);
+    assert.equal(catalogItemUrl("<script>"), null);
+});
+
+test("equipped item filtering matches name and asset type categories", () => {
+    const items = [
+        { id: 1, name: "Blue Shirt", assetType: { id: 11, name: "Shirt" } },
+        { id: 2, name: "Fox Tail", assetType: { id: 47, name: "WaistAccessory" } },
+        { id: 3, name: "Cap", assetType: "Hat" }
+    ];
+    assert.equal(filterEquipped(items, "").length, 3);
+    assert.deepEqual(filterEquipped(items, "shirt").map((item) => item.id), [1]);
+    assert.deepEqual(filterEquipped(items, "waist accessory").map((item) => item.id), [2]);
+    assert.deepEqual(filterEquipped(items, "WaistAccessory").map((item) => item.id), [2]);
+    assert.deepEqual(filterEquipped(items, "hat").map((item) => item.id), [3]);
+    assert.deepEqual(filterEquipped(items, "nothing"), []);
+    assert.deepEqual(filterEquipped(null, "hat"), []);
 });

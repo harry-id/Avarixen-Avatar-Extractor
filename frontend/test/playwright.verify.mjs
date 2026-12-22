@@ -2661,7 +2661,9 @@ function lookupProfileFixture(overrides = {}) {
         isBanned: false,
         hasVerifiedBadge: false,
         headshotUrl: "https://tr.rbxcdn.com/180x180/headshot.png",
+        avatarType: "R15",
         counts: { friends: 12, followers: 34, following: 56 },
+        equipped: [],
         groups: [],
         partialFailures: [],
         ...overrides
@@ -2677,6 +2679,71 @@ function lookupGroupsFixture() {
         { id: 5, name: "Delta Devs", memberCount: 500, isVerifiedBadge: true, role: { name: "Contributor", rank: 50 } },
         { id: 6, name: "Epsilon Elite", memberCount: 3, isVerifiedBadge: false, role: { name: "Member", rank: 1 } },
         { id: 7, name: "Zeta Zone", memberCount: 9000, isVerifiedBadge: false, role: { name: "Officer", rank: 200 } }
+    ];
+}
+
+function lookupEquippedFixture() {
+    return [
+        {
+            id: 301811432,
+            name: '<img src=x onerror="window.__lookupXss=5"> Pants <b>bold</b>',
+            assetType: { id: 12, name: "Pants" },
+            thumbnailUrl: "https://tr.rbxcdn.com/150x150/pants.png"
+        },
+        {
+            id: 607702162,
+            name: "Fox Hair Tuff",
+            assetType: { id: 8, name: "HairAccessory" },
+            thumbnailUrl: null
+        },
+        {
+            id: 607785314,
+            name: "Classic Shirt",
+            assetType: { id: 11, name: "Shirt" },
+            thumbnailUrl: "https://tr.rbxcdn.com/150x150/shirt.png"
+        },
+        {
+            id: 607785315,
+            name: "Broken Thumb",
+            assetType: { id: 8, name: "Hat" },
+            thumbnailUrl: "https://tr.rbxcdn.com/150x150/broken.png"
+        },
+        {
+            id: "bad",
+            name: "Invalid ID Item",
+            assetType: "NeckAccessory",
+            thumbnailUrl: null
+        },
+        {
+            id: 100000001,
+            name: "Item 5",
+            assetType: { id: 43, name: "NeckAccessory" },
+            thumbnailUrl: "https://tr.rbxcdn.com/150x150/5.png"
+        },
+        {
+            id: 100000002,
+            name: "Item 6",
+            assetType: { id: 44, name: "ShoulderAccessory" },
+            thumbnailUrl: "https://tr.rbxcdn.com/150x150/6.png"
+        },
+        {
+            id: 100000003,
+            name: "Item 7",
+            assetType: { id: 45, name: "FaceAccessory" },
+            thumbnailUrl: "https://tr.rbxcdn.com/150x150/7.png"
+        },
+        {
+            id: 100000004,
+            name: "Item 8",
+            assetType: { id: 46, name: "FrontAccessory" },
+            thumbnailUrl: "https://tr.rbxcdn.com/150x150/8.png"
+        },
+        {
+            id: 100000005,
+            name: "Item 9",
+            assetType: { id: 47, name: "WaistAccessory" },
+            thumbnailUrl: "https://tr.rbxcdn.com/150x150/9.png"
+        }
     ];
 }
 
@@ -3074,6 +3141,8 @@ test.describe("user lookup", () => {
                     333: lookupProfileFixture({
                         displayName: "Model",
                         description: "A bio that is long enough to wrap across lines when the viewport is narrow. ".repeat(3),
+                        avatarType: "R15",
+                        equipped: lookupEquippedFixture(),
                         groups: lookupGroupsFixture()
                     })
                 }
@@ -3120,11 +3189,15 @@ test.describe("user lookup", () => {
                     scrollWidth: document.documentElement.scrollWidth,
                     innerWidth: window.innerWidth,
                     profileVisible: Boolean(document.querySelector("#lookupProfile") && !document.querySelector("#lookupProfile").hidden),
-                    cardBg: getComputedStyle(document.querySelector(".lookup-card")).backgroundColor
+                    cardBg: getComputedStyle(document.querySelector(".lookup-card")).backgroundColor,
+                    equippedVisible: Boolean(document.querySelector(".lookup-equipped-grid")),
+                    tileBg: getComputedStyle(document.querySelector(".lookup-item-tile")).backgroundColor
                 }));
                 expect(metrics.profileVisible).toBe(true);
                 expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.innerWidth);
                 expect(metrics.cardBg).not.toBe("rgba(0, 0, 0, 0)");
+                expect(metrics.equippedVisible).toBe(true);
+                expect(metrics.tileBg).not.toBe("rgba(0, 0, 0, 0)");
             }
 
             // Accent preset applies to the primary lookup action.
@@ -3142,6 +3215,152 @@ test.describe("user lookup", () => {
 
             expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
             expect(consoleErrors).toEqual([]);
+        }, 60000);
+
+        test("equipped items render safely with catalog links, thumbnails/fallback, filter, and avatar type", async ({ page }) => {
+            await trackCspViolations(page);
+            const consoleErrors = [];
+            page.on("console", (msg) => {
+                if (msg.type() === "error" && !isApiError(msg.text())) {
+                    consoleErrors.push(msg.text());
+                }
+            });
+
+            await installLookupApi(page, {
+                profileById: {
+                    333: lookupProfileFixture({
+                        avatarType: "R15",
+                        equipped: lookupEquippedFixture()
+                    })
+                }
+            });
+            await page.route("**/broken.png", async (route) => {
+                await route.abort();
+            });
+
+            await page.goto(BASE, { waitUntil: "domcontentloaded" });
+            await dismissChangelog(page);
+            await openLookupView(page);
+            await page.locator("#lookupInput").fill("333");
+            await page.locator("#lookupButton").click();
+            await expect(page.locator("#lookupProfile")).toBeVisible();
+
+            const equippedCard = page.locator(".lookup-equipped-card");
+            await expect(equippedCard.locator(".lookup-card-title")).toHaveText("Equipped Items (10)");
+            await expect(equippedCard.locator(".lookup-avatar-type-pill")).toHaveText("R15");
+            await expect(equippedCard.locator(".lookup-item-tile")).toHaveCount(10);
+
+            // Roblox-sourced item names stay literal text.
+            const firstTile = equippedCard.locator(".lookup-item-tile").first();
+            const hostileName = '<img src=x onerror="window.__lookupXss=5"> Pants <b>bold</b>';
+            const firstName = firstTile.locator(".lookup-item-name");
+            await expect(firstName).toHaveText(hostileName);
+            expect(await firstName.innerHTML()).toContain("&lt;img");
+            expect(await firstName.locator("img, script, b").count()).toBe(0);
+            expect(await page.evaluate(() => window.__lookupXss)).toBeUndefined();
+
+            // Valid numeric IDs become catalog links; invalid IDs do not.
+            const links = equippedCard.locator("a.lookup-item-tile");
+            await expect(links).toHaveCount(9);
+            const hrefs = await links.evaluateAll((nodes) => nodes.map((node) => ({
+                href: node.getAttribute("href"),
+                target: node.getAttribute("target"),
+                rel: node.getAttribute("rel")
+            })));
+            for (const link of hrefs) {
+                expect(link.href).toMatch(/^https:\/\/www\.roblox\.com\/catalog\/[1-9]\d*$/);
+                expect(link.target).toBe("_blank");
+                expect(link.rel).toBe("noopener noreferrer");
+            }
+            await expect(links.first()).toHaveAttribute("href", "https://www.roblox.com/catalog/301811432");
+
+            const invalidTile = equippedCard.locator(".lookup-item-tile", { hasText: "Invalid ID Item" });
+            await expect(invalidTile).toHaveCount(1);
+            const invalidTag = await invalidTile.evaluate((node) => ({
+                tag: node.tagName,
+                href: node.getAttribute("href"),
+                assetId: node.getAttribute("data-asset-id")
+            }));
+            expect(invalidTag.tag).toBe("DIV");
+            expect(invalidTag.href).toBeNull();
+            expect(invalidTag.assetId).toBeNull();
+
+            // Friendly asset-type pills.
+            await expect(firstTile.locator(".lookup-item-type")).toHaveText("Pants");
+            await expect(equippedCard.locator(".lookup-item-tile", { hasText: "Fox Hair Tuff" }).locator(".lookup-item-type")).toHaveText("Hair Accessory");
+            await expect(equippedCard.locator(".lookup-item-tile", { hasText: "Classic Shirt" }).locator(".lookup-item-type")).toHaveText("Shirt");
+            await expect(invalidTile.locator(".lookup-item-type")).toHaveText("Neck Accessory");
+
+            // Thumbnail lazy loading, null fallback, and image-error fallback.
+            const firstImg = firstTile.locator("img");
+            await expect(firstImg).toHaveAttribute("loading", "lazy");
+            await expect(firstImg).toHaveAttribute("src", "https://tr.rbxcdn.com/150x150/pants.png");
+            await expect.poll(() => firstImg.evaluate((img) => img.complete && img.naturalWidth > 0)).toBe(true);
+
+            const nullThumbTile = equippedCard.locator(".lookup-item-tile", { hasText: "Fox Hair Tuff" });
+            await expect(nullThumbTile.locator("img")).toHaveCount(0);
+            await expect(nullThumbTile.locator(".lookup-item-fallback")).toBeVisible();
+
+            const brokenThumbTile = equippedCard.locator(".lookup-item-tile", { hasText: "Broken Thumb" });
+            await expect(brokenThumbTile.locator(".lookup-item-fallback")).toBeVisible({ timeout: 5000 });
+            await expect(brokenThumbTile.locator("img")).toHaveCount(0);
+
+            const gridColumns = await page.evaluate(() => {
+                const grid = document.querySelector(".lookup-equipped-grid");
+                return getComputedStyle(grid).gridTemplateColumns.split(" ").filter(Boolean).length;
+            });
+            expect(gridColumns).toBeGreaterThanOrEqual(2);
+
+            // Compact filter appears for >8 items and matches name/category.
+            const filter = page.locator("#lookupEquippedFilter");
+            await expect(filter).toBeVisible();
+            await filter.fill("hair");
+            await expect(equippedCard.locator(".lookup-item-tile")).toHaveCount(1);
+            await expect(equippedCard.locator(".lookup-item-tile")).toContainText("Fox Hair Tuff");
+            await filter.fill("shirt");
+            await expect(equippedCard.locator(".lookup-item-tile")).toHaveCount(1);
+            await expect(equippedCard.locator(".lookup-item-tile")).toContainText("Classic Shirt");
+            await filter.fill("accessory");
+            expect(await equippedCard.locator(".lookup-item-tile").count()).toBeGreaterThan(1);
+            await filter.fill("nothing-matches");
+            await expect(equippedCard.locator(".lookup-equipped-no-matches")).toHaveText("No equipped items match your filter.");
+            await filter.fill("");
+            await expect(equippedCard.locator(".lookup-item-tile")).toHaveCount(10);
+
+            expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
+            expect(consoleErrors).toEqual([]);
+        }, 60000);
+
+        test("equipped unavailable and empty states render clearly", async ({ page }) => {
+            await installLookupApi(page, {
+                profileById: {
+                    401: lookupProfileFixture({ id: 401, avatarType: null, equipped: null }),
+                    402: lookupProfileFixture({ id: 402, avatarType: "R6", equipped: [] })
+                }
+            });
+
+            await page.goto(BASE, { waitUntil: "domcontentloaded" });
+            await dismissChangelog(page);
+            await openLookupView(page);
+
+            await page.locator("#lookupInput").fill("401");
+            await page.locator("#lookupButton").click();
+            await expect(page.locator("#lookupProfile")).toBeVisible();
+            const card = page.locator(".lookup-equipped-card");
+            await expect(card.locator(".lookup-card-title")).toHaveText("Equipped Items (—)");
+            await expect(card.locator(".lookup-equipped-empty")).toHaveText("Could not load equipped items.");
+            await expect(card.locator(".lookup-equipped-grid")).toHaveCount(0);
+            await expect(card.locator("#lookupEquippedFilter")).toHaveCount(0);
+            await expect(card.locator(".lookup-avatar-type-pill")).toHaveCount(0);
+
+            await page.locator("#lookupInput").fill("402");
+            await page.locator("#lookupButton").click();
+            await expect(page.locator("#lookupProfile")).toBeVisible();
+            await expect(card.locator(".lookup-card-title")).toHaveText("Equipped Items (0)");
+            await expect(card.locator(".lookup-avatar-type-pill")).toHaveText("R6");
+            await expect(card.locator(".lookup-equipped-empty")).toHaveText("No equipped items.");
+            await expect(card.locator(".lookup-equipped-grid")).toHaveCount(0);
+            await expect(card.locator("#lookupEquippedFilter")).toHaveCount(0);
         }, 60000);
     });
 
@@ -3164,6 +3383,8 @@ test.describe("user lookup", () => {
                         description: "Long bio text ".repeat(20),
                         hasVerifiedBadge: true,
                         isBanned: false,
+                        avatarType: "R15",
+                        equipped: lookupEquippedFixture(),
                         groups: lookupGroupsFixture()
                     })
                 }
@@ -3230,6 +3451,129 @@ test.describe("user lookup", () => {
 
             expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
             expect(consoleErrors).toEqual([]);
+        }, 60000);
+
+        test("equipped cards render safely in two compact columns across themes", async ({ page }) => {
+            await trackCspViolations(page);
+            const consoleErrors = [];
+            page.on("console", (msg) => {
+                if (msg.type() === "error" && !isApiError(msg.text())) {
+                    consoleErrors.push(msg.text());
+                }
+            });
+
+            await installLookupApi(page, {
+                profileById: {
+                    333: lookupProfileFixture({
+                        avatarType: "R15",
+                        equipped: lookupEquippedFixture()
+                    })
+                }
+            });
+            await page.route("**/broken.png", async (route) => {
+                await route.abort();
+            });
+
+            await page.goto(BASE, { waitUntil: "domcontentloaded" });
+            await dismissChangelog(page);
+            await openLookupView(page, { mobile: true });
+            await page.locator("#lookupInput").fill("333");
+            await page.locator("#lookupButton").click();
+            await expect(page.locator("#lookupProfile")).toBeVisible();
+
+            const card = page.locator(".lookup-equipped-card");
+            await expect(card.locator(".lookup-card-title")).toHaveText("Equipped Items (10)");
+            await expect(card.locator(".lookup-avatar-type-pill")).toHaveText("R15");
+            await expect(card.locator(".lookup-item-tile")).toHaveCount(10);
+
+            const firstName = card.locator(".lookup-item-tile").first().locator(".lookup-item-name");
+            await expect(firstName).toHaveText('<img src=x onerror="window.__lookupXss=5"> Pants <b>bold</b>');
+            expect(await firstName.locator("img, script, b").count()).toBe(0);
+            expect(await page.evaluate(() => window.__lookupXss)).toBeUndefined();
+
+            const links = card.locator("a.lookup-item-tile");
+            await expect(links).toHaveCount(9);
+            const hrefs = await links.evaluateAll((nodes) => nodes.map((node) => node.getAttribute("href")));
+            for (const href of hrefs) {
+                expect(href).toMatch(/^https:\/\/www\.roblox\.com\/catalog\/[1-9]\d*$/);
+            }
+
+            const invalidTile = card.locator(".lookup-item-tile", { hasText: "Invalid ID Item" });
+            await expect(invalidTile).toHaveCount(1);
+            expect(await invalidTile.evaluate((node) => node.tagName)).toBe("DIV");
+            expect(await invalidTile.getAttribute("href")).toBeNull();
+
+            const nullThumbTile = card.locator(".lookup-item-tile", { hasText: "Fox Hair Tuff" });
+            await expect(nullThumbTile.locator(".lookup-item-fallback")).toBeVisible();
+            const brokenThumbTile = card.locator(".lookup-item-tile", { hasText: "Broken Thumb" });
+            await expect(brokenThumbTile.locator(".lookup-item-fallback")).toBeVisible({ timeout: 5000 });
+
+            const filter = page.locator("#lookupEquippedFilter");
+            await expect(filter).toBeVisible();
+            await filter.fill("shirt");
+            await expect(card.locator(".lookup-item-tile")).toHaveCount(1);
+            await filter.fill("");
+
+            const gridColumns = await page.evaluate(() => {
+                const grid = document.querySelector(".lookup-equipped-grid");
+                return getComputedStyle(grid).gridTemplateColumns.split(" ").filter(Boolean).length;
+            });
+            expect(gridColumns).toBe(2);
+
+            for (const theme of ["dark", "light", "blue"]) {
+                await page.evaluate((value) => {
+                    const select = document.querySelector("#settingsTheme");
+                    select.value = value;
+                    select.dispatchEvent(new Event("change", { bubbles: true }));
+                }, theme);
+                await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+                const metrics = await page.evaluate(() => {
+                    const grid = document.querySelector(".lookup-equipped-grid");
+                    const tiles = Array.from(document.querySelectorAll(".lookup-item-tile"));
+                    const maxRight = Math.max(...tiles.map((tile) => tile.getBoundingClientRect().right));
+                    return {
+                        scrollWidth: document.documentElement.scrollWidth,
+                        bodyScrollWidth: document.body.scrollWidth,
+                        innerWidth: window.innerWidth,
+                        gridVisible: Boolean(grid),
+                        maxRight
+                    };
+                });
+                expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.innerWidth);
+                expect(metrics.bodyScrollWidth).toBeLessThanOrEqual(metrics.innerWidth);
+                expect(metrics.gridVisible).toBe(true);
+                expect(metrics.maxRight).toBeLessThanOrEqual(metrics.innerWidth);
+            }
+
+            expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
+            expect(consoleErrors).toEqual([]);
+        }, 60000);
+
+        test("equipped unavailable and empty states render on mobile", async ({ page }) => {
+            await installLookupApi(page, {
+                profileById: {
+                    401: lookupProfileFixture({ id: 401, avatarType: null, equipped: null }),
+                    402: lookupProfileFixture({ id: 402, avatarType: "R6", equipped: [] })
+                }
+            });
+
+            await page.goto(BASE, { waitUntil: "domcontentloaded" });
+            await dismissChangelog(page);
+            await openLookupView(page, { mobile: true });
+
+            await page.locator("#lookupInput").fill("401");
+            await page.locator("#lookupButton").click();
+            await expect(page.locator("#lookupProfile")).toBeVisible();
+            const card = page.locator(".lookup-equipped-card");
+            await expect(card.locator(".lookup-card-title")).toHaveText("Equipped Items (—)");
+            await expect(card.locator(".lookup-equipped-empty")).toHaveText("Could not load equipped items.");
+
+            await page.locator("#lookupInput").fill("402");
+            await page.locator("#lookupButton").click();
+            await expect(page.locator("#lookupProfile")).toBeVisible();
+            await expect(card.locator(".lookup-card-title")).toHaveText("Equipped Items (0)");
+            await expect(card.locator(".lookup-avatar-type-pill")).toHaveText("R6");
+            await expect(card.locator(".lookup-equipped-empty")).toHaveText("No equipped items.");
         }, 60000);
     });
 });

@@ -357,6 +357,69 @@ export function isPartialFailure(profile, section) {
     );
 }
 
+const ASSET_ID_RE = /^[1-9]\d{0,19}$/;
+
+export function isValidAssetId(value) {
+    if (typeof value === "number") {
+        return Number.isSafeInteger(value) && value > 0 && ASSET_ID_RE.test(String(value));
+    }
+    return typeof value === "string" && ASSET_ID_RE.test(value);
+}
+
+export function catalogItemUrl(id) {
+    if (!isValidAssetId(id)) {
+        return null;
+    }
+    return `https://www.roblox.com/catalog/${String(id)}`;
+}
+
+export function formatAssetType(value) {
+    let raw = "";
+    if (typeof value === "string") {
+        raw = value;
+    } else if (value && typeof value === "object" && typeof value.name === "string") {
+        raw = value.name;
+    }
+
+    if (!raw) {
+        return "";
+    }
+
+    return raw
+        .replace(/[_-]+/g, " ")
+        .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+        .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+        .replace(/\s+/g, " ")
+        .trim();
+}
+
+export function filterEquipped(items, query) {
+    if (!Array.isArray(items)) {
+        return [];
+    }
+
+    const term = typeof query === "string" ? query.trim().toLowerCase() : "";
+    if (!term) {
+        return items.slice();
+    }
+
+    return items.filter((item) => {
+        if (!item || typeof item !== "object") {
+            return false;
+        }
+
+        const name = typeof item.name === "string" ? item.name.toLowerCase() : "";
+        const formattedType = formatAssetType(item.assetType).toLowerCase();
+        const rawType = typeof item.assetType === "string"
+            ? item.assetType.toLowerCase()
+            : item.assetType && typeof item.assetType === "object" && typeof item.assetType.name === "string"
+                ? item.assetType.name.toLowerCase()
+                : "";
+
+        return name.includes(term) || formattedType.includes(term) || rawType.includes(term);
+    });
+}
+
 export function escapeHTML(value) {
     return String(value).replace(
         /[&<>"']/g,

@@ -42,6 +42,10 @@ import {
     formatJoinedDate,
     formatProfileCount,
     filterGroups,
+    formatAssetType,
+    filterEquipped,
+    isValidAssetId,
+    catalogItemUrl,
     escapeHTML,
     explorerNode,
     disposeMaterialCreator,
@@ -2415,6 +2419,137 @@ function openProfileInExporter(profile) {
     searchButton.click();
 }
 
+function renderLookupEquippedCard(profile) {
+    const equipped = profile.equipped;
+    const avatarType = profile.avatarType === "R6" || profile.avatarType === "R15"
+        ? profile.avatarType
+        : null;
+    const card = makeLookupEl("section", "lookup-card lookup-equipped-card");
+
+    const header = makeLookupEl("div", "lookup-equipped-header");
+    const titleRow = makeLookupEl("div", "lookup-equipped-title-row");
+    const countText = equipped === null || equipped === undefined
+        ? "—"
+        : Array.isArray(equipped) ? String(equipped.length) : "—";
+    titleRow.append(makeLookupEl(
+        "h3",
+        "lookup-card-title",
+        t("lookupEquippedCount", { count: countText })
+    ));
+    if (avatarType) {
+        titleRow.append(makeLookupEl("span", "lookup-avatar-type-pill", avatarType));
+    }
+    header.append(titleRow);
+    card.append(header);
+
+    if (equipped === null || equipped === undefined) {
+        card.append(makeLookupEl("div", "lookup-equipped-empty", t("lookupEquippedUnavailable")));
+        return card;
+    }
+
+    if (!Array.isArray(equipped) || equipped.length === 0) {
+        card.append(makeLookupEl("div", "lookup-equipped-empty", t("lookupEquippedEmpty")));
+        return card;
+    }
+
+    let filterInput = null;
+    if (equipped.length > 8) {
+        const filterWrap = makeLookupEl("div", "lookup-equipped-filter");
+        filterInput = document.createElement("input");
+        filterInput.type = "search";
+        filterInput.id = "lookupEquippedFilter";
+        filterInput.placeholder = t("lookupEquippedFilterPlaceholder");
+        filterInput.setAttribute("aria-label", t("lookupEquippedFilterPlaceholder"));
+        filterInput.autocomplete = "off";
+        filterWrap.append(filterInput);
+        card.append(filterWrap);
+    }
+
+    const grid = makeLookupEl("div", "lookup-equipped-grid");
+    grid.id = "lookupEquippedGrid";
+
+    const renderTiles = (query = "") => {
+        grid.replaceChildren();
+        const filtered = filterEquipped(equipped, query);
+        if (!filtered.length) {
+            grid.append(makeLookupEl(
+                "div",
+                "lookup-equipped-empty lookup-equipped-no-matches",
+                t("lookupEquippedNoMatches")
+            ));
+            return;
+        }
+
+        for (const item of filtered) {
+            if (!item || typeof item !== "object") {
+                continue;
+            }
+
+            const catalogUrl = catalogItemUrl(item.id);
+            const tile = makeLookupEl(catalogUrl ? "a" : "div", "lookup-item-tile");
+            if (catalogUrl) {
+                tile.href = catalogUrl;
+                tile.target = "_blank";
+                tile.rel = "noopener noreferrer";
+            }
+            if (isValidAssetId(item.id)) {
+                tile.dataset.assetId = String(item.id);
+            }
+
+            const thumb = makeLookupEl("div", "lookup-item-thumb");
+            const fallback = makeLookupEl("div", "lookup-item-fallback");
+            fallback.setAttribute("aria-label", t("lookupEquippedNoThumbnail"));
+            fallback.title = t("lookupEquippedNoThumbnail");
+            const fallbackGlyph = makeLookupEl("span", "lookup-item-fallback-glyph", "▣");
+            fallbackGlyph.setAttribute("aria-hidden", "true");
+            fallback.append(fallbackGlyph);
+
+            const nameText = typeof item.name === "string" && item.name.trim()
+                ? item.name
+                : t("lookupEquippedUnknownName");
+
+            if (typeof item.thumbnailUrl === "string" && /^https:\/\//i.test(item.thumbnailUrl)) {
+                const img = document.createElement("img");
+                img.alt = t("lookupEquippedThumbAlt", { name: nameText });
+                img.loading = "lazy";
+                img.decoding = "async";
+                img.referrerPolicy = "no-referrer";
+                img.addEventListener("error", () => {
+                    img.remove();
+                    if (!thumb.querySelector(".lookup-item-fallback")) {
+                        thumb.append(fallback);
+                    }
+                });
+                img.src = item.thumbnailUrl;
+                thumb.append(img);
+            } else {
+                thumb.append(fallback);
+            }
+            tile.append(thumb);
+
+            const body = makeLookupEl("div", "lookup-item-body");
+            const nameEl = makeLookupEl("div", "lookup-item-name", nameText);
+            nameEl.title = nameText;
+            body.append(nameEl);
+
+            const typeLabel = formatAssetType(item.assetType) || t("lookupAssetTypeUnknown");
+            const typePill = makeLookupEl("span", "lookup-item-type", typeLabel);
+            typePill.title = typeLabel;
+            body.append(typePill);
+
+            tile.append(body);
+            grid.append(tile);
+        }
+    };
+
+    renderTiles("");
+    if (filterInput) {
+        filterInput.addEventListener("input", () => renderTiles(filterInput.value));
+    }
+    card.append(grid);
+    return card;
+}
+
 function renderLookupProfile(profile) {
     if (lookupCopyTimer) {
         clearTimeout(lookupCopyTimer);
@@ -2531,6 +2666,9 @@ function renderLookupProfile(profile) {
     );
     bioCard.append(bioText);
     lookupProfileEl.append(bioCard);
+
+    // Currently wearing / equipped items card
+    lookupProfileEl.append(renderLookupEquippedCard(profile));
 
     // Groups & roles card
     const groupsCard = makeLookupEl("section", "lookup-card lookup-groups-card");

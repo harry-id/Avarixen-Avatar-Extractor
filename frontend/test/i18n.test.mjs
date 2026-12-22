@@ -119,6 +119,15 @@ test("User Lookup strings are localized in English and Indonesian", () => {
     assert.equal(t("lookupGroupsCount", { count: 3 }), "Groups (3)");
     assert.equal(t("lookupMembersCount", { count: "1,234" }), "1,234 members");
     assert.equal(t("lookupRankLabel", { rank: 255 }), "Rank 255");
+    assert.equal(t("lookupEquippedCount", { count: 10 }), "Equipped Items (10)");
+    assert.equal(t("lookupEquippedUnavailable"), "Could not load equipped items.");
+    assert.equal(t("lookupEquippedEmpty"), "No equipped items.");
+    assert.equal(t("lookupEquippedNoMatches"), "No equipped items match your filter.");
+    assert.equal(t("lookupEquippedFilterPlaceholder"), "Filter items or categories...");
+    assert.equal(t("lookupEquippedNoThumbnail"), "No thumbnail");
+    assert.equal(t("lookupEquippedUnknownName"), "Unknown item");
+    assert.equal(t("lookupEquippedThumbAlt", { name: "Hat" }), "Hat thumbnail");
+    assert.equal(t("lookupAssetTypeUnknown"), "Item");
 
     setLang("id");
     assert.equal(t("lookupSearchButton"), "Cari Pengguna");
@@ -133,5 +142,14 @@ test("User Lookup strings are localized in English and Indonesian", () => {
     assert.equal(t("lookupNotFound"), "Akun Roblox tidak ditemukan.");
     assert.equal(t("lookupRateLimited"), "Terlalu banyak permintaan. Tunggu sebentar lalu coba lagi.");
     assert.equal(t("lookupOffline"), "API sedang offline. Coba lagi sesaat lagi.");
+    assert.equal(t("lookupEquippedCount", { count: 10 }), "Item yang Dipakai (10)");
+    assert.equal(t("lookupEquippedUnavailable"), "Tidak dapat memuat item yang dipakai.");
+    assert.equal(t("lookupEquippedEmpty"), "Tidak ada item yang dipakai.");
+    assert.equal(t("lookupEquippedNoMatches"), "Tidak ada item yang cocok dengan filter.");
+    assert.equal(t("lookupEquippedFilterPlaceholder"), "Filter item atau kategori...");
+    assert.equal(t("lookupEquippedNoThumbnail"), "Tidak ada thumbnail");
+    assert.equal(t("lookupEquippedUnknownName"), "Item tidak dikenal");
+    assert.equal(t("lookupEquippedThumbAlt", { name: "Hat" }), "Thumbnail Hat");
+    assert.equal(t("lookupAssetTypeUnknown"), "Item");
     setLang("en");
 });
