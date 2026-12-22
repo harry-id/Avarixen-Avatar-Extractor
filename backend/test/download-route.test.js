@@ -331,6 +331,65 @@ test("cache-first returns the cache within the window, re-downloads after", asyn
     }
 });
 
+test("cache-first preserves rig metadata and touches entry mtime", async () => {
+    await fs.rm(USER_DIR, { recursive: true, force: true });
+    await fs.mkdir(USER_DIR, { recursive: true });
+
+    const r6Names = ["Head", "Torso", "Left Arm", "Right Arm", "Left Leg", "Right Leg"];
+    const lines = ["mtllib avatar.mtl"];
+    r6Names.forEach((name, i) => {
+        const base = i * 3 + 1;
+        lines.push(
+            `g ${name}`,
+            `v 0 ${i} 0`,
+            `v 1 ${i} 0`,
+            `v 0 ${i + 1} 0`,
+            `f ${base} ${base + 1} ${base + 2}`
+        );
+    });
+    await fs.writeFile(path.join(USER_DIR, "avatar.obj"), lines.join("\n") + "\n");
+    await fs.writeFile(path.join(USER_DIR, "avatar.mtl"), "newmtl cloth\nKd 1 1 1\n");
+    await fs.writeFile(
+        path.join(USER_DIR, "avatar.json"),
+        JSON.stringify({
+            userId: USER_ID,
+            playerAvatarType: "R6",
+            assets: [{ assetType: { id: 68, name: "SweaterAccessory" } }]
+        })
+    );
+
+    const oldTime = new Date(Date.now() - 60 * 60 * 1000);
+    await fs.utimes(USER_DIR, oldTime, oldTime);
+    let upstreamCalls = 0;
+
+    try {
+        await withServer({
+            downloadsCacheFirstMs: 600000,
+            fetchWithTimeout: async () => {
+                upstreamCalls += 1;
+                throw new Error("upstream must not be called on a cache hit");
+            }
+        }, async (base) => {
+            const result = await getJson(`${base}/api/roblox/download/${USER_ID}`);
+            assert.equal(result.status, 200);
+            assert.equal(result.body.success, true);
+            assert.equal(upstreamCalls, 0, "served from cache");
+            assert.equal(result.body.rigType, "R6");
+            assert.ok(result.body.compatibility, "compatibility is preserved");
+            assert.equal(result.body.compatibility.status, "compatible");
+            assert.equal(result.body.compatibility.hasLayeredClothing, true);
+        });
+
+        const stat = await fs.stat(USER_DIR);
+        assert.ok(
+            stat.mtimeMs > oldTime.getTime() + 1000,
+            "cache hit refreshes the entry directory mtime"
+        );
+    } finally {
+        await fs.rm(USER_DIR, { recursive: true, force: true });
+    }
+});
+
 test("a failed re-download leaves the previous cache intact", async () => {
     await fs.mkdir(USER_DIR, { recursive: true });
     await fs.writeFile(path.join(USER_DIR, "avatar.obj"), "OLD-CACHE");

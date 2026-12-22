@@ -13,7 +13,7 @@ const {
 const { withUserLock, isUserLocked } = require("./user-lock");
 const { createAdmissionLimiter } = require("./admission-limiter");
 const { parseNonNegativeNumber, parsePositiveNumber } = require("./config");
-const { sweepDownloads, entrySize, getAvailableBytes, isOldBackupOfMissingOutput } = require("./downloads-cleanup");
+const { sweepDownloads, entrySize, getAvailableBytes, isOldBackupOfMissingOutput, touchEntry } = require("./downloads-cleanup");
 const { version: APP_VERSION } = require("./package.json");
 
 const DEFAULT_MAX_CONCURRENT_DOWNLOADS = 2;
@@ -829,6 +829,15 @@ async function readCachedResult(downloadsRoot, userId) {
     } catch {
         // avatar.json is optional
     }
+    // Recompute the same rig metadata a fresh download returns so cache-first
+    // responses keep the rig badge and layered-clothing auto-bend signal.
+    try {
+        const info = getPartInfo(dir, { hint: robloxType || undefined });
+        rigType = info.rigType || null;
+        compatibility = info.compatibility || null;
+    } catch {
+        // Corrupt/partial cache still serves files with unknown rig metadata.
+    }
     return {
         textureCount: textureFiles.length,
         files: [
@@ -1325,6 +1334,7 @@ module.exports = function (app, options = {}) {
         if (await isCacheFresh(downloadsRoot, userId, downloadsCacheFirstMs)) {
             const cached = await readCachedResult(downloadsRoot, userId);
             if (cached) {
+                await touchEntry(path.join(downloadsRoot, userId));
                 return sendDownloadSuccess(res, lang, cached);
             }
         }
@@ -1381,6 +1391,7 @@ module.exports.readResponseLimited = readResponseLimited;
 module.exports.fetchAssetResponse = fetchAssetResponse;
 module.exports.decompress = decompress;
 module.exports.decompressStream = decompressStream;
+module.exports.readCachedResult = readCachedResult;
 module.exports.isValidAssetHash = isValidAssetHash;
 module.exports.recoverDownloads = recoverDownloads;
 module.exports.DownloadTooLargeError = DownloadTooLargeError;
