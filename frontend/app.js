@@ -853,6 +853,11 @@ const frontLight = new THREE.DirectionalLight(0xffffff, 0.8);
 frontLight.position.set(0, 5, 10);
 scene.add(frontLight);
 
+// Back/top rim light to keep silhouettes and shaded edges readable.
+const rimLight = new THREE.DirectionalLight(0xffffff, 0.45);
+rimLight.position.set(-6, 5, -6);
+scene.add(rimLight);
+
 
 let currentModel = null;
 let currentUserId = null;
@@ -1496,6 +1501,64 @@ if (new URLSearchParams(location.search).has("debug")) {
             memory: () => ({
                 geometries: renderer.info.memory.geometries,
                 textures: renderer.info.memory.textures
+            }),
+            lights: () => scene.children
+                .filter((child) => child.isLight)
+                .map((lightSource) => ({
+                    type: lightSource.type,
+                    intensity: lightSource.intensity,
+                    color: lightSource.color
+                        ? `#${lightSource.color.getHexString()}`
+                        : null,
+                    visible: lightSource.visible,
+                    position: lightSource.position
+                        ? [lightSource.position.x, lightSource.position.y, lightSource.position.z]
+                        : null
+                })),
+            materials: () => {
+                const found = [];
+                const seen = new Set();
+                if (currentModel) {
+                    currentModel.traverse((child) => {
+                        if (!child.isMesh) {
+                            return;
+                        }
+                        const list = Array.isArray(child.material)
+                            ? child.material
+                            : [child.material];
+                        for (const material of list) {
+                            if (!material || seen.has(material.uuid)) {
+                                continue;
+                            }
+                            seen.add(material.uuid);
+                            found.push({
+                                type: material.type,
+                                color: material.color
+                                    ? `#${material.color.getHexString()}`
+                                    : null,
+                                map: Boolean(material.map),
+                                mapHasImage: Boolean(material.map && material.map.image),
+                                mapComplete: Boolean(
+                                    material.map && material.map.image && material.map.image.complete
+                                ),
+                                mapColorSpace: material.map && material.map.colorSpace
+                                    ? material.map.colorSpace
+                                    : null,
+                                side: material.side,
+                                transparent: Boolean(material.transparent),
+                                opacity: material.opacity,
+                                vertexColors: Boolean(material.vertexColors)
+                            });
+                        }
+                    });
+                }
+                return found;
+            },
+            renderer: () => ({
+                toneMapping: renderer.toneMapping,
+                toneMappingExposure: renderer.toneMappingExposure,
+                outputColorSpace: renderer.outputColorSpace,
+                environment: scene.environment ? true : false
             })
         }
     });

@@ -13,7 +13,7 @@ const CONTENT_SECURITY_POLICY = [
     "default-src 'self'",
     "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net",
     "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data: blob: https:",
+    "img-src 'self' data: blob: https: http://localhost:* http://127.0.0.1:*",
     "font-src 'self' data:",
     "connect-src 'self' https: http://localhost:* http://127.0.0.1:*",
     "object-src 'none'",

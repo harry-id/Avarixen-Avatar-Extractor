@@ -926,6 +926,7 @@ test.describe("batch 4 regressions", () => {
         expect(res.status()).toBe(200);
         const csp = res.headers()["content-security-policy"] || "";
         expect(csp).toContain("script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net");
+        expect(csp).toContain("img-src 'self' data: blob: https: http://localhost:* http://127.0.0.1:*");
         expect(csp).toContain("connect-src 'self' https: http://localhost:* http://127.0.0.1:*");
 
         // Wait for module imports from jsDelivr to execute.
@@ -1305,5 +1306,125 @@ test.describe("batch 5 regressions", () => {
         expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
         expect(consoleErrors).toEqual([]);
     }, 45000);
+});
+
+// ---- Batch 6 regression coverage: preview textures/lights + split button ----
+
+function assertValidLights(lights) {
+    const types = lights.map((light) => light.type);
+    expect(types).toContain("AmbientLight");
+    expect(types).toContain("HemisphereLight");
+    expect(types.filter((type) => type === "DirectionalLight").length).toBeGreaterThanOrEqual(3);
+    for (const light of lights) {
+        expect(light.visible).toBe(true);
+        expect(light.intensity).toBeGreaterThan(0);
+        expect(light.color).toMatch(/^#[0-9a-f]{6}$/);
+        expect(light.color).not.toBe("#000000");
+    }
+}
+
+test.describe("batch 6 regressions", () => {
+    test("textured loopback avatar loads with valid lights/materials across all themes", async ({ page }) => {
+        await page.addInitScript(() => {
+            window.__AAE_BACKEND_URL__ = "http://127.0.0.1:3000";
+            window.__cspViolations = [];
+            document.addEventListener("securitypolicyviolation", (event) => {
+                window.__cspViolations.push({
+                    directive: event.violatedDirective,
+                    blockedURI: event.blockedURI
+                });
+            });
+        });
+        const consoleErrors = [];
+        const failedRequests = [];
+        const textureResponses = [];
+        page.on("console", (msg) => {
+            if (msg.type() === "error" && !isApiError(msg.text())) {
+                consoleErrors.push(msg.text());
+            }
+        });
+        page.on("requestfailed", (req) => {
+            failedRequests.push({ url: req.url(), failure: req.failure()?.errorText });
+        });
+        page.on("response", (res) => {
+            if (/\/texture\d+\.png$/i.test(res.url())) {
+                textureResponses.push({ url: res.url(), status: res.status() });
+            }
+        });
+
+        await installMockApi(page, {
+            mtl: "newmtl cloth\nKd 1 1 1\nmap_Kd texture1.png\n"
+        });
+        const res = await page.goto(`${BASE}/?debug=1`, { waitUntil: "domcontentloaded" });
+        const csp = res.headers()["content-security-policy"] || "";
+        expect(csp).toContain("img-src 'self' data: blob: https: http://localhost:* http://127.0.0.1:*");
+        expect(csp).toContain("connect-src 'self' https: http://localhost:* http://127.0.0.1:*");
+
+        await dismissChangelog(page);
+        assertValidLights(await page.evaluate(() => window.__AAE_DEBUG__.lights()));
+        await searchFor(page, "model");
+        await expect(page.locator("#status")).toContainText("3D model loaded successfully!");
+        expect(await page.evaluate(() => window.__AAE_WEBGL_UNAVAILABLE__)).toBe(false);
+        const canvasInfo = await page.evaluate(() => {
+            const canvas = document.querySelector("#viewer canvas");
+            return canvas ? { width: canvas.width, height: canvas.height } : null;
+        });
+        expect(canvasInfo).toBeTruthy();
+        expect(canvasInfo.width).toBeGreaterThan(0);
+        expect(canvasInfo.height).toBeGreaterThan(0);
+        expect(textureResponses.some((entry) => entry.status === 200)).toBe(true);
+
+        const sceneInfo = await page.evaluate(() => ({
+            state: window.__AAE_DEBUG__.state(),
+            memory: window.__AAE_DEBUG__.memory(),
+            lights: window.__AAE_DEBUG__.lights(),
+            materials: window.__AAE_DEBUG__.materials(),
+            renderer: window.__AAE_DEBUG__.renderer()
+        }));
+        expect(sceneInfo.state.modelLoaded).toBe(true);
+        expect(sceneInfo.memory.textures).toBeGreaterThan(0);
+        expect(sceneInfo.materials.length).toBeGreaterThan(0);
+        for (const material of sceneInfo.materials) {
+            expect(material.color).toBe("#ffffff");
+            expect(material.map).toBe(true);
+            expect(material.mapHasImage).toBe(true);
+            expect(material.mapColorSpace).toBe("srgb");
+            expect(material.opacity).toBe(1);
+        }
+        assertValidLights(sceneInfo.lights);
+        expect(sceneInfo.renderer.toneMappingExposure).toBeGreaterThan(0);
+        expect(sceneInfo.renderer.outputColorSpace).toBe("srgb");
+        expect(sceneInfo.renderer.environment).toBe(false);
+
+        const themes = {
+            dark: { sceneBackground: "#09090b", gridCenter: "#3f3f46", gridColor: "#27272a" },
+            light: { sceneBackground: "#0f172a", gridCenter: "#64748b", gridColor: "#334155" },
+            blue: { sceneBackground: "#0b1220", gridCenter: "#35527c", gridColor: "#1e3354" }
+        };
+        for (const [theme, expected] of Object.entries(themes)) {
+            await page.evaluate((value) => {
+                const select = document.querySelector("#settingsTheme");
+                select.value = value;
+                select.dispatchEvent(new Event("change", { bubbles: true }));
+            }, theme);
+            const afterTheme = await page.evaluate(() => ({
+                state: window.__AAE_DEBUG__.state(),
+                memory: window.__AAE_DEBUG__.memory(),
+                lights: window.__AAE_DEBUG__.lights(),
+                materials: window.__AAE_DEBUG__.materials()
+            }));
+            expect(afterTheme.state.sceneBackground).toBe(expected.sceneBackground);
+            expect(afterTheme.state.gridCenter).toBe(expected.gridCenter);
+            expect(afterTheme.state.gridColor).toBe(expected.gridColor);
+            assertValidLights(afterTheme.lights);
+            expect(afterTheme.memory.textures).toBeGreaterThan(0);
+            expect(afterTheme.materials.every((material) => material.mapHasImage)).toBe(true);
+        }
+
+        expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
+        expect(consoleErrors).toEqual([]);
+        expect(failedRequests).toEqual([]);
+    }, 60000);
+
 });
 

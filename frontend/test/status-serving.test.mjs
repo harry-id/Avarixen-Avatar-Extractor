@@ -86,6 +86,7 @@ test("frontend serving exposes the extracted frontend modules and keeps the UI r
         const csp = rootRes.headers.get("content-security-policy") || "";
         assert.match(csp, /default-src 'self'/);
         assert.match(csp, /script-src 'self' 'unsafe-inline' https:\/\/cdn\.jsdelivr\.net/);
+        assert.match(csp, /img-src 'self' data: blob: https: http:\/\/localhost:\* http:\/\/127\.0\.0\.1:\*/);
         assert.match(csp, /connect-src 'self' https: http:\/\/localhost:\* http:\/\/127\.0\.0\.1:\*/);
 
         const cssRes = await fetch(`${BASE}/styles.css`);
