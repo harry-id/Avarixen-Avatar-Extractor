@@ -606,12 +606,12 @@ async function enforceCacheQuota(downloadsRoot, outputDir, maxBytes, minAgeMs = 
     }
 
     return withCacheQuotaLock(async () => {
-        const oldSize = entrySize(outputDir);
+        const oldSize = await entrySize(outputDir);
 
         // Evict unlocked old entries first; the current user is locked by
         // withUserLock, so its old output and staging directory are preserved.
         // Entries younger than minAgeMs are protected (recently used).
-        sweepDownloads(downloadsRoot, Number.POSITIVE_INFINITY, Date.now(), {
+        await sweepDownloads(downloadsRoot, Number.POSITIVE_INFINITY, Date.now(), {
             maxBytes,
             minAgeMs,
             shouldSkip: (fullPath, name) => {
@@ -625,7 +625,7 @@ async function enforceCacheQuota(downloadsRoot, outputDir, maxBytes, minAgeMs = 
             }
         });
 
-        const total = entrySize(downloadsRoot);
+        const total = await entrySize(downloadsRoot);
         const committed = total - oldSize;
 
         // If the protected (young) entries alone keep the cache over quota, the

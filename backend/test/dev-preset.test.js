@@ -94,7 +94,7 @@ test("isLoopbackHost recognizes loopback and rejects non-loopback", () => {
     assert.equal(isLoopbackHost("example.com"), false);
 });
 
-test("development preset: an avatar older than the TTL survives a sweep", () => {
+test("development preset: an avatar older than the TTL survives a sweep", async () => {
     // In development the preset disables the age sweep (DOWNLOADS_TTL_HOURS=0).
     const env = { NODE_ENV: "development" };
     applyDevPreset(env);
@@ -110,7 +110,7 @@ test("development preset: an avatar older than the TTL survives a sweep", () => 
         const old = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
         fs.utimesSync(full, old, old);
 
-        const result = sweepDownloads(dir, maxAgeMs, Date.now());
+        const result = await sweepDownloads(dir, maxAgeMs, Date.now());
         assert.equal(result.removed, 0, "age sweep disabled in development");
         assert.equal(fs.existsSync(full), true, "old avatar survives");
     } finally {

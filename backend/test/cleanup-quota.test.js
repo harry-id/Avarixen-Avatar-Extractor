@@ -18,14 +18,14 @@ function makeEntry(dir, name, contents, ageMs) {
     return full;
 }
 
-test("sweepDownloads enforces a byte quota oldest-first", () => {
+test("sweepDownloads enforces a byte quota oldest-first", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aae-cache-"));
 
     try {
         const oldDir = makeEntry(dir, "1", "x".repeat(200), 10_000);
         const newDir = makeEntry(dir, "2", "y".repeat(200), 1_000);
 
-        const result = sweepDownloads(dir, 24 * 60 * 60 * 1000, Date.now(), {
+        const result = await sweepDownloads(dir, 24 * 60 * 60 * 1000, Date.now(), {
             maxBytes: 250
         });
 
@@ -38,14 +38,14 @@ test("sweepDownloads enforces a byte quota oldest-first", () => {
     }
 });
 
-test("sweepDownloads skips entries that are actively in use", () => {
+test("sweepDownloads skips entries that are actively in use", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aae-cache-"));
 
     try {
         const active = makeEntry(dir, "42", "active", 10_000);
         const idle = makeEntry(dir, "43", "idle", 10_000);
 
-        const result = sweepDownloads(dir, 1, Date.now(), {
+        const result = await sweepDownloads(dir, 1, Date.now(), {
             shouldSkip: (_full, name) => name === "42"
         });
 
@@ -57,14 +57,14 @@ test("sweepDownloads skips entries that are actively in use", () => {
     }
 });
 
-test("sweepDownloads discards everything with a negative TTL (server clamps this)", () => {
+test("sweepDownloads discards everything with a negative TTL (server clamps this)", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aae-cache-"));
 
     try {
         makeEntry(dir, "1", "x", 1000);
         makeEntry(dir, "2", "y", 1000);
 
-        const result = sweepDownloads(dir, -1, Date.now());
+        const result = await sweepDownloads(dir, -1, Date.now());
         assert.equal(result.removed, 2);
         assert.deepEqual(fs.readdirSync(dir), []);
     } finally {
@@ -72,7 +72,7 @@ test("sweepDownloads discards everything with a negative TTL (server clamps this
     }
 });
 
-test("sweepDownloads protects entries younger than minAgeMs from quota eviction", () => {
+test("sweepDownloads protects entries younger than minAgeMs from quota eviction", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aae-cache-"));
 
     try {
@@ -80,7 +80,7 @@ test("sweepDownloads protects entries younger than minAgeMs from quota eviction"
         const youngDir = makeEntry(dir, "1", "y".repeat(200), 1_000);
         const oldDir = makeEntry(dir, "2", "x".repeat(200), 10_000);
 
-        const result = sweepDownloads(dir, 24 * 60 * 60 * 1000, Date.now(), {
+        const result = await sweepDownloads(dir, 24 * 60 * 60 * 1000, Date.now(), {
             maxBytes: 250,
             minAgeMs: 5_000
         });
@@ -107,7 +107,7 @@ test("ttlToMaxAgeMs: 0 disables the age sweep, positive converts to ms", () => {
     assert.equal(ttlToMaxAgeMs("nope"), 24 * 60 * 60 * 1000);
 });
 
-test("sweepDownloads with an infinite maxAge (TTL disabled) removes nothing by age", () => {
+test("sweepDownloads with an infinite maxAge (TTL disabled) removes nothing by age", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aae-cache-"));
 
     try {
@@ -115,7 +115,7 @@ test("sweepDownloads with an infinite maxAge (TTL disabled) removes nothing by a
         makeEntry(dir, "2", "y", 10_000);
 
         // ttlToMaxAgeMs(0) => Infinity: even very old entries are kept.
-        const result = sweepDownloads(dir, ttlToMaxAgeMs(0), Date.now());
+        const result = await sweepDownloads(dir, ttlToMaxAgeMs(0), Date.now());
         assert.equal(result.removed, 0);
         assert.deepEqual(fs.readdirSync(dir).sort(), ["1", "2"]);
     } finally {
