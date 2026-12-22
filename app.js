@@ -14,13 +14,26 @@ import { OBJLoader } from
     "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/loaders/OBJLoader.js";
 
 import { FORMAT_OPTION_SUPPORT } from "./format-support.mjs";
-import { sanitizeExportName, resolveAssetFiles, objMtlFileNames, zipEntryName, expandFilenameTemplate } from "./naming.mjs";
+import {
+    snapshotExportIdentity,
+    resolveExportFileStem,
+    resolveExportDownloadName,
+    resolveAssetFiles,
+    objMtlFileNames,
+    zipEntryName
+} from "./naming.mjs";
 import { buildConversionParams, compatibilityHasLayeredClothing } from "./convert-params.mjs";
 import {
     resolveApiBaseUrl,
-    cameraPositionForPreset
+    normalizeAccent,
+    ACCENT_DEFAULT,
+    cameraPositionForPreset,
+    escapeHTML,
+    explorerNode,
+    disposeMaterialCreator,
+    disposeObject
 } from "./ui-helpers.mjs";
-import { isStatusBusyKey, isStatusErrorKey } from "./status.mjs";
+import { isStatusBusyKey, isStatusErrorKey, isStatusSuccessKey, isIdleStatusKey } from "./status.mjs";
 import { getCurrentLang, setLang, t } from "./i18n.mjs";
 
 if (window.__AAE_WEBGL_UNAVAILABLE__) {
@@ -46,6 +59,10 @@ function setLanguage(lang) {
 
     document.querySelectorAll("[data-i18n-title]").forEach((el) => {
         el.title = t(el.dataset.i18nTitle);
+    });
+
+    document.querySelectorAll("[data-i18n-aria-label]").forEach((el) => {
+        el.setAttribute("aria-label", t(el.dataset.i18nAriaLabel));
     });
 
     const searchInputEl = document.getElementById("searchInput");
@@ -127,7 +144,7 @@ function renderStatus() {
     // stray animation frame can't wipe it out.
     if (currentStatusRaw) {
         status.textContent = currentStatusRaw.message;
-        status.classList.remove("is-busy", "is-waiting");
+        status.classList.remove("is-busy", "is-waiting", "is-success");
         status.classList.toggle("is-error", currentStatusRaw.isError);
         return;
     }
@@ -135,16 +152,19 @@ function renderStatus() {
     const key = currentStatusKey;
     if (!key) {
         status.textContent = "";
-        status.classList.remove("is-error", "is-busy", "is-waiting");
+        status.classList.remove("is-error", "is-busy", "is-waiting", "is-success");
         return;
     }
 
     const base = t(key, currentStatusParams || {});
     const busy = isStatusBusyKey(key);
+    const error = isStatusErrorKey(key);
+    const success = isStatusSuccessKey(key);
 
-    status.classList.toggle("is-error", isStatusErrorKey(key));
+    status.classList.toggle("is-error", error);
     status.classList.toggle("is-busy", busy);
-    status.classList.toggle("is-waiting", !busy && !isStatusErrorKey(key));
+    status.classList.toggle("is-waiting", !busy && !error && !success);
+    status.classList.toggle("is-success", success);
 
     if (busy) {
         const frame = STATUS_SPINNER_FRAMES[statusSpinnerIndex];
@@ -179,7 +199,7 @@ function setStatusRaw(message, { isError = true } = {}) {
     currentStatusKey = null;
     currentStatusParams = {};
     currentStatusRaw = { message: message || "", isError };
-    status.classList.remove("is-busy", "is-waiting");
+    status.classList.remove("is-busy", "is-waiting", "is-success");
     status.classList.toggle("is-error", isError);
     status.textContent = message || "";
 }
@@ -309,6 +329,7 @@ const apiStatusEl = document.getElementById("apiStatus");
 const apiStatusText = document.getElementById("apiStatusText");
 let apiStatusState = null;
 let apiVersion = null;
+let apiStatusRequestSeq = 0;
 
 function renderApiStatus(state) {
     apiStatusState = state;
@@ -361,7 +382,8 @@ function setStatusError(error) {
     }
 }
 
-async function checkApiStatus() {
+async function checkApiStatus({ notify = false } = {}) {
+    const seq = ++apiStatusRequestSeq;
     try {
         const healthSignal =
             typeof AbortSignal !== "undefined" &&
@@ -372,18 +394,43 @@ async function checkApiStatus() {
             cache: "no-store",
             signal: healthSignal
         });
+        if (seq !== apiStatusRequestSeq) {
+            return;
+        }
         if (!resp.ok) throw new Error("bad status");
+        const contentType = resp.headers && typeof resp.headers.get === "function"
+            ? (resp.headers.get("content-type") || "")
+            : "";
+        if (!contentType.toLowerCase().includes("application/json")) {
+            throw new Error("health check did not return JSON");
+        }
         const health = await resp.json().catch(() => null);
+        if (seq !== apiStatusRequestSeq) {
+            return;
+        }
         apiVersion = health && typeof health.version === "string" ? health.version : null;
         renderApiStatus("online");
+        if (notify) {
+            showToast(
+                "success",
+                t("toastApiHealthOk", { version: apiVersion || "?" })
+            );
+        }
         // Clear a stale "API Offline" message once the API is back.
         if (currentStatusKey === "apiOffline") {
             setStatus(currentUserId ? "statusLoaded" : "statusWaiting");
         }
     } catch {
+        if (seq !== apiStatusRequestSeq) {
+            return;
+        }
         renderApiStatus("offline");
-        // Surface "API Offline" unless an operation is in progress.
-        if (!currentStatusKey || isStatusErrorKey(currentStatusKey) || currentStatusKey === "statusWaiting" || currentStatusKey === "statusLoaded") {
+        if (notify) {
+            showToast("warning", t("toastApiHealthFailed"));
+        }
+        // Surface "API Offline" only when idle; never overwrite an active
+        // download/convert operation or its specific error message.
+        if (isIdleStatusKey(currentStatusKey)) {
             setStatus("apiOffline");
         }
     }
@@ -414,10 +461,24 @@ const downloadToggle =
 const downloadDropdown =
     document.getElementById("downloadDropdown");
 
+const downloadSplitButton =
+    downloadButton.closest(".split-button");
+
 const dropdownItems =
     document.querySelectorAll(".dropdown-item");
 
 let selectedFormat = "obj";
+let modelReady = false;
+
+// The Download split button stays neutral until a model is fully loaded and
+// both halves are enabled; disabled/loading/cleared states remain neutral.
+function refreshDownloadReadyState() {
+    if (!downloadSplitButton) {
+        return;
+    }
+    const ready = modelReady && !downloadButton.disabled && !downloadToggle.disabled;
+    downloadSplitButton.classList.toggle("is-ready", ready);
+}
 
 const DOWNLOAD_LABEL_KEYS = {
     obj: "downloadObj",
@@ -443,6 +504,7 @@ function refreshControls() {
     if (reloadButton) {
         reloadButton.disabled = !hasAvatar;
     }
+    refreshDownloadReadyState();
 }
 
 function setSelectedFormat(format) {
@@ -560,7 +622,38 @@ const reloadButton =
 
 const scene = new THREE.Scene();
 
-scene.background = new THREE.Color(0x09090b);
+function readThemeToken(name, fallback) {
+    try {
+        const value = getComputedStyle(document.documentElement)
+            .getPropertyValue(name)
+            .trim();
+        return value || fallback;
+    } catch {
+        return fallback;
+    }
+}
+
+let viewerGridCenter = "";
+let viewerGridColor = "";
+let viewerGridOpacity = 0.45;
+
+function createGridHelper() {
+    viewerGridCenter = readThemeToken("--aae-viewer-grid-center", "#3f3f46");
+    viewerGridColor = readThemeToken("--aae-viewer-grid", "#27272a");
+    const opacity = Number(readThemeToken("--aae-viewer-grid-opacity", "0.45"));
+    viewerGridOpacity = Number.isFinite(opacity) ? opacity : 0.45;
+    const center = new THREE.Color(viewerGridCenter).getHex();
+    const grid = new THREE.Color(viewerGridColor).getHex();
+    const helper = new THREE.GridHelper(24, 24, center, grid);
+    helper.material.transparent = true;
+    helper.material.opacity = viewerGridOpacity;
+    return helper;
+}
+
+const initialViewerBg = readThemeToken("--aae-viewer-bg", "#09090b");
+scene.background = new THREE.Color(initialViewerBg);
+let viewerBoxColor = readThemeToken("--aae-viewer-box", "#e4e4e7");
+let viewerHighlightColor = readThemeToken("--aae-viewer-highlight", "#fde047");
 
 
 const initialViewerWidth = viewer.clientWidth || window.innerWidth || 800;
@@ -598,7 +691,11 @@ let preLossStatus = null;
 renderer.domElement.addEventListener("webglcontextlost", (event) => {
     // Allow the browser to fire webglcontextrestored.
     event.preventDefault();
-    preLossStatus = { key: currentStatusKey, raw: currentStatusRaw };
+    preLossStatus = {
+        key: currentStatusKey,
+        params: currentStatusParams,
+        raw: currentStatusRaw ? { ...currentStatusRaw } : null
+    };
     setStatusRaw(t("webglContextLost"), { isError: true });
 });
 renderer.domElement.addEventListener("webglcontextrestored", () => {
@@ -606,7 +703,7 @@ renderer.domElement.addEventListener("webglcontextrestored", () => {
         if (preLossStatus.raw) {
             setStatusRaw(preLossStatus.raw.message, { isError: preLossStatus.raw.isError });
         } else if (preLossStatus.key) {
-            setStatus(preLossStatus.key);
+            setStatus(preLossStatus.key, preLossStatus.params || {});
         }
         preLossStatus = null;
     }
@@ -621,9 +718,7 @@ const controls = new OrbitControls(
 controls.enableDamping = true;
 
 // Ground grid aligned with the centered model's feet (repositioned on load).
-const gridHelper = new THREE.GridHelper(24, 24, 0x3f3f46, 0x27272a);
-gridHelper.material.transparent = true;
-gridHelper.material.opacity = 0.45;
+let gridHelper = createGridHelper();
 scene.add(gridHelper);
 
 // Camera framing state: distance/target are set from the loaded model's
@@ -648,16 +743,59 @@ applyCameraPreset("threequarter");
 // Optional bounding-box overlay (debug panel), rebuilt when toggled or
 // when a new model loads.
 let boundingBoxHelper = null;
+
+function disposeHelper(helper) {
+    if (!helper) {
+        return;
+    }
+    scene.remove(helper);
+    if (helper.geometry && typeof helper.geometry.dispose === "function") {
+        helper.geometry.dispose();
+    }
+    const materials = Array.isArray(helper.material)
+        ? helper.material
+        : [helper.material];
+    for (const material of materials) {
+        if (material && typeof material.dispose === "function") {
+            material.dispose();
+        }
+    }
+}
+
+function applySceneTheme() {
+    const bg = readThemeToken("--aae-viewer-bg", "#09090b");
+    scene.background.set(bg);
+    viewerBoxColor = readThemeToken("--aae-viewer-box", "#e4e4e7");
+    viewerHighlightColor = readThemeToken("--aae-viewer-highlight", "#fde047");
+
+    const previous = gridHelper;
+    const visible = previous ? previous.visible : true;
+    const y = previous ? previous.position.y : 0;
+    if (previous) {
+        scene.remove(previous);
+        disposeHelper(previous);
+    }
+    gridHelper = createGridHelper();
+    gridHelper.visible = visible;
+    gridHelper.position.y = y;
+    scene.add(gridHelper);
+
+    if (boundingBoxHelper) {
+        updateBoundingBoxHelper();
+    }
+    renderer.render(scene, camera);
+}
+
 function updateBoundingBoxHelper() {
     if (boundingBoxHelper) {
-        scene.remove(boundingBoxHelper);
+        disposeHelper(boundingBoxHelper);
         boundingBoxHelper = null;
     }
-    const toggle = document.getElementById("debugBBox");
+    const toggle = document.getElementById("sidebarDebugBBox");
     if (toggle && toggle.checked && currentModel) {
         boundingBoxHelper = new THREE.Box3Helper(
             new THREE.Box3().setFromObject(currentModel),
-            0xe4e4e7
+            new THREE.Color(viewerBoxColor).getHex()
         );
         scene.add(boundingBoxHelper);
     }
@@ -700,7 +838,6 @@ function updateDebugStats() {
         String(compatibilityHasLayeredClothing(currentCompatibility))
     );
     // Mirror stats to the right-side inspector sidebar.
-    setText("sidebarDbgFps", document.getElementById("dbgFps")?.textContent || "–");
     setText("sidebarDbgTriangles", String(renderer.info.render.triangles));
     setText("sidebarDbgDrawCalls", String(renderer.info.render.calls));
     setText("sidebarDbgBones", currentRigType ? `${boneCount} bones` : "–");
@@ -730,6 +867,11 @@ scene.add(fillLight);
 const frontLight = new THREE.DirectionalLight(0xffffff, 0.8);
 frontLight.position.set(0, 5, 10);
 scene.add(frontLight);
+
+// Back/top rim light to keep silhouettes and shaded edges readable.
+const rimLight = new THREE.DirectionalLight(0xffffff, 0.45);
+rimLight.position.set(-6, 5, -6);
+scene.add(rimLight);
 
 
 let currentModel = null;
@@ -777,8 +919,7 @@ function normalizePreviewName(name) {
 }
 
 function updateViewerDiagnostics() {
-    const toggle = document.getElementById("backfaceCulling");
-    const toggleRow = document.getElementById("backfaceCullingToggle");
+    const toggle = document.getElementById("sidebarBackfaceCulling");
     const warning = document.getElementById("flipWarning");
     const warningText = document.getElementById("flipWarningText");
     const hasModel = Boolean(currentModel);
@@ -786,9 +927,6 @@ function updateViewerDiagnostics() {
     if (toggle) {
         toggle.disabled = !hasModel;
         toggle.checked = backfaceCullingEnabled;
-    }
-    if (toggleRow) {
-        toggleRow.classList.toggle("disabled", !hasModel);
     }
     if (warning) {
         warning.hidden = currentFlippedNormals.size === 0;
@@ -803,7 +941,7 @@ function updateViewerDiagnostics() {
 function applyBackfaceCulling(enabled) {
     backfaceCullingEnabled = Boolean(enabled);
 
-    const toggle = document.getElementById("backfaceCulling");
+    const toggle = document.getElementById("sidebarBackfaceCulling");
     if (toggle) {
         toggle.checked = backfaceCullingEnabled;
     }
@@ -964,46 +1102,11 @@ function prepareModel(root) {
     return flippedNames;
 }
 
-// Release geometries, materials, and textures owned by a loaded model.
-function disposeObject(root) {
-    if (!root) {
-        return;
-    }
-
-    root.traverse((child) => {
-        if (!child.isMesh) {
-            return;
-        }
-
-        if (child.geometry && typeof child.geometry.dispose === "function") {
-            child.geometry.dispose();
-        }
-
-        const materials = Array.isArray(child.material)
-            ? child.material
-            : [child.material];
-
-        for (const material of materials) {
-            if (!material) {
-                continue;
-            }
-
-            for (const value of Object.values(material)) {
-                if (value && value.isTexture && typeof value.dispose === "function") {
-                    value.dispose();
-                }
-            }
-
-            if (typeof material.dispose === "function") {
-                material.dispose();
-            }
-        }
-    });
-}
-
 function loadModel(userId = null, bustCache = false) {
 
     const loadToken = ++modelLoadToken;
+    modelReady = false;
+    refreshDownloadReadyState();
     const cacheBustVersion = bustCache ? String(Date.now()) : "";
     const cacheBust = bustCache ? `?v=${cacheBustVersion}` : "";
 
@@ -1037,6 +1140,7 @@ function loadModel(userId = null, bustCache = false) {
         materials => {
 
             if (loadToken !== modelLoadToken) {
+                disposeMaterialCreator(materials);
                 return;
             }
 
@@ -1101,6 +1205,7 @@ function loadModel(userId = null, bustCache = false) {
 
                     if (loadToken !== modelLoadToken) {
                         disposeObject(object);
+                        disposeMaterialCreator(materials);
                         return;
                     }
 
@@ -1153,6 +1258,7 @@ function loadModel(userId = null, bustCache = false) {
                     applyCameraPreset("threequarter");
 
                     setStatus("statusLoaded");
+                    modelReady = true;
                     refreshControls();
 
                 },
@@ -1161,12 +1267,15 @@ function loadModel(userId = null, bustCache = false) {
 
                 error => {
 
+                    disposeMaterialCreator(materials);
+
                     if (loadToken !== modelLoadToken) {
                         return;
                     }
 
                     console.error(error);
 
+                    modelReady = false;
                     refreshControls();
 
                     setStatus(userId ? "statusLoadObjFailed" : "statusNoLocalModel");
@@ -1186,6 +1295,7 @@ function loadModel(userId = null, bustCache = false) {
 
             console.error(error);
 
+            modelReady = false;
             refreshControls();
 
             setStatus(userId ? "statusLoadMtlFailed" : "statusNoLocalModel");
@@ -1204,6 +1314,9 @@ function clearPreview() {
     operationToken += 1;
     modelLoadToken += 1;
     explorerLoadToken += 1;
+    // Cancel any in-flight export so a cleared/new search cannot keep
+    // downloading or generate a file for stale identity state.
+    convertAbort = newAbort(convertAbort);
 
     if (currentModel) {
 
@@ -1240,6 +1353,8 @@ function clearPreview() {
 
     accountInfo.style.display = "none";
 
+    modelReady = false;
+
     buildExplorer(null);
 
     refreshControls();
@@ -1270,13 +1385,13 @@ function setAccountAvatarType(rigType, compatibility) {
             bendAllByDefault = parsed.bendAllByDefault === true || parsed.bendAllByDefault === "true";
         }
     } catch { /* ignore */ }
-    if (bendAllByDefault) {
-        if (bendAccessoriesEl && !bendAccessoriesEl.checked) {
-            bendAccessoriesEl.checked = true;
-        }
-    } else if (hasLayered) {
-        if (bendAccessoriesEl && !bendAccessoriesEl.checked) {
-            bendAccessoriesEl.checked = true;
+    // Reset per avatar: preference OR layered clothing decides the initial
+    // state, so a previous layered avatar cannot leave the box stuck on.
+    const bendDefault = bendAllByDefault || hasLayered;
+    if (bendAccessoriesEl) {
+        const wasChecked = bendAccessoriesEl.checked;
+        bendAccessoriesEl.checked = bendDefault;
+        if (!bendAllByDefault && hasLayered && !wasChecked) {
             showToast("info", t("toastLayeredAuto"));
         }
     }
@@ -1313,10 +1428,19 @@ function renderAccountInfo() {
     const safeUsername = currentUsername ? escapeHTML(currentUsername) : "";
 
     accountInfo.innerHTML = `
-        <strong>${t("accountInfoTitle")}</strong><br>
-        ${t("userLabel")}: ${safeDisplay}${safeUsername ? ` (@${safeUsername})` : ""}<br>
-        ${t("userIdLabel")}: ${escapeHTML(String(userId))}<br>
-        ${t("avatarTypeLabel")}: <span id="accountAvatarType">${t("avatarTypeUnknown")}</span>
+        <div class="account-title"><strong>${escapeHTML(t("accountInfoTitle"))}</strong></div>
+        <div class="account-row">
+            <span class="account-label">${escapeHTML(t("userLabel"))}:</span>
+            <span class="account-value">${safeDisplay}${safeUsername ? ` (@${safeUsername})` : ""}</span>
+        </div>
+        <div class="account-row">
+            <span class="account-label">${escapeHTML(t("userIdLabel"))}:</span>
+            <span class="account-value">${escapeHTML(String(userId))}</span>
+        </div>
+        <div class="account-row account-type-row">
+            <span class="account-label">${escapeHTML(t("avatarTypeLabel"))}:</span>
+            <span id="accountAvatarType" class="account-value">${escapeHTML(t("avatarTypeUnknown"))}</span>
+        </div>
     `;
     accountInfo.style.display = "block";
 
@@ -1388,11 +1512,75 @@ if (new URLSearchParams(location.search).has("debug")) {
                 groupCount: Array.isArray(currentGroups) ? currentGroups.length : 0,
                 flippedNormalMeshes: currentFlippedNormals.size,
                 backfaceCulling: backfaceCullingEnabled,
-                sceneChildren: scene.children.length
+                boundingBox: Boolean(boundingBoxHelper),
+                highlight: Boolean(highlightHelper),
+                sceneChildren: scene.children.length,
+                sceneBackground: scene.background ? `#${scene.background.getHexString()}` : null,
+                gridCenter: viewerGridCenter,
+                gridColor: viewerGridColor,
+                gridOpacity: viewerGridOpacity
             }),
             memory: () => ({
                 geometries: renderer.info.memory.geometries,
                 textures: renderer.info.memory.textures
+            }),
+            lights: () => scene.children
+                .filter((child) => child.isLight)
+                .map((lightSource) => ({
+                    type: lightSource.type,
+                    intensity: lightSource.intensity,
+                    color: lightSource.color
+                        ? `#${lightSource.color.getHexString()}`
+                        : null,
+                    visible: lightSource.visible,
+                    position: lightSource.position
+                        ? [lightSource.position.x, lightSource.position.y, lightSource.position.z]
+                        : null
+                })),
+            materials: () => {
+                const found = [];
+                const seen = new Set();
+                if (currentModel) {
+                    currentModel.traverse((child) => {
+                        if (!child.isMesh) {
+                            return;
+                        }
+                        const list = Array.isArray(child.material)
+                            ? child.material
+                            : [child.material];
+                        for (const material of list) {
+                            if (!material || seen.has(material.uuid)) {
+                                continue;
+                            }
+                            seen.add(material.uuid);
+                            found.push({
+                                type: material.type,
+                                color: material.color
+                                    ? `#${material.color.getHexString()}`
+                                    : null,
+                                map: Boolean(material.map),
+                                mapHasImage: Boolean(material.map && material.map.image),
+                                mapComplete: Boolean(
+                                    material.map && material.map.image && material.map.image.complete
+                                ),
+                                mapColorSpace: material.map && material.map.colorSpace
+                                    ? material.map.colorSpace
+                                    : null,
+                                side: material.side,
+                                transparent: Boolean(material.transparent),
+                                opacity: material.opacity,
+                                vertexColors: Boolean(material.vertexColors)
+                            });
+                        }
+                    });
+                }
+                return found;
+            },
+            renderer: () => ({
+                toneMapping: renderer.toneMapping,
+                toneMappingExposure: renderer.toneMappingExposure,
+                outputColorSpace: renderer.outputColorSpace,
+                environment: scene.environment ? true : false
             })
         }
     });
@@ -1454,42 +1642,12 @@ function buildRigTree(bones) {
     return lines;
 }
 
-function explorerNode(name, meta, cls, depth, warning = null, targetName = null, isLast = false) {
-    const d = depth || 0;
-    const pad = 10 + d * 16; /* indent room for the CSS guide lines */
-    const metaHtml = meta !== null && meta !== undefined
-        ? `<span class="node-meta">${meta}</span>`
-        : "";
-    const warningHtml = warning
-        ? `<span class="node-warning" title="${escapeHTML(warning)}">⚠</span>`
-        : "";
-    const badgeHtml = targetName
-        ? `<span class="node-badge">${escapeHTML(cls)}</span>`
-        : "";
-    const eyeHtml = targetName
-        ? `<button type="button" class="node-eye" data-eye-target="${escapeHTML(targetName)}" title="👁" aria-label="Toggle visibility">👁</button>`
-        : "";
-    const targetAttr = targetName
-        ? ` data-preview-target="${escapeHTML(targetName)}" tabindex="0"`
-        : "";
-    const lastAttr = isLast ? ` data-last="true"` : "";
-    return `<div class="explorer-node" data-depth="${d}"${lastAttr} style="padding-left:${pad}px" title="${escapeHTML(name)}"${targetAttr}>`
-        + `<span class="node-icon ${cls}"></span>`
-        + `<span class="node-name">${escapeHTML(name)}</span>`
-        + badgeHtml
-        + warningHtml
-        + metaHtml
-        + eyeHtml
-        + `</div>`;
-}
-
 // --- Explorer <-> preview linking: visibility toggles + click highlight ---
 let highlightHelper = null;
 
 function clearHighlight() {
     if (highlightHelper) {
-        scene.remove(highlightHelper);
-        highlightHelper.geometry.dispose();
+        disposeHelper(highlightHelper);
         highlightHelper = null;
     }
     document.querySelectorAll(".explorer-node.is-selected")
@@ -1517,7 +1675,10 @@ function selectPreviewObject(rowEl, targetName) {
     if (!target) {
         return;
     }
-    highlightHelper = new THREE.BoxHelper(target, 0xfde047);
+    highlightHelper = new THREE.BoxHelper(
+        target,
+        new THREE.Color(viewerHighlightColor).getHex()
+    );
     scene.add(highlightHelper);
     if (rowEl) rowEl.classList.add("is-selected");
 }
@@ -1957,9 +2118,10 @@ searchButton.addEventListener(
         clearPreview();
 
         const requestToken = ++operationToken;
-        // A new search supersedes any in-flight user lookup and download.
+        // A new search supersedes any in-flight user lookup, download, and export.
         userAbort = newAbort(userAbort);
         downloadAbort = newAbort(downloadAbort);
+        convertAbort = newAbort(convertAbort);
         searchButton.disabled = true;
 
         searchButton.textContent = t("searchButtonSearching");
@@ -2084,23 +2246,6 @@ searchForm.addEventListener("submit", (event) => {
 
 
 
-function escapeHTML(value) {
-
-    return String(value).replace(
-        /[&<>"']/g,
-        character => ({
-            "&": "&amp;",
-            "<": "&lt;",
-            ">": "&gt;",
-            '"': "&quot;",
-            "'": "&#039;"
-        })[character]
-    );
-
-}
-
-
-
 reloadButton.addEventListener(
     "click",
     async () => {
@@ -2114,6 +2259,8 @@ reloadButton.addEventListener(
         const userId = currentUserId;
         downloadAbort = newAbort(downloadAbort);
         reloadButton.disabled = true;
+        modelReady = false;
+        refreshDownloadReadyState();
 
         try {
 
@@ -2308,6 +2455,7 @@ async function runDownload(format) {
 
     downloadButton.disabled = true;
     downloadToggle.disabled = true;
+    refreshDownloadReadyState();
 
     try {
 
@@ -2345,6 +2493,7 @@ async function runDownload(format) {
             downloadToggle.disabled = false;
             setDownloadButtonLabel();
             refreshControls();
+            refreshDownloadReadyState();
         }
 
     }
@@ -2365,31 +2514,33 @@ async function downloadZip() {
 
     downloadButton.textContent = t("downloadCreating");
 
+    // Snapshot identity before any await so clearing or starting a new search
+    // cannot change the target user or turn filenames into `..._null.zip`.
+    const identity = snapshotExportIdentity({
+        userId: currentUserId,
+        username: currentUsername,
+        displayName: currentDisplayName,
+        rigType: currentRigType
+    });
+    const assetFiles = currentAssetFiles;
+    const signal = convertAbort.signal;
+
     const assetPath =
-        `${BACKEND_URL}/assets/${encodeURIComponent(currentUserId)}/`;
+        `${BACKEND_URL}/assets/${encodeURIComponent(identity.userId)}/`;
 
     const customExportName =
         (document.getElementById("exportName")?.value || "").trim();
-    const fileStem = expandFilenameTemplate(customExportName || currentDisplayName, {
-        display: currentDisplayName || "",
-        username: currentUsername || "",
-        userId: currentUserId || "",
-        isRigged: currentRigType ? true : false
-    });
-    const safeName = sanitizeExportName(fileStem, "Avarixen");
+    const safeName = resolveExportFileStem(identity, customExportName);
     const baseName = safeName.toLowerCase();
-    // Download filename uses the resolved template stem: {username}_{user_id}.zip
-    // (or the custom export name when one was provided).
-    const safeUsername = sanitizeExportName(currentUsername || currentDisplayName, "Avarixen");
 
     // Prefer the exact file list the download endpoint reported. The old HEAD
     // probe stopped at the first gap and silently dropped later textures.
     let files = [];
 
-    if (currentAssetFiles && currentAssetFiles.length) {
-        files = resolveAssetFiles(currentAssetFiles);
+    if (assetFiles && assetFiles.length) {
+        files = resolveAssetFiles(assetFiles);
     } else {
-        files = resolveAssetFiles(currentAssetFiles);
+        files = resolveAssetFiles(assetFiles);
 
         let textureIndex = 1;
 
@@ -2399,7 +2550,7 @@ async function downloadZip() {
             const check = await apiFetch(assetPath + filename, {
                 method: "HEAD",
                 timeoutMs: 15000,
-                signal: convertAbort.signal
+                signal
             });
 
             if (!check.ok) break;
@@ -2415,7 +2566,7 @@ async function downloadZip() {
 
         const response = await apiFetch(
             assetPath + file,
-            { timeoutMs: 60000, signal: convertAbort.signal }
+            { timeoutMs: 60000, signal }
         );
 
         if (!response.ok) {
@@ -2463,9 +2614,10 @@ async function downloadZip() {
 
     link.href = url;
 
-    link.download = customExportName
-        ? `${safeName}_${currentUserId}.zip`
-        : `${safeUsername}_${currentUserId}.zip`;
+    link.download = resolveExportDownloadName(identity, {
+        customExportName,
+        extension: "zip"
+    });
 
     document.body.appendChild(link);
 
@@ -2484,6 +2636,16 @@ async function downloadZip() {
 
 async function downloadConverted(format) {
 
+    // Snapshot identity before any await so clearing or starting a new search
+    // cannot change the target user or turn filenames into `..._null.glb`.
+    const identity = snapshotExportIdentity({
+        userId: currentUserId,
+        username: currentUsername,
+        displayName: currentDisplayName,
+        rigType: currentRigType
+    });
+    const signal = convertAbort.signal;
+
     const rig = document.getElementById("autoRig").checked;
 
     // Separate assets: keep body parts as objects and bundle the model with
@@ -2495,7 +2657,7 @@ async function downloadConverted(format) {
     const subdivision = Number(document.getElementById("meshQuality").value) || 0;
     const moreJoints =
         rig &&
-        currentRigType === "R6" &&
+        identity.rigType === "R6" &&
         document.getElementById("moreJoints").checked;
 
     // Bend accessories: when on, multi-part R15 clothing deforms with the body.
@@ -2505,17 +2667,11 @@ async function downloadConverted(format) {
     const rigVersionEl = document.getElementById("rigVersion");
     const rigVersion = rigVersionEl ? rigVersionEl.value : "classic";
 
-    const convertUrl = `${BACKEND_URL}/api/roblox/convert/${encodeURIComponent(currentUserId)}/${format}`;
+    const convertUrl = `${BACKEND_URL}/api/roblox/convert/${encodeURIComponent(identity.userId)}/${format}`;
 
     const customExportName =
         (document.getElementById("exportName")?.value || "").trim();
-    const fileStem = expandFilenameTemplate(customExportName || currentDisplayName, {
-        display: currentDisplayName || "",
-        username: currentUsername || "",
-        userId: currentUserId || "",
-        isRigged: currentRigType ? true : false
-    });
-    const safeName = sanitizeExportName(fileStem, "Avarixen");
+    const safeName = resolveExportFileStem(identity, customExportName);
 
     const params = buildConversionParams({
         rig,
@@ -2538,7 +2694,7 @@ async function downloadConverted(format) {
     const response = await apiFetch(url, {
         headers: acceptLanguageHeaders(),
         timeoutMs: 300000,
-        signal: convertAbort.signal
+        signal
     });
 
     if (!response.ok) {
@@ -2559,17 +2715,16 @@ async function downloadConverted(format) {
 
     // Download filename uses the resolved template stem: {username}_{user_id}.{ext}
     // (or the custom export name from Preferences when provided).
-    const safeUsername = sanitizeExportName(currentUsername || currentDisplayName, "Avarixen");
-
     // Separate mode returns a ZIP instead of a bare model file.
     let ext = format;
     if (contentType.includes("zip")) ext = "zip";
 
     const link = document.createElement("a");
     link.href = objUrl;
-    link.download = customExportName
-        ? `${safeName}_${currentUserId}.${ext}`
-        : `${safeUsername}_${currentUserId}.${ext}`;
+    link.download = resolveExportDownloadName(identity, {
+        customExportName,
+        extension: ext
+    });
 
     document.body.appendChild(link);
     link.click();
@@ -2659,7 +2814,7 @@ function animate(timestamp) {
 
     if (timestamp - lastDebugStatsAt > 250) {
         lastDebugStatsAt = timestamp;
-        const fpsEl = document.getElementById("dbgFps");
+        const fpsEl = document.getElementById("sidebarDbgFps");
         if (fpsEl) fpsEl.textContent = String(Math.round(debugFpsEma));
         updateDebugStats();
     }
@@ -2691,15 +2846,21 @@ updateViewerDiagnostics();
 {
     const backdropEl = document.getElementById("sidebarBackdrop");
     const reopenEl = document.getElementById("sidebarOpenBtn");
+    const collapseEl = document.getElementById("sidebarCollapse");
+    const isMobileSidebar = () => window.innerWidth < 960;
+    const isSidebarOpen = () => document.body.classList.contains("sidebar-open");
     const syncBackdrop = () => {
+        const open = isSidebarOpen();
+        const mobile = isMobileSidebar();
         if (backdropEl) {
-            backdropEl.hidden = !(
-                document.body.classList.contains("sidebar-open") &&
-                window.innerWidth < 960
-            );
+            backdropEl.hidden = !(open && mobile);
         }
         if (reopenEl) {
-            reopenEl.hidden = document.body.classList.contains("sidebar-open");
+            reopenEl.hidden = open;
+            reopenEl.setAttribute("aria-expanded", String(open));
+        }
+        if (collapseEl) {
+            collapseEl.setAttribute("aria-expanded", String(open));
         }
     };
     // Desktop starts with the sidebar open; mobile starts closed.
@@ -2708,17 +2869,20 @@ updateViewerDiagnostics();
     }
     syncBackdrop();
     const setSidebarOpen = (open) => {
-        document.body.classList.toggle("sidebar-open", open);
+        document.body.classList.toggle("sidebar-open", Boolean(open));
         syncBackdrop();
         requestAnimationFrame(resizeViewer);
     };
     reopenEl?.addEventListener("click", () => {
-        setSidebarOpen(!document.body.classList.contains("sidebar-open"));
+        setSidebarOpen(!isSidebarOpen());
     });
-    document.getElementById("sidebarCollapse")?.addEventListener("click", () => {
+    collapseEl?.addEventListener("click", () => {
         setSidebarOpen(false);
     });
-    backdropEl?.addEventListener("click", () => setSidebarOpen(false));
+    backdropEl?.addEventListener("click", (event) => {
+        event.preventDefault();
+        setSidebarOpen(false);
+    });
     window.addEventListener("resize", syncBackdrop);
 
     // Follow the 960px breakpoint: desktop opens the sidebar by default,
@@ -2777,6 +2941,11 @@ updateViewerDiagnostics();
         document.documentElement.setAttribute("data-theme", valid);
         try { localStorage.setItem(THEME_KEY, valid); } catch { /* session-only */ }
         if (themeSelect) themeSelect.value = valid;
+        const themeColorMeta = document.querySelector('meta[name="theme-color"]');
+        if (themeColorMeta) {
+            themeColorMeta.setAttribute("content", readThemeToken("--aae-bg", "#09090b"));
+        }
+        applySceneTheme();
     }
 
     try {
@@ -2799,7 +2968,8 @@ updateViewerDiagnostics();
         rigVersion: "classic",
         bendAllByDefault: "false",
         autoRigByDefault: "false",
-        exportName: "{username}_{user-id}"
+        exportName: "{username}_{user-id}",
+        accent: ACCENT_DEFAULT
     };
 
     function loadPrefs() {
@@ -2811,11 +2981,37 @@ updateViewerDiagnostics();
         }
     }
 
-    function savePrefs(prefs) {
+    let prefs = loadPrefs();
+
+    function savePrefs(nextPrefs) {
+        prefs = nextPrefs;
         try { localStorage.setItem(PREF_KEY, JSON.stringify(prefs)); } catch { /* session-only */ }
     }
 
-    const prefs = loadPrefs();
+    // --- Accent color presets ---
+    const accentButtons = document.querySelectorAll(".accent-swatch[data-accent-choice]");
+
+    function applyAccent(accent) {
+        const valid = normalizeAccent(accent);
+        document.documentElement.setAttribute("data-accent", valid);
+        accentButtons.forEach((button) => {
+            const active = button.dataset.accentChoice === valid;
+            button.setAttribute("aria-pressed", String(active));
+            button.classList.toggle("is-active", active);
+        });
+        return valid;
+    }
+
+    prefs = { ...prefs, accent: normalizeAccent(prefs.accent) };
+    applyAccent(prefs.accent);
+
+    accentButtons.forEach((button) => {
+        button.addEventListener("click", () => {
+            const accent = applyAccent(button.dataset.accentChoice);
+            savePrefs({ ...prefs, accent });
+            showToast("success", t("settingsSaved"));
+        });
+    });
 
     if (formatSelect) formatSelect.value = prefs.format;
     if (subdivisionSelect) subdivisionSelect.value = prefs.subdivision;
@@ -2823,6 +3019,8 @@ updateViewerDiagnostics();
     if (bendAllCheckbox) bendAllCheckbox.checked = prefs.bendAllByDefault === "true";
     if (autoRigCheckbox) autoRigCheckbox.checked = prefs.autoRigByDefault === "true";
     if (exportNameInput) exportNameInput.value = prefs.exportName;
+    const exporterExportNameInput = document.getElementById("exportName");
+    if (exporterExportNameInput) exporterExportNameInput.value = prefs.exportName;
 
     // Apply prefs to the exporter controls immediately (override defaults).
     const meshQualityEl = document.getElementById("meshQuality");
@@ -2904,22 +3102,9 @@ updateViewerDiagnostics();
         showToast("success", t("settingsSaved"));
     });
 
-    // --- Advanced: Custom API base URL (Apply / Unset, no reload) ---
+    // --- Advanced: Custom API base URL (Apply / Unset reload consistently) ---
     if (apiBaseInput) {
         apiBaseInput.value = storedApiBaseUrl || "";
-    }
-    function refreshApiHealth() {
-        fetch(`${BACKEND_URL}/api/health`, { cache: "no-store" })
-            .then((resp) => {
-                if (resp.ok) return resp.json();
-                throw new Error("health check failed");
-            })
-            .then((health) => {
-                showToast("info", `API health OK (v${health && health.version ? health.version : "?"})`);
-            })
-            .catch(() => {
-                showToast("warning", "API health check failed.");
-            });
     }
     applyApiBtn?.addEventListener("click", () => {
         try {
@@ -2936,10 +3121,12 @@ updateViewerDiagnostics();
         location.reload();
     });
     unsetApiBtn?.addEventListener("click", () => {
-        try { localStorage.removeItem("aae_api_base_url"); } catch { /* session-only */ }
+        try {
+            localStorage.removeItem("aae_api_base_url");
+            localStorage.setItem("aae_api_pending_test", "1");
+        } catch { /* storage unavailable */ }
         apiBaseInput.value = "";
-        showToast("success", t("settingsSaved"));
-        refreshApiHealth();
+        location.reload();
     });
 
     // Changelog modal: opened manually via the footer button only.
@@ -2956,8 +3143,15 @@ updateViewerDiagnostics();
         if (event.target === changelogModal) closeChangelog();
     });
     document.addEventListener("keydown", (event) => {
-        if (event.key === "Escape" && changelogModal && !changelogModal.hidden) {
+        if (event.key !== "Escape") {
+            return;
+        }
+        if (changelogModal && !changelogModal.hidden) {
             closeChangelog();
+            return;
+        }
+        if (isMobileSidebar() && isSidebarOpen()) {
+            setSidebarOpen(false);
         }
     });
 
@@ -2968,6 +3162,7 @@ updateViewerDiagnostics();
     viewerSidebarToggleEl?.addEventListener("click", () => {
         const opening = viewerSidebarEl.hidden;
         viewerSidebarEl.hidden = !opening;
+        viewer.classList.toggle("debug-open", opening);
         viewerSidebarToggleEl.setAttribute("aria-expanded", String(opening));
         // Hide the canvas-corner ◇ button while the drawer is open so
         // nothing sits behind it; show it again when closed.
@@ -2976,6 +3171,7 @@ updateViewerDiagnostics();
     });
     viewerSidebarCloseEl?.addEventListener("click", () => {
         viewerSidebarEl.hidden = true;
+        viewer.classList.remove("debug-open");
         viewerSidebarToggleEl.setAttribute("aria-expanded", "false");
         viewerSidebarToggleEl.hidden = false;
         resizeViewer();
@@ -3019,16 +3215,18 @@ setLanguage(getCurrentLang());
 refreshControls();
 
 renderApiStatus("checking");
-checkApiStatus();
-setInterval(checkApiStatus, 30000);
 
-// A pending API test was requested by the previous session (Apply on a custom
-// API base URL reloads the page with this flag): run the health check now and
-// clear the flag so the next restart starts clean.
+// Clear a pending API test flag left by Apply/Unset. The normal page-load
+// health check below already runs once and shows a localized result toast
+// when the flag requested an explicit API test.
+let pendingApiHealthTest = false;
 try {
     if (localStorage.getItem("aae_api_pending_test") === "1") {
         localStorage.removeItem("aae_api_pending_test");
-        checkApiStatus();
+        pendingApiHealthTest = true;
     }
 } catch { /* storage unavailable */ }
+
+checkApiStatus({ notify: pendingApiHealthTest });
+setInterval(() => checkApiStatus(), 30000);
 

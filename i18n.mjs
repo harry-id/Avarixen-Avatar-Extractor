@@ -119,7 +119,7 @@ export const LANG = {
         errorApiOffline: "API sedang offline. Coba lagi sesaat lagi.",
         errorTimeout: "Permintaan melebihi batas waktu. Silakan coba lagi.",
         webglContextLost: "Konteks WebGL hilang. Memulihkan tampilan...",
-        apiChecking: "Checking...",
+        apiChecking: "Memeriksa...",
         navExporter: "Avatar Exporter",
         navUserLookup: "User Lookup",
         navCommunity: "Community Assets",
@@ -129,6 +129,8 @@ export const LANG = {
         toastLayeredAuto: "Pakaian berlapis terdeteksi — \"Tekuk aksesori\" diaktifkan otomatis.",
         toastExportDone: "Ekspor selesai: {{format}}",
         toastRateLimited: "Terlalu banyak permintaan (rate limit). Tunggu sebentar lalu coba lagi.",
+        toastApiHealthOk: "Pemeriksaan API berhasil (v{{version}}).",
+        toastApiHealthFailed: "Pemeriksaan API gagal.",
         debugPanel: "Debug",
         debugFps: "FPS",
         debugTriangles: "Segitiga",
@@ -146,7 +148,7 @@ export const LANG = {
         cameraBack: "Belakang",
         cameraReset: "Reset",
         settingsApiBaseUrl: "URL API khusus",
-        settingsApiBaseUrlHint: "Kosongkan untuk API default. Perubahan diterapkan tanpa memuat ulang halaman.",
+        settingsApiBaseUrlHint: "Kosongkan untuk API default. Perubahan akan memuat ulang halaman.",
         settingsApiBaseApply: "Terapkan",
         settingsViewChangelog: "Lihat Catatan Perubahan",
         lookupWipTitle: "User Lookup — segera hadir",
@@ -186,7 +188,7 @@ export const LANG = {
         aboutRigModes: "<strong>Classic</strong> (default, hierarki pra-v1.3.0-beta.3) dan <strong>Roblox Standard</strong> (posisi sendi resmi Roblox dengan skinning lurus anggota badan).",
         aboutVersion: "Versi &amp; umpan balik",
         aboutVersionLabel: "Versi:",
-        aboutVersionValue: "v1.3.0-beta.3",
+        aboutVersionValue: "v1.3.1-beta",
         aboutContact: "Umpan balik beta: hubungi <strong>@furehe</strong> di Discord atau buka GitHub Issue di fork.",
         aboutRetrieve: "Pengunduhan avatar Roblox via username — ambil avatar publik apa pun menurut username Robloxnya.",
         aboutPreview: "Pratinjau 3D interaktus — orbit, geser, dan zoom di sekitar avatar di browser.",
@@ -194,6 +196,14 @@ export const LANG = {
         aboutExport: "Ekspor ke OBJ, GLB, glTF, dan FBX dengan auto-rigging opsional (R6/R15).",
         // Settings tiles
         settingsTheme: "Tema",
+        settingsAccent: "Warna aksen",
+        accentBlue: "Biru",
+        accentViolet: "Ungu",
+        accentCyan: "Sian",
+        accentEmerald: "Zamrud",
+        accentAmber: "Amber",
+        accentRose: "Mawar",
+        accentMono: "Mono",
         settingsGeneral: "Umum",
         settingsPreferences: "Preferensi",
         settingsAdvanced: "Lanjutan",
@@ -345,6 +355,8 @@ export const LANG = {
         toastLayeredAuto: "Layered clothing detected — “Bend accessories” was auto-enabled.",
         toastExportDone: "Export complete: {{format}}",
         toastRateLimited: "Too many requests (rate limit). Wait a moment and try again.",
+        toastApiHealthOk: "API health check succeeded (v{{version}}).",
+        toastApiHealthFailed: "API health check failed.",
         debugPanel: "Debug",
         debugFps: "FPS",
         debugTriangles: "Triangles",
@@ -362,7 +374,7 @@ export const LANG = {
         cameraBack: "Back",
         cameraReset: "Reset",
         settingsApiBaseUrl: "Custom API base URL",
-        settingsApiBaseUrlHint: "Leave empty for the default API. Applies without reloading the page.",
+        settingsApiBaseUrlHint: "Leave empty for the default API. Changes reload the page.",
         settingsApiBaseApply: "Apply",
         settingsViewChangelog: "View Changelog",
         lookupWipTitle: "User Lookup — coming soon",
@@ -402,7 +414,7 @@ export const LANG = {
         aboutRigModes: "<strong>Classic</strong> (default, pre-v1.3.0-beta.3 hierarchy) and <strong>Roblox Standard</strong> (official joint positions with smooth limb skinning).",
         aboutVersion: "Version & feedback",
         aboutVersionLabel: "Version:",
-        aboutVersionValue: "v1.3.0-beta.3",
+        aboutVersionValue: "v1.3.1-beta",
         aboutContact: "Beta feedback: contact <strong>@furehe</strong> on Discord or open a GitHub Issue in the fork.",
         aboutRetrieve: "Roblox avatar lookup by username — fetch any public avatar by its Roblox username.",
         aboutPreview: "Interactive 3D preview — orbit, pan, and zoom around your avatar in the browser.",
@@ -410,6 +422,14 @@ export const LANG = {
         aboutExport: "Export to OBJ, GLB, glTF, and FBX with optional auto-rigging (R6/R15).",
         // Settings tiles
         settingsTheme: "Theme",
+        settingsAccent: "Accent color",
+        accentBlue: "Blue",
+        accentViolet: "Violet",
+        accentCyan: "Cyan",
+        accentEmerald: "Emerald",
+        accentAmber: "Amber",
+        accentRose: "Rose",
+        accentMono: "Mono",
         settingsGeneral: "General",
         settingsPreferences: "Preferences",
         settingsAdvanced: "Advanced",
@@ -442,9 +462,14 @@ export function isSupportedLang(value) {
 }
 
 function detectInitialLang() {
-    const stored = typeof localStorage !== "undefined" ? localStorage.getItem("aae_lang") : null;
-    if (isSupportedLang(stored)) {
-        return stored;
+    try {
+        const stored = typeof localStorage !== "undefined" ? localStorage.getItem("aae_lang") : null;
+        if (isSupportedLang(stored)) {
+            return stored;
+        }
+    } catch {
+        // Storage can be blocked (privacy mode, sandboxed iframe); boot in the
+        // default language instead of aborting module evaluation.
     }
     // English is the default; visitors can switch to Indonesian anytime.
     return DEFAULT_LANG;
@@ -458,8 +483,12 @@ export function getCurrentLang() {
 
 export function setLang(lang) {
     currentLang = lang;
-    if (typeof localStorage !== "undefined") {
-        localStorage.setItem("aae_lang", lang);
+    try {
+        if (typeof localStorage !== "undefined") {
+            localStorage.setItem("aae_lang", lang);
+        }
+    } catch {
+        // Ignore storage write failures; the in-memory language still changes.
     }
     if (typeof document !== "undefined" && document.documentElement) {
         document.documentElement.lang = lang;

@@ -50,6 +50,52 @@ export const FILENAME_TOKENS = ["{display}", "{username}", "{user-id}", "{date}"
 // Unsafe filename characters stripped from resolved token values.
 const UNSAFE_NAME_CHARS = /[\\/:*?"<>|]/g;
 
+// Snapshot the identity fields used for export naming before any async work.
+// Callers can then clear or replace the current search state without changing
+// filenames or targeting the wrong user.
+export function snapshotExportIdentity({
+    userId = null,
+    username = null,
+    displayName = null,
+    rigType = null
+} = {}) {
+    return {
+        userId: userId || null,
+        username: username || null,
+        displayName: displayName || null,
+        rigType: rigType || null
+    };
+}
+
+// Resolve the sanitized export stem from a previously captured identity.
+export function resolveExportFileStem(identity, customExportName = "") {
+    const snapshot = identity || {};
+    const display = snapshot.displayName || "";
+    const username = snapshot.username || "";
+    const userId = snapshot.userId || "";
+    const template = String(customExportName || "").trim() || display;
+    const fileStem = expandFilenameTemplate(template, {
+        display,
+        username,
+        userId,
+        isRigged: Boolean(snapshot.rigType)
+    });
+    return sanitizeExportName(fileStem, "Avarixen");
+}
+
+// Resolve the final download filename from a previously captured identity.
+export function resolveExportDownloadName(identity, { customExportName = "", extension = "zip" } = {}) {
+    const snapshot = identity || {};
+    const userId = snapshot.userId || "";
+    const custom = String(customExportName || "").trim();
+    if (custom) {
+        const safeName = resolveExportFileStem(snapshot, custom);
+        return `${safeName}_${userId}.${extension}`;
+    }
+    const safeUsername = sanitizeExportName(snapshot.username || snapshot.displayName, "Avarixen");
+    return `${safeUsername}_${userId}.${extension}`;
+}
+
 // Expand a client-side filename template into a safe filename stem (no
 // extension). Unsafe characters are stripped, trailing extensions are removed,
 // and an empty template falls back to {username}_{user-id}.

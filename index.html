@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="dark" data-accent="blue">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -8,7 +8,7 @@
     <link rel="icon" href="data:,">
     <meta name="description" content="Avarixen is a Roblox avatar downloader and 3D exporter. Retrieve Roblox avatars, preview 3D models, inspect mesh hierarchy, configure rigging, and export assets into FBX, GLB, glTF, and OBJ formats.">
     <meta name="robots" content="index, follow">
-    <meta name="theme-color" content="#10131c">
+    <meta name="theme-color" content="#09090b">
     <meta name="google-site-verification" content="yDlGyefQcydxolaD7j1mh_GBOxcLR0sZmhALx4b1fp4">
     <link rel="canonical" href="https://harry-id.github.io/Avarixen-Avatar-Extractor/">
 
@@ -43,7 +43,7 @@
             </div>
             <p data-i18n="appSubtitle">Roblox Avatar Downloader &amp; 3D Exporter</p>
         </div>
-        <button type="button" id="sidebarCollapse" class="icon-button square" aria-label="Collapse sidebar" title="Collapse">«</button>
+        <button type="button" id="sidebarCollapse" class="icon-button square" aria-label="Collapse sidebar" title="Collapse" aria-controls="sidebar" aria-expanded="false">«</button>
     </div>
     <nav class="sidebar-nav" aria-label="Main">
         <button type="button" class="nav-item is-active" data-view="exporter">
@@ -76,11 +76,11 @@
         </nav>
     </div>
 </aside>
-<div id="sidebarBackdrop" hidden></div>
+<div id="sidebarBackdrop" aria-hidden="true" hidden></div>
 
 <main class="app-main">
 <div class="utility-bar">
-    <button type="button" id="sidebarOpenBtn" class="icon-button square" aria-label="Open sidebar" aria-controls="sidebar">»</button>
+    <button type="button" id="sidebarOpenBtn" class="icon-button square" aria-label="Open sidebar" aria-controls="sidebar" aria-expanded="false">»</button>
     <span class="utility-brand" data-i18n="appTitle">Avarixen</span>
     <span class="api-status" id="apiStatus" title="Backend API status">
         <span class="api-dot"></span>
@@ -106,8 +106,8 @@
     </form>
 
     <div class="viewer-layout">
-        <div id="accountInfo"></div>
         <div id="viewer">
+            <div id="accountInfo"></div>
             <div id="viewerHud" class="viewer-hud">
                 <button type="button" id="viewerSidebarToggle" class="debug-toggle" aria-expanded="false" aria-controls="viewerSidebar" aria-label="Open Debug Panel" title="Open Debug Panel">◇</button>
                 <div id="flipWarning" class="flip-warning" hidden
@@ -294,7 +294,7 @@
         </div>
         <div class="about-card about-version">
             <h2 data-i18n="aboutVersion">Version &amp; feedback</h2>
-            <p><strong data-i18n="aboutVersionLabel">Version:</strong> <span data-i18n="aboutVersionValue">v1.3.0-beta.3</span></p>
+            <p><strong data-i18n="aboutVersionLabel">Version:</strong> <span data-i18n="aboutVersionValue">v1.3.1-beta</span></p>
             <p data-i18n="aboutContact" data-i18n-html>Beta feedback: contact <strong>@furehe</strong> on Discord or open a GitHub Issue in the fork.</p>
             <p data-i18n="footerDisclaimer">Avarixen is not affiliated with Roblox Corporation. Roblox is a trademark of Roblox Corporation.</p>
         </div>
@@ -317,6 +317,41 @@
                         <option value="light" data-i18n="themeDaylight">Daylight (light)</option>
                         <option value="blue" data-i18n="themeMidnight">Midnight (blue)</option>
                     </select>
+                </div>
+            </div>
+            <div class="settings-tile settings-tile-accent">
+                <div class="tile-label">
+                    <strong data-i18n="settingsAccent">Accent color</strong>
+                </div>
+                <div class="tile-controls accent-swatches" id="accentSwatches" role="group" data-i18n-aria-label="settingsAccent" aria-label="Accent color">
+                    <button type="button" class="accent-swatch" data-accent-choice="blue" data-i18n-aria-label="accentBlue" data-i18n-title="accentBlue" aria-label="Blue" title="Blue" aria-pressed="true">
+                        <span class="accent-swatch-dot" aria-hidden="true"></span>
+                        <span class="accent-swatch-label" data-i18n="accentBlue">Blue</span>
+                    </button>
+                    <button type="button" class="accent-swatch" data-accent-choice="violet" data-i18n-aria-label="accentViolet" data-i18n-title="accentViolet" aria-label="Violet" title="Violet" aria-pressed="false">
+                        <span class="accent-swatch-dot" aria-hidden="true"></span>
+                        <span class="accent-swatch-label" data-i18n="accentViolet">Violet</span>
+                    </button>
+                    <button type="button" class="accent-swatch" data-accent-choice="cyan" data-i18n-aria-label="accentCyan" data-i18n-title="accentCyan" aria-label="Cyan" title="Cyan" aria-pressed="false">
+                        <span class="accent-swatch-dot" aria-hidden="true"></span>
+                        <span class="accent-swatch-label" data-i18n="accentCyan">Cyan</span>
+                    </button>
+                    <button type="button" class="accent-swatch" data-accent-choice="emerald" data-i18n-aria-label="accentEmerald" data-i18n-title="accentEmerald" aria-label="Emerald" title="Emerald" aria-pressed="false">
+                        <span class="accent-swatch-dot" aria-hidden="true"></span>
+                        <span class="accent-swatch-label" data-i18n="accentEmerald">Emerald</span>
+                    </button>
+                    <button type="button" class="accent-swatch" data-accent-choice="amber" data-i18n-aria-label="accentAmber" data-i18n-title="accentAmber" aria-label="Amber" title="Amber" aria-pressed="false">
+                        <span class="accent-swatch-dot" aria-hidden="true"></span>
+                        <span class="accent-swatch-label" data-i18n="accentAmber">Amber</span>
+                    </button>
+                    <button type="button" class="accent-swatch" data-accent-choice="rose" data-i18n-aria-label="accentRose" data-i18n-title="accentRose" aria-label="Rose" title="Rose" aria-pressed="false">
+                        <span class="accent-swatch-dot" aria-hidden="true"></span>
+                        <span class="accent-swatch-label" data-i18n="accentRose">Rose</span>
+                    </button>
+                    <button type="button" class="accent-swatch" data-accent-choice="mono" data-i18n-aria-label="accentMono" data-i18n-title="accentMono" aria-label="Mono" title="Mono" aria-pressed="false">
+                        <span class="accent-swatch-dot" aria-hidden="true"></span>
+                        <span class="accent-swatch-label" data-i18n="accentMono">Mono</span>
+                    </button>
                 </div>
             </div>
         </div>
@@ -410,7 +445,7 @@
                     <button type="button" id="applyApiBaseUrl" data-i18n="settingsApiBaseApply">Apply</button>
                     <button type="button" id="unsetApiBaseUrl" data-i18n="settingsApiBaseUnset">Unset</button>
                 </div>
-                <p class="tile-hint" data-i18n="settingsApiBaseUrlHint">Leave empty for the default API. Applies without reloading the page.</p>
+                <p class="tile-hint" data-i18n="settingsApiBaseUrlHint">Leave empty for the default API. Changes reload the page.</p>
             </div>
         </div>
     </div>
@@ -490,6 +525,10 @@
         const canvas = document.createElement("canvas");
         const gl = canvas.getContext("webgl2") || canvas.getContext("webgl");
         window.__AAE_WEBGL_UNAVAILABLE__ = !gl;
+        if (gl) {
+            const loseContext = gl.getExtension("WEBGL_lose_context");
+            if (loseContext) loseContext.loseContext();
+        }
     } catch (error) {
         window.__AAE_WEBGL_UNAVAILABLE__ = true;
     }

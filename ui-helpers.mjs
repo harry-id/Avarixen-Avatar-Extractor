@@ -6,6 +6,32 @@
 // Changelog modal version marker kept for compatibility.
 export const APP_CHANGELOG_VERSION = "frontend-redesign-1";
 
+// Accent color presets (persisted inside aae_prefs). "neutral" is accepted as
+// an alias for the mono preset; anything unknown falls back to blue.
+export const ACCENT_DEFAULT = "blue";
+export const ACCENT_PRESETS = ["blue", "violet", "cyan", "emerald", "amber", "rose", "mono"];
+
+export function normalizeAccent(value) {
+    const raw = typeof value === "string" ? value.trim().toLowerCase() : "";
+    const normalized = raw === "neutral" ? "mono" : raw;
+    return ACCENT_PRESETS.includes(normalized) ? normalized : ACCENT_DEFAULT;
+}
+
+export function loadStoredAccent(storage) {
+    try {
+        const raw = storage && typeof storage.getItem === "function"
+            ? storage.getItem("aae_prefs")
+            : null;
+        if (!raw) {
+            return ACCENT_DEFAULT;
+        }
+        const parsed = JSON.parse(raw);
+        return normalizeAccent(parsed && parsed.accent);
+    } catch {
+        return ACCENT_DEFAULT;
+    }
+}
+
 export function shouldShowChangelog(storedVersion, currentVersion = APP_CHANGELOG_VERSION) {
     return storedVersion !== currentVersion;
 }
@@ -52,4 +78,94 @@ export function treeBranchPrefix(depth, isLast = false) {
         return "";
     }
     return isLast ? "└─" : "├─";
+}
+
+export function escapeHTML(value) {
+    return String(value).replace(
+        /[&<>"']/g,
+        character => ({
+            "&": "&amp;",
+            "<": "&lt;",
+            ">": "&gt;",
+            '"': "&quot;",
+            "'": "&#039;"
+        })[character]
+    );
+}
+
+export function disposeMaterial(material) {
+    if (!material) {
+        return;
+    }
+    for (const value of Object.values(material)) {
+        if (value && value.isTexture && typeof value.dispose === "function") {
+            value.dispose();
+        }
+    }
+    if (typeof material.dispose === "function") {
+        material.dispose();
+    }
+}
+
+// Dispose every material/texture owned by an MTLLoader MaterialCreator.
+export function disposeMaterialCreator(creator) {
+    if (!creator) {
+        return;
+    }
+    const materials = creator.materials || creator;
+    if (materials && typeof materials === "object") {
+        for (const material of Object.values(materials)) {
+            disposeMaterial(material);
+        }
+    }
+}
+
+// Release geometries, materials, and textures owned by a loaded model.
+export function disposeObject(root) {
+    if (!root || typeof root.traverse !== "function") {
+        return;
+    }
+    root.traverse((child) => {
+        if (!child.isMesh) {
+            return;
+        }
+        if (child.geometry && typeof child.geometry.dispose === "function") {
+            child.geometry.dispose();
+        }
+        const materials = Array.isArray(child.material)
+            ? child.material
+            : [child.material];
+        for (const material of materials) {
+            disposeMaterial(material);
+        }
+    });
+}
+
+export function explorerNode(name, meta, cls, depth, warning = null, targetName = null, isLast = false) {
+    const d = depth || 0;
+    const pad = 10 + d * 16; /* indent room for the CSS guide lines */
+    const metaHtml = meta !== null && meta !== undefined
+        ? `<span class="node-meta">${escapeHTML(meta)}</span>`
+        : "";
+    const warningHtml = warning
+        ? `<span class="node-warning" title="${escapeHTML(warning)}">⚠</span>`
+        : "";
+    const badgeHtml = targetName
+        ? `<span class="node-badge">${escapeHTML(cls)}</span>`
+        : "";
+    const eyeHtml = targetName
+        ? `<button type="button" class="node-eye" data-eye-target="${escapeHTML(targetName)}" title="👁" aria-label="Toggle visibility">👁</button>`
+        : "";
+    const targetAttr = targetName
+        ? ` data-preview-target="${escapeHTML(targetName)}" tabindex="0"`
+        : "";
+    const lastAttr = isLast ? ` data-last="true"` : "";
+    return `<div class="explorer-node" data-depth="${d}"${lastAttr} style="padding-left:${pad}px" title="${escapeHTML(name)}"${targetAttr}>`
+        + `<span class="node-icon ${cls}"></span>`
+        + `<span class="node-name">${escapeHTML(name)}</span>`
+        + badgeHtml
+        + warningHtml
+        + metaHtml
+        + eyeHtml
+        + `</div>`;
 }
