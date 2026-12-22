@@ -506,3 +506,214 @@ test.describe("frontend refactor verification", () => {
         }, 30000);
     });
 });
+
+// ---- Batch 2 regression coverage ----
+
+const MOCK_OBJ = [
+    "v 0 0 0",
+    "v 1 0 0",
+    "v 0 1 0",
+    "vt 0 0",
+    "vt 1 0",
+    "vt 0 1",
+    "vn 0 0 -1",
+    "usemtl cloth",
+    "o Head",
+    "g Head",
+    "f 1/1/1 2/2/1 3/3/1",
+    ""
+].join("\n");
+
+const MOCK_PNG = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Y9Z0ZkAAAAASUVORK5CYII=",
+    "base64"
+);
+
+function mockProfiles() {
+    return {
+        layered: {
+            id: "111",
+            username: "layered",
+            displayName: "Layered",
+            rigType: "R15",
+            compatibility: {
+                status: "compatible",
+                matched: 15,
+                expected: 15,
+                missing: [],
+                hasLayeredClothing: true
+            }
+        },
+        classic: {
+            id: "222",
+            username: "classic",
+            displayName: "Classic",
+            rigType: "R6",
+            compatibility: {
+                status: "compatible",
+                matched: 6,
+                expected: 6,
+                missing: [],
+                hasLayeredClothing: false
+            }
+        },
+        model: {
+            id: "333",
+            username: "model",
+            displayName: "Model",
+            rigType: "R15",
+            compatibility: {
+                status: "compatible",
+                matched: 15,
+                expected: 15,
+                missing: [],
+                hasLayeredClothing: false
+            }
+        }
+    };
+}
+
+async function installMockApi(page, {
+    profiles = mockProfiles(),
+    obj = MOCK_OBJ,
+    mtl = "newmtl cloth\nKd 1 1 1\n",
+    onAsset = null,
+    onConvert = null
+} = {}) {
+    const byId = new Map(Object.values(profiles).map((p) => [p.id, p]));
+    const byUsername = new Map(Object.values(profiles).map((p) => [p.username, p]));
+
+    await page.route("**/api/health", async (route) => {
+        await route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({ status: "ok", version: "test" })
+        });
+    });
+    await page.route("**/api/roblox/user", async (route) => {
+        let username = "";
+        try {
+            username = route.request().postDataJSON()?.username || "";
+        } catch {
+            username = "";
+        }
+        const profile = byUsername.get(username) || profiles.model;
+        await route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+                success: true,
+                user: {
+                    id: profile.id,
+                    username: profile.username,
+                    displayName: profile.displayName
+                }
+            })
+        });
+    });
+    await page.route("**/api/roblox/download/**", async (route) => {
+        const id = decodeURIComponent(
+            route.request().url().split("/download/")[1].split(/[?#]/)[0]
+        );
+        const profile = byId.get(id) || profiles.model;
+        await route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+                success: true,
+                files: ["avatar.obj", "avatar.mtl"],
+                totalSize: obj.length + mtl.length,
+                textureCount: 0,
+                rigType: profile.rigType,
+                compatibility: profile.compatibility
+            })
+        });
+    });
+    await page.route("**/api/roblox/parts/**", async (route) => {
+        const id = decodeURIComponent(
+            route.request().url().split("/parts/")[1].split(/[?#]/)[0]
+        );
+        const profile = byId.get(id) || profiles.model;
+        await route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+                success: true,
+                rigType: profile.rigType,
+                compatibility: profile.compatibility,
+                groups: [],
+                bones: []
+            })
+        });
+    });
+    await page.route("**/assets/**", async (route) => {
+        const clean = route.request().url().split(/[?#]/)[0];
+        if (onAsset && await onAsset(route, clean)) {
+            return;
+        }
+        if (clean.endsWith("/avatar.mtl")) {
+            await route.fulfill({ status: 200, contentType: "text/plain", body: mtl });
+        } else if (clean.endsWith("/avatar.obj")) {
+            await route.fulfill({ status: 200, contentType: "text/plain", body: obj });
+        } else if (/\/texture\d+\.png$/i.test(clean)) {
+            await route.fulfill({ status: 200, contentType: "image/png", body: MOCK_PNG });
+        } else {
+            await route.fulfill({ status: 404, body: "" });
+        }
+    });
+    await page.route("**/api/roblox/convert/**", async (route) => {
+        if (onConvert) {
+            await onConvert(route);
+            return;
+        }
+        await route.fulfill({
+            status: 200,
+            contentType: "model/gltf-binary",
+            body: Buffer.from("glb")
+        });
+    });
+}
+
+async function searchFor(page, username) {
+    await page.locator("#searchInput").fill(username);
+    await page.locator("#searchButton").click();
+    await expect(page.locator("#status")).toContainText("3D model loaded successfully!", {
+        timeout: 15000
+    });
+}
+
+test.describe("batch 2 regressions", () => {
+    test("bounding box toggle, live FPS, and flipped-normals badge stay synced", async ({ page }) => {
+        await installMockApi(page);
+        await page.goto(`${BASE}/?debug=1`, { waitUntil: "domcontentloaded" });
+        await expect(page.locator("#apiStatusText")).toContainText("API Online", { timeout: 15000 });
+
+        await searchFor(page, "model");
+        await expect(page.locator("#flipWarning")).toBeVisible();
+
+        await page.locator("#viewerSidebarToggle").click();
+        await expect(page.locator("#viewerSidebar")).toBeVisible();
+
+        // Live FPS uses the real HTML id.
+        await expect(page.locator("#sidebarDbgFps")).toHaveText(/^\d+$/, { timeout: 5000 });
+
+        // Bounding-box toggle actually creates/removes the helper.
+        const bbox = page.locator("#sidebarDebugBBox");
+        await bbox.check();
+        await expect.poll(() => page.evaluate(() => window.__AAE_DEBUG__.state().boundingBox)).toBe(true);
+        await bbox.uncheck();
+        await expect.poll(() => page.evaluate(() => window.__AAE_DEBUG__.state().boundingBox)).toBe(false);
+
+        // Close the drawer so the warning badge is clickable, then verify the
+        // sidebar checkbox stays synced with the warning-badge toggle.
+        await page.locator("#viewerSidebarClose").click();
+        const backface = page.locator("#sidebarBackfaceCulling");
+        await expect(backface).toBeChecked();
+        await page.locator("#flipWarning").click();
+        await expect(backface).not.toBeChecked();
+        expect(await page.evaluate(() => window.__AAE_DEBUG__.state().backfaceCulling)).toBe(false);
+        await page.locator("#flipWarning").click();
+        await expect(backface).toBeChecked();
+    }, 30000);
+
+});

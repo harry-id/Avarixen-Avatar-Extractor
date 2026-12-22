@@ -662,7 +662,7 @@ function updateBoundingBoxHelper() {
         scene.remove(boundingBoxHelper);
         boundingBoxHelper = null;
     }
-    const toggle = document.getElementById("debugBBox");
+    const toggle = document.getElementById("sidebarDebugBBox");
     if (toggle && toggle.checked && currentModel) {
         boundingBoxHelper = new THREE.Box3Helper(
             new THREE.Box3().setFromObject(currentModel),
@@ -709,7 +709,6 @@ function updateDebugStats() {
         String(compatibilityHasLayeredClothing(currentCompatibility))
     );
     // Mirror stats to the right-side inspector sidebar.
-    setText("sidebarDbgFps", document.getElementById("dbgFps")?.textContent || "–");
     setText("sidebarDbgTriangles", String(renderer.info.render.triangles));
     setText("sidebarDbgDrawCalls", String(renderer.info.render.calls));
     setText("sidebarDbgBones", currentRigType ? `${boneCount} bones` : "–");
@@ -786,8 +785,7 @@ function normalizePreviewName(name) {
 }
 
 function updateViewerDiagnostics() {
-    const toggle = document.getElementById("backfaceCulling");
-    const toggleRow = document.getElementById("backfaceCullingToggle");
+    const toggle = document.getElementById("sidebarBackfaceCulling");
     const warning = document.getElementById("flipWarning");
     const warningText = document.getElementById("flipWarningText");
     const hasModel = Boolean(currentModel);
@@ -795,9 +793,6 @@ function updateViewerDiagnostics() {
     if (toggle) {
         toggle.disabled = !hasModel;
         toggle.checked = backfaceCullingEnabled;
-    }
-    if (toggleRow) {
-        toggleRow.classList.toggle("disabled", !hasModel);
     }
     if (warning) {
         warning.hidden = currentFlippedNormals.size === 0;
@@ -812,7 +807,7 @@ function updateViewerDiagnostics() {
 function applyBackfaceCulling(enabled) {
     backfaceCullingEnabled = Boolean(enabled);
 
-    const toggle = document.getElementById("backfaceCulling");
+    const toggle = document.getElementById("sidebarBackfaceCulling");
     if (toggle) {
         toggle.checked = backfaceCullingEnabled;
     }
@@ -1400,6 +1395,8 @@ if (new URLSearchParams(location.search).has("debug")) {
                 groupCount: Array.isArray(currentGroups) ? currentGroups.length : 0,
                 flippedNormalMeshes: currentFlippedNormals.size,
                 backfaceCulling: backfaceCullingEnabled,
+                boundingBox: Boolean(boundingBoxHelper),
+                highlight: Boolean(highlightHelper),
                 sceneChildren: scene.children.length
             }),
             memory: () => ({
@@ -2632,7 +2629,7 @@ function animate(timestamp) {
 
     if (timestamp - lastDebugStatsAt > 250) {
         lastDebugStatsAt = timestamp;
-        const fpsEl = document.getElementById("dbgFps");
+        const fpsEl = document.getElementById("sidebarDbgFps");
         if (fpsEl) fpsEl.textContent = String(Math.round(debugFpsEma));
         updateDebugStats();
     }
