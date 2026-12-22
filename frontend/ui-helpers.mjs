@@ -236,6 +236,127 @@ export function isOwnProfile(currentUser, profile) {
     return Boolean(current && viewed && current === viewed);
 }
 
+// ---- User Lookup helpers ----
+
+export function formatAccountAge(created, now = new Date()) {
+    if (!created) {
+        return "";
+    }
+
+    const createdDate = created instanceof Date ? created : new Date(created);
+    const nowDate = now instanceof Date ? now : new Date(now);
+
+    if (Number.isNaN(createdDate.getTime()) || Number.isNaN(nowDate.getTime())) {
+        return "";
+    }
+
+    if (nowDate.getTime() < createdDate.getTime()) {
+        return "0d";
+    }
+
+    let years = nowDate.getUTCFullYear() - createdDate.getUTCFullYear();
+    let months = nowDate.getUTCMonth() - createdDate.getUTCMonth();
+
+    if (nowDate.getUTCDate() < createdDate.getUTCDate()) {
+        months -= 1;
+    }
+
+    if (months < 0) {
+        years -= 1;
+        months += 12;
+    }
+
+    if (years < 0) {
+        return "0d";
+    }
+
+    if (years > 0) {
+        return months > 0 ? `${years}y ${months}m` : `${years}y`;
+    }
+
+    if (months > 0) {
+        return `${months}m`;
+    }
+
+    const days = Math.max(0, Math.floor((nowDate.getTime() - createdDate.getTime()) / 86_400_000));
+    return `${days}d`;
+}
+
+export function formatJoinedDate(created, lang = "en") {
+    if (!created) {
+        return "—";
+    }
+
+    const date = created instanceof Date ? created : new Date(created);
+    if (Number.isNaN(date.getTime())) {
+        return "—";
+    }
+
+    const locale = String(lang).toLowerCase().startsWith("id") ? "id-ID" : "en-US";
+
+    try {
+        return new Intl.DateTimeFormat(locale, {
+            year: "numeric",
+            month: "short",
+            day: "numeric",
+            timeZone: "UTC"
+        }).format(date);
+    } catch {
+        return date.toISOString().slice(0, 10);
+    }
+}
+
+export function formatProfileCount(value, lang = "en") {
+    if (value === null || value === undefined || value === "") {
+        return "—";
+    }
+
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric)) {
+        return "—";
+    }
+
+    const locale = String(lang).toLowerCase().startsWith("id") ? "id-ID" : "en-US";
+
+    try {
+        return numeric.toLocaleString(locale);
+    } catch {
+        return String(numeric);
+    }
+}
+
+export function filterGroups(groups, query) {
+    if (!Array.isArray(groups)) {
+        return [];
+    }
+
+    const term = typeof query === "string" ? query.trim().toLowerCase() : "";
+    if (!term) {
+        return groups.slice();
+    }
+
+    return groups.filter((entry) => {
+        if (!entry || typeof entry !== "object") {
+            return false;
+        }
+
+        const name = typeof entry.name === "string" ? entry.name.toLowerCase() : "";
+        const roleName = entry.role && typeof entry.role.name === "string"
+            ? entry.role.name.toLowerCase()
+            : "";
+
+        return name.includes(term) || roleName.includes(term);
+    });
+}
+
+export function isPartialFailure(profile, section) {
+    return Boolean(
+        profile &&
+        Array.isArray(profile.partialFailures) &&
+        profile.partialFailures.includes(section)
+    );
+}
+
 export function escapeHTML(value) {
     return String(value).replace(
         /[&<>"']/g,

@@ -51,7 +51,6 @@
         </button>
         <button type="button" class="nav-item" data-view="lookup">
             <span data-i18n="navUserLookup">User Lookup</span>
-            <span class="nav-badge" data-i18n="wipBadge">WIP</span>
         </button>
         <button type="button" class="nav-item" data-view="community">
             <span data-i18n="navCommunity">Community Assets</span>
@@ -264,10 +263,21 @@
 </section>
 
 <section id="view-lookup" class="app-view" hidden>
-    <div class="placeholder-card">
-        <span class="nav-badge" data-i18n="wipBadge">WIP</span>
-        <h2 data-i18n="lookupWipTitle">User Lookup — coming soon</h2>
-        <p data-i18n="lookupWipBody">A per-user profile and outfit breakdown is in development: look up a user, see the clothing and accessories they wear, then jump straight into the exporter.</p>
+    <div class="lookup-view">
+        <form class="search-box lookup-search" id="lookupForm">
+            <input
+                type="text"
+                id="lookupInput"
+                placeholder="Enter Roblox username or user ID..."
+                autocomplete="off"
+                data-i18n-placeholder="lookupPlaceholder"
+            >
+            <button type="submit" id="lookupButton" data-i18n="lookupSearchButton">Search User</button>
+        </form>
+        <div id="lookupState" class="lookup-state" role="status" aria-live="polite">
+            <div class="lookup-empty" data-i18n="lookupEmptyState">Search a Roblox username or user ID to view profile details.</div>
+        </div>
+        <div id="lookupProfile" class="lookup-profile" hidden></div>
     </div>
 </section>
 

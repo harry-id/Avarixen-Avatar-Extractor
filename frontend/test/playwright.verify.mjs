@@ -2648,3 +2648,589 @@ test.describe("v1.4.0-beta.2 account security and sync", () => {
         expect(consoleErrors).toEqual([]);
     }, 45000);
 });
+
+// ---- User Lookup coverage ----
+
+function lookupProfileFixture(overrides = {}) {
+    return {
+        id: 333,
+        name: "model",
+        displayName: "Model",
+        description: "Hello\nworld",
+        created: "2020-01-15T00:00:00.000Z",
+        isBanned: false,
+        hasVerifiedBadge: false,
+        headshotUrl: "https://tr.rbxcdn.com/180x180/headshot.png",
+        counts: { friends: 12, followers: 34, following: 56 },
+        groups: [],
+        partialFailures: [],
+        ...overrides
+    };
+}
+
+function lookupGroupsFixture() {
+    return [
+        { id: 1, name: "Alpha Builders", memberCount: 1200, isVerifiedBadge: true, role: { name: "Owner", rank: 255 } },
+        { id: 2, name: "Alpha Testers", memberCount: 42, isVerifiedBadge: false, role: { name: "Member", rank: 1 } },
+        { id: 3, name: "Beta Squad", memberCount: 77, isVerifiedBadge: false, role: { name: "Moderator", rank: 100 } },
+        { id: 4, name: "Gamma Guild", memberCount: 8, isVerifiedBadge: false, role: { name: "Member", rank: 1 } },
+        { id: 5, name: "Delta Devs", memberCount: 500, isVerifiedBadge: true, role: { name: "Contributor", rank: 50 } },
+        { id: 6, name: "Epsilon Elite", memberCount: 3, isVerifiedBadge: false, role: { name: "Member", rank: 1 } },
+        { id: 7, name: "Zeta Zone", memberCount: 9000, isVerifiedBadge: false, role: { name: "Officer", rank: 200 } }
+    ];
+}
+
+async function installLookupApi(page, {
+    profileById = {},
+    profiles = mockProfiles(),
+    onProfile = null
+} = {}) {
+    await installMockApi(page, { profiles });
+    const profileRequests = [];
+
+    await page.route("**/api/roblox/profile/**", async (route) => {
+        const id = decodeURIComponent(
+            route.request().url().split("/profile/")[1].split(/[?#]/)[0]
+        );
+        profileRequests.push(id);
+        if (onProfile) {
+            const handled = await onProfile(route, id);
+            if (handled) {
+                return;
+            }
+        }
+        const profile = profileById[id];
+        if (!profile) {
+            await route.fulfill({
+                status: 404,
+                contentType: "application/json",
+                body: JSON.stringify({ success: false, message: "Roblox account not found." })
+            });
+            return;
+        }
+        await route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({ success: true, profile })
+        });
+    });
+
+    await page.route(/^https:\/\/[^/]+\.rbxcdn\.com\//, async (route) => {
+        await route.fulfill({ status: 200, contentType: "image/png", body: MOCK_PNG });
+    });
+
+    return { profileRequests };
+}
+
+function trackCspViolations(page) {
+    return page.addInitScript(() => {
+        window.__cspViolations = [];
+        document.addEventListener("securitypolicyviolation", (event) => {
+            window.__cspViolations.push({
+                directive: event.violatedDirective,
+                blockedURI: event.blockedURI
+            });
+        });
+    });
+}
+
+async function openLookupView(page, { mobile = false } = {}) {
+    if (mobile) {
+        const openBtn = page.locator("#sidebarOpenBtn");
+        if (await openBtn.isVisible()) {
+            await openBtn.click();
+            await page.waitForTimeout(250);
+        }
+    }
+    await page.locator('button.nav-item[data-view="lookup"]').click();
+    await expect(page.locator("#view-lookup")).toBeVisible();
+}
+
+test.describe("user lookup", () => {
+    test.describe("desktop 1280x800", () => {
+        test.use({ viewport: { width: 1280, height: 800 } });
+
+        test("nav has no WIP badge and profile renders safely with filterable groups", async ({ page }) => {
+            await trackCspViolations(page);
+            const consoleErrors = [];
+            page.on("console", (msg) => {
+                if (msg.type() === "error" && !isApiError(msg.text())) {
+                    consoleErrors.push(msg.text());
+                }
+            });
+
+            const hostileDisplay = 'Model <script>window.__lookupXss=1</script>';
+            const hostileBio = 'Line one\n<img src=x onerror="window.__lookupXss=2">\n<b>bold?</b>';
+            const hostileGroupName = '<script>window.__lookupXss=3</script>Alpha "Friends"';
+            const groups = lookupGroupsFixture();
+            groups[0] = { ...groups[0], name: hostileGroupName };
+            const profile = lookupProfileFixture({
+                displayName: hostileDisplay,
+                description: hostileBio,
+                hasVerifiedBadge: true,
+                isBanned: true,
+                counts: { friends: 1234, followers: 34, following: 56 },
+                groups
+            });
+
+            await installLookupApi(page, {
+                profileById: { 333: profile },
+                profiles: {
+                    model: {
+                        id: "333",
+                        username: "model",
+                        displayName: "Model",
+                        rigType: "R15",
+                        compatibility: { status: "compatible", matched: 15, expected: 15, missing: [], hasLayeredClothing: false }
+                    }
+                }
+            });
+
+            await page.goto(BASE, { waitUntil: "domcontentloaded" });
+            await dismissChangelog(page);
+
+            const lookupNav = page.locator('button.nav-item[data-view="lookup"]');
+            await expect(lookupNav.locator(".nav-badge")).toHaveCount(0);
+            await expect(page.locator('button.nav-item[data-view="community"] .nav-badge')).toHaveText("WIP");
+
+            await openLookupView(page);
+            await expect(page.locator(".lookup-empty")).toContainText("Search a Roblox username or user ID");
+
+            const searchBox = await page.evaluate(() => {
+                const input = document.querySelector("#lookupInput");
+                const button = document.querySelector("#lookupButton");
+                const inputRect = input.getBoundingClientRect();
+                const buttonRect = button.getBoundingClientRect();
+                const inputStyle = getComputedStyle(input);
+                const buttonStyle = getComputedStyle(button);
+                return {
+                    inputHeight: inputStyle.height,
+                    buttonHeight: buttonStyle.height,
+                    sameRow: Math.abs(inputRect.top - buttonRect.top) <= 2,
+                    gap: Math.round(buttonRect.left - inputRect.right)
+                };
+            });
+            expect(searchBox.inputHeight).toBe("40px");
+            expect(searchBox.buttonHeight).toBe("40px");
+            expect(searchBox.sameRow).toBe(true);
+            expect(searchBox.gap).toBe(8);
+
+            await page.locator("#lookupInput").fill("model");
+            await page.locator("#lookupButton").click();
+            await expect(page.locator("#lookupProfile")).toBeVisible();
+            await expect(page.locator(".lookup-display-name")).toHaveText(hostileDisplay);
+            await expect(page.locator(".lookup-username")).toHaveText("@model");
+            await expect(page.locator(".lookup-badge-verified")).toHaveText("Verified");
+            await expect(page.locator(".lookup-badge-banned")).toHaveText("Banned");
+            await expect(page.locator(".lookup-avatar-frame img")).toHaveAttribute(
+                "src",
+                "https://tr.rbxcdn.com/180x180/headshot.png"
+            );
+            await expect.poll(() => page.evaluate(() => {
+                const img = document.querySelector(".lookup-avatar-frame img");
+                return Boolean(img && img.complete && img.naturalWidth > 0);
+            })).toBe(true);
+
+            const stats = await page.evaluate(() => {
+                const out = {};
+                for (const tile of document.querySelectorAll(".lookup-stat")) {
+                    const label = tile.querySelector(".lookup-stat-label")?.textContent;
+                    out[label] = {
+                        value: tile.querySelector(".lookup-stat-value")?.textContent,
+                        sub: tile.querySelector(".lookup-stat-sub")?.textContent || ""
+                    };
+                }
+                return out;
+            });
+            expect(stats.Friends.value).toBe("1,234");
+            expect(stats.Followers.value).toBe("34");
+            expect(stats.Following.value).toBe("56");
+            expect(stats.Joined.value).toMatch(/2020/);
+            expect(stats.Joined.sub).toMatch(/^\d+y( \d+m)?$|^\d+m$|^\d+d$/);
+
+            const bio = page.locator(".lookup-bio-text");
+            expect(await bio.textContent()).toBe(hostileBio);
+            expect(await bio.innerHTML()).toContain("&lt;img");
+            expect(await page.locator(".lookup-bio-text img, .lookup-bio-text script, .lookup-bio-text b").count()).toBe(0);
+            expect(await page.evaluate(() => window.__lookupXss)).toBeUndefined();
+            expect(await page.locator(".lookup-group-row script").count()).toBe(0);
+
+            const groupLinks = page.locator(".lookup-group-row .lookup-group-name");
+            await expect(page.locator(".lookup-groups-details summary")).toContainText("Groups (7)");
+            await expect(page.locator("#lookupGroupsFilter")).toBeVisible();
+            await expect(groupLinks).toHaveCount(7);
+            await expect(groupLinks.first()).toHaveText(hostileGroupName);
+            expect(await groupLinks.first().getAttribute("href")).toBe("https://www.roblox.com/groups/1");
+            expect(await groupLinks.first().getAttribute("target")).toBe("_blank");
+            expect(await groupLinks.first().getAttribute("rel")).toBe("noopener noreferrer");
+            await expect(page.locator(".lookup-group-row").first()).toContainText("Owner");
+            await expect(page.locator(".lookup-group-row").first()).toContainText("Rank 255");
+            await expect(page.locator(".lookup-group-row").first()).toContainText("1,200 members");
+
+            await page.locator("#lookupGroupsFilter").fill("alpha");
+            await expect(groupLinks).toHaveCount(2);
+            await page.locator("#lookupGroupsFilter").fill("moderator");
+            await expect(groupLinks).toHaveCount(1);
+            await expect(groupLinks.first()).toHaveText("Beta Squad");
+            await page.locator("#lookupGroupsFilter").fill("nothing-matches");
+            await expect(page.locator(".lookup-groups-list .lookup-groups-empty")).toHaveText("No groups match your filter.");
+            await page.locator("#lookupGroupsFilter").fill("");
+            await expect(groupLinks).toHaveCount(7);
+
+            const robloxLink = page.locator(".lookup-roblox-link");
+            await expect(robloxLink).toHaveAttribute("href", "https://www.roblox.com/users/333/profile");
+            await expect(robloxLink).toHaveAttribute("target", "_blank");
+            await expect(robloxLink).toHaveAttribute("rel", "noopener noreferrer");
+
+            const copyButton = page.locator(".lookup-copy-btn");
+            await copyButton.click();
+            await expect(copyButton).toHaveText("Copied");
+            await expect(copyButton).toHaveText("User ID: 333", { timeout: 4000 });
+
+            expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
+            expect(consoleErrors).toEqual([]);
+        }, 60000);
+
+        test("numeric lookup handles partial failures with dashes and fallback monogram", async ({ page }) => {
+            const userRequests = [];
+            page.on("request", (req) => {
+                if (req.method() === "POST" && req.url().includes("/api/roblox/user")) {
+                    userRequests.push(req.url());
+                }
+            });
+            const profile = lookupProfileFixture({
+                id: 156,
+                name: "builderman",
+                displayName: "Builderman",
+                headshotUrl: null,
+                counts: { friends: 0, followers: null, following: null },
+                groups: null,
+                partialFailures: ["followers", "following", "headshot", "groups"]
+            });
+            const { profileRequests } = await installLookupApi(page, {
+                profileById: { 156: profile }
+            });
+
+            await page.goto(BASE, { waitUntil: "domcontentloaded" });
+            await dismissChangelog(page);
+            await openLookupView(page);
+            await page.locator("#lookupInput").fill("156");
+            await page.locator("#lookupButton").click();
+            await expect(page.locator("#lookupProfile")).toBeVisible();
+
+            expect(userRequests).toEqual([]);
+            expect(profileRequests).toEqual(["156"]);
+            await expect(page.locator(".lookup-display-name")).toHaveText("Builderman");
+            await expect(page.locator(".lookup-avatar-frame img")).toHaveCount(0);
+            await expect(page.locator(".lookup-avatar-fallback")).toHaveText("B");
+
+            const stats = await page.evaluate(() => {
+                const out = {};
+                for (const tile of document.querySelectorAll(".lookup-stat")) {
+                    out[tile.querySelector(".lookup-stat-label")?.textContent] =
+                        tile.querySelector(".lookup-stat-value")?.textContent;
+                }
+                return out;
+            });
+            expect(stats.Friends).toBe("0");
+            expect(stats.Followers).toBe("—");
+            expect(stats.Following).toBe("—");
+
+            await expect(page.locator(".lookup-groups-details summary")).toContainText("Groups (—)");
+            await expect(page.locator(".lookup-groups-empty")).toHaveText("Groups unavailable right now.");
+            await expect(page.locator("#lookupGroupsFilter")).toHaveCount(0);
+        }, 60000);
+
+        test("loading skeleton and localized error states (empty, 404, 429, offline, upstream)", async ({ page }) => {
+            let releaseProfile;
+            const profileGate = new Promise((resolve) => { releaseProfile = resolve; });
+            let markProfileStarted;
+            const profileStarted = new Promise((resolve) => { markProfileStarted = resolve; });
+
+            await installLookupApi(page, {
+                profileById: { 333: lookupProfileFixture() },
+                onProfile: async (route, id) => {
+                    if (id === "333") {
+                        markProfileStarted();
+                        await profileGate;
+                        await route.fulfill({
+                            status: 200,
+                            contentType: "application/json",
+                            body: JSON.stringify({ success: true, profile: lookupProfileFixture() })
+                        });
+                        return true;
+                    }
+                    if (id === "404") {
+                        await route.fulfill({
+                            status: 404,
+                            contentType: "application/json",
+                            body: JSON.stringify({ success: false, message: "Roblox account not found." })
+                        });
+                        return true;
+                    }
+                    if (id === "429") {
+                        await route.fulfill({
+                            status: 429,
+                            contentType: "application/json",
+                            body: JSON.stringify({ success: false, code: "rate_limited", message: "Too many requests" })
+                        });
+                        return true;
+                    }
+                    if (id === "500") {
+                        await route.fulfill({
+                            status: 500,
+                            contentType: "application/json",
+                            body: JSON.stringify({ success: false, message: "Internal error" })
+                        });
+                        return true;
+                    }
+                    if (id === "999") {
+                        await route.abort();
+                        return true;
+                    }
+                    return false;
+                }
+            });
+
+            await page.goto(BASE, { waitUntil: "domcontentloaded" });
+            await dismissChangelog(page);
+            await openLookupView(page);
+
+            // Empty query.
+            await page.locator("#lookupButton").click();
+            await expect(page.locator(".lookup-error")).toHaveText("Please enter a Roblox username or user ID first.");
+
+            // Loading skeleton while the profile request is held open.
+            await page.locator("#lookupInput").fill("333");
+            await page.locator("#lookupButton").click();
+            await profileStarted;
+            await expect(page.locator(".lookup-skeleton")).toBeVisible();
+            await expect(page.locator(".lookup-loading-text")).toHaveText("Loading profile...");
+            releaseProfile();
+            await expect(page.locator("#lookupProfile")).toBeVisible();
+            await expect(page.locator(".lookup-display-name")).toHaveText("Model");
+
+            // 404 clears the profile and shows not found.
+            await page.locator("#lookupInput").fill("404");
+            await page.locator("#lookupButton").click();
+            await expect(page.locator(".lookup-error")).toHaveText("Roblox account not found.");
+            await expect(page.locator("#lookupProfile")).toBeHidden();
+
+            // 429 rate limit.
+            await page.locator("#lookupInput").fill("429");
+            await page.locator("#lookupButton").click();
+            await expect(page.locator(".lookup-error")).toHaveText("Too many requests. Wait a moment and try again.");
+
+            // Offline / network abort.
+            await page.locator("#lookupInput").fill("999");
+            await page.locator("#lookupButton").click();
+            await expect(page.locator(".lookup-error")).toHaveText("API is offline. Please try again shortly.");
+
+            // Generic upstream failure.
+            await page.locator("#lookupInput").fill("500");
+            await page.locator("#lookupButton").click();
+            await expect(page.locator(".lookup-error")).toHaveText("Failed to load Roblox profile.");
+        }, 60000);
+
+        test("Open in Avatar Exporter switches views and triggers the avatar lookup", async ({ page }) => {
+            const requests = [];
+            page.on("request", (req) => {
+                if (req.url().includes("/api/roblox/")) {
+                    requests.push(`${req.method()} ${req.url()}`);
+                }
+            });
+
+            await installLookupApi(page, {
+                profileById: { 333: lookupProfileFixture({ name: "model", displayName: "Model" }) }
+            });
+
+            await page.goto(BASE, { waitUntil: "domcontentloaded" });
+            await dismissChangelog(page);
+            await openLookupView(page);
+            await page.locator("#lookupInput").fill("333");
+            await page.locator("#lookupButton").click();
+            await expect(page.locator("#lookupProfile")).toBeVisible();
+
+            await page.locator(".lookup-open-exporter").click();
+            await expect(page.locator("#view-exporter")).toBeVisible();
+            await expect(page.locator("#view-lookup")).toBeHidden();
+            await expect(page.locator("#searchInput")).toHaveValue("model");
+            await expect(page.locator("#status")).toContainText("3D model loaded successfully!", { timeout: 15000 });
+            expect(requests.some((entry) => entry.includes("POST") && entry.includes("/api/roblox/user"))).toBe(true);
+            expect(requests.some((entry) => entry.includes("/api/roblox/download/333"))).toBe(true);
+        }, 60000);
+
+        test("themes and accents render without overflow or CSP violations", async ({ page }) => {
+            await trackCspViolations(page);
+            const consoleErrors = [];
+            page.on("console", (msg) => {
+                if (msg.type() === "error" && !isApiError(msg.text())) {
+                    consoleErrors.push(msg.text());
+                }
+            });
+
+            await installLookupApi(page, {
+                profileById: {
+                    333: lookupProfileFixture({
+                        displayName: "Model",
+                        description: "A bio that is long enough to wrap across lines when the viewport is narrow. ".repeat(3),
+                        groups: lookupGroupsFixture()
+                    })
+                }
+            });
+
+            await page.goto(BASE, { waitUntil: "domcontentloaded" });
+            await dismissChangelog(page);
+            await openLookupView(page);
+            await page.locator("#lookupInput").fill("333");
+            await page.locator("#lookupButton").click();
+            await expect(page.locator("#lookupProfile")).toBeVisible();
+
+            const accentButton = await page.evaluate(() => {
+                const button = document.querySelector(".lookup-open-exporter");
+                const rootStyle = getComputedStyle(document.documentElement);
+                const style = getComputedStyle(button);
+                return {
+                    accent: rootStyle.getPropertyValue("--accent").trim(),
+                    background: style.backgroundColor,
+                    color: style.color,
+                    border: style.borderTopColor,
+                    height: style.height
+                };
+            });
+            const accentRgb = hexToRgbString(accentButton.accent);
+            expect(accentButton.background).toBe(accentRgb);
+            expect(accentButton.border).toBe(accentRgb);
+            expect(accentButton.height).toBe("36px");
+
+            const expectedBodyBg = {
+                dark: "rgb(9, 9, 11)",
+                light: "rgb(244, 244, 245)",
+                blue: "rgb(11, 18, 32)"
+            };
+            for (const theme of ["dark", "light", "blue"]) {
+                await page.evaluate((value) => {
+                    const select = document.querySelector("#settingsTheme");
+                    select.value = value;
+                    select.dispatchEvent(new Event("change", { bubbles: true }));
+                }, theme);
+                await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+                await expect(page.locator("body")).toHaveCSS("background-color", expectedBodyBg[theme]);
+                const metrics = await page.evaluate(() => ({
+                    scrollWidth: document.documentElement.scrollWidth,
+                    innerWidth: window.innerWidth,
+                    profileVisible: Boolean(document.querySelector("#lookupProfile") && !document.querySelector("#lookupProfile").hidden),
+                    cardBg: getComputedStyle(document.querySelector(".lookup-card")).backgroundColor
+                }));
+                expect(metrics.profileVisible).toBe(true);
+                expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.innerWidth);
+                expect(metrics.cardBg).not.toBe("rgba(0, 0, 0, 0)");
+            }
+
+            // Accent preset applies to the primary lookup action.
+            await page.evaluate(() => {
+                document.querySelector('.accent-swatch[data-accent-choice="cyan"]').click();
+            });
+            const cyanState = await page.evaluate(() => {
+                const rootStyle = getComputedStyle(document.documentElement);
+                return {
+                    accent: rootStyle.getPropertyValue("--accent").trim(),
+                    background: getComputedStyle(document.querySelector(".lookup-open-exporter")).backgroundColor
+                };
+            });
+            expect(cyanState.background).toBe(hexToRgbString(cyanState.accent));
+
+            expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
+            expect(consoleErrors).toEqual([]);
+        }, 60000);
+    });
+
+    test.describe("mobile 390x844", () => {
+        test.use({ viewport: { width: 390, height: 844 } });
+
+        test("lookup nav has no WIP badge and profile fits cleanly across themes", async ({ page }) => {
+            await trackCspViolations(page);
+            const consoleErrors = [];
+            page.on("console", (msg) => {
+                if (msg.type() === "error" && !isApiError(msg.text())) {
+                    consoleErrors.push(msg.text());
+                }
+            });
+
+            await installLookupApi(page, {
+                profileById: {
+                    333: lookupProfileFixture({
+                        displayName: "Mobile <script>window.__lookupXss=4</script> Model",
+                        description: "Long bio text ".repeat(20),
+                        hasVerifiedBadge: true,
+                        isBanned: false,
+                        groups: lookupGroupsFixture()
+                    })
+                }
+            });
+
+            await page.goto(BASE, { waitUntil: "domcontentloaded" });
+            await dismissChangelog(page);
+            await openLookupView(page, { mobile: true });
+
+            const lookupNav = page.locator('button.nav-item[data-view="lookup"]');
+            await expect(lookupNav.locator(".nav-badge")).toHaveCount(0);
+
+            const searchBox = await page.evaluate(() => {
+                const input = document.querySelector("#lookupInput");
+                const button = document.querySelector("#lookupButton");
+                const inputRect = input.getBoundingClientRect();
+                const buttonRect = button.getBoundingClientRect();
+                return {
+                    inputHeight: getComputedStyle(input).height,
+                    buttonHeight: getComputedStyle(button).height,
+                    stacked: buttonRect.top >= inputRect.bottom - 1,
+                    inputWidth: inputRect.width,
+                    buttonWidth: buttonRect.width,
+                    innerWidth: window.innerWidth
+                };
+            });
+            expect(searchBox.inputHeight).toBe("40px");
+            expect(searchBox.buttonHeight).toBe("40px");
+            expect(searchBox.stacked).toBe(true);
+            expect(searchBox.inputWidth).toBeLessThanOrEqual(searchBox.innerWidth);
+            expect(searchBox.buttonWidth).toBeLessThanOrEqual(searchBox.innerWidth);
+
+            await page.locator("#lookupInput").fill("333");
+            await page.locator("#lookupButton").click();
+            await expect(page.locator("#lookupProfile")).toBeVisible();
+            await expect(page.locator(".lookup-display-name")).toContainText("Mobile");
+            expect(await page.evaluate(() => window.__lookupXss)).toBeUndefined();
+            await expect(page.locator("#lookupGroupsFilter")).toBeVisible();
+            await expect(page.locator(".lookup-group-row")).toHaveCount(7);
+
+            for (const theme of ["dark", "light", "blue"]) {
+                await page.evaluate((value) => {
+                    const select = document.querySelector("#settingsTheme");
+                    select.value = value;
+                    select.dispatchEvent(new Event("change", { bubbles: true }));
+                }, theme);
+                await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+                const metrics = await page.evaluate(() => {
+                    const profile = document.querySelector("#lookupProfile");
+                    const profileRect = profile.getBoundingClientRect();
+                    return {
+                        scrollWidth: document.documentElement.scrollWidth,
+                        bodyScrollWidth: document.body.scrollWidth,
+                        innerWidth: window.innerWidth,
+                        profileRight: profileRect.right,
+                        profileLeft: profileRect.left
+                    };
+                });
+                expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.innerWidth);
+                expect(metrics.bodyScrollWidth).toBeLessThanOrEqual(metrics.innerWidth);
+                expect(metrics.profileLeft).toBeGreaterThanOrEqual(0);
+                expect(metrics.profileRight).toBeLessThanOrEqual(metrics.innerWidth);
+            }
+
+            expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
+            expect(consoleErrors).toEqual([]);
+        }, 60000);
+    });
+});
+

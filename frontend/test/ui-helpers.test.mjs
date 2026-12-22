@@ -20,6 +20,11 @@ import {
     mergeRemotePrefs,
     cameraPositionForPreset,
     treeBranchPrefix,
+    formatAccountAge,
+    formatJoinedDate,
+    formatProfileCount,
+    filterGroups,
+    isPartialFailure,
     escapeHTML,
     explorerNode,
     disposeMaterial,
@@ -299,4 +304,67 @@ test("mergeRemotePrefs hydrates whitelisted values and ignores unknown/local-onl
     const empty = mergeRemotePrefs(local, { customApiUrl: "x" });
     assert.equal(empty.touched, false);
     assert.deepEqual(empty.prefs, local);
+});
+
+test("account age formatting produces compact years/months/days", () => {
+    assert.equal(
+        formatAccountAge("2020-01-15T00:00:00.000Z", "2022-05-15T00:00:00.000Z"),
+        "2y 4m"
+    );
+    assert.equal(
+        formatAccountAge("2020-01-15T00:00:00.000Z", "2021-01-15T00:00:00.000Z"),
+        "1y"
+    );
+    assert.equal(
+        formatAccountAge("2024-01-15T00:00:00.000Z", "2024-04-15T00:00:00.000Z"),
+        "3m"
+    );
+    assert.equal(
+        formatAccountAge("2024-01-15T00:00:00.000Z", "2024-01-20T00:00:00.000Z"),
+        "5d"
+    );
+    assert.equal(formatAccountAge("not-a-date"), "");
+    assert.equal(formatAccountAge(null), "");
+    assert.equal(
+        formatAccountAge("2025-01-01T00:00:00.000Z", "2024-01-01T00:00:00.000Z"),
+        "0d"
+    );
+});
+
+test("joined date and counts format safely", () => {
+    assert.match(formatJoinedDate("2020-01-15T00:00:00.000Z", "en"), /2020/);
+    assert.match(formatJoinedDate("2020-01-15T00:00:00.000Z", "id"), /2020/);
+    assert.equal(formatJoinedDate(null), "—");
+    assert.equal(formatJoinedDate("bad"), "—");
+    assert.equal(formatProfileCount(null), "—");
+    assert.equal(formatProfileCount(undefined), "—");
+    assert.equal(formatProfileCount("not-a-number"), "—");
+    assert.equal(formatProfileCount(0), "0");
+    assert.equal(formatProfileCount(1234, "en"), "1,234");
+});
+
+test("group filtering matches group and role names case-insensitively", () => {
+    const groups = [
+        { id: 1, name: "Alpha Builders", role: { name: "Owner", rank: 255 } },
+        { id: 2, name: "Beta Testers", role: { name: "Moderator", rank: 100 } },
+        { id: 3, name: "Gamma", role: { name: "Member", rank: 1 } }
+    ];
+    assert.equal(filterGroups(groups, "").length, 3);
+    assert.deepEqual(filterGroups(groups, "builders").map((g) => g.id), [1]);
+    assert.deepEqual(filterGroups(groups, "MODERATOR").map((g) => g.id), [2]);
+    assert.equal(filterGroups(groups, "nope").length, 0);
+    assert.deepEqual(filterGroups(null, "x"), []);
+});
+
+test("partial failure detection and hostile profile text escaping", () => {
+    const profile = { partialFailures: ["followers", "groups"] };
+    assert.equal(isPartialFailure(profile, "followers"), true);
+    assert.equal(isPartialFailure(profile, "friends"), false);
+    assert.equal(isPartialFailure(null, "friends"), false);
+
+    const hostileBio = '<img src=x onerror="alert(1)">\n<script>alert(2)</script>';
+    const hostileGroup = '<script>alert(3)</script>Group & "Friends"';
+    assert.equal(escapeHTML(hostileBio).includes("<img"), false);
+    assert.equal(escapeHTML(hostileBio).includes("<script>"), false);
+    assert.equal(escapeHTML(hostileGroup), "&lt;script&gt;alert(3)&lt;/script&gt;Group &amp; &quot;Friends&quot;");
 });

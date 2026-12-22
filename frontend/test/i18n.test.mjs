@@ -103,3 +103,35 @@ test("module boots in the default language when localStorage throws", async () =
         }
     }
 });
+
+test("User Lookup strings are localized in English and Indonesian", () => {
+    setLang("en");
+    assert.equal(t("lookupSearchButton"), "Search User");
+    assert.equal(t("lookupPlaceholder"), "Enter Roblox username or user ID...");
+    assert.equal(t("lookupEmptyState"), "Search a Roblox username or user ID to view profile details.");
+    assert.equal(t("lookupFriends"), "Friends");
+    assert.equal(t("lookupFollowers"), "Followers");
+    assert.equal(t("lookupFollowing"), "Following");
+    assert.equal(t("lookupJoined"), "Joined");
+    assert.equal(t("lookupNoBio"), "No bio.");
+    assert.equal(t("lookupCopied"), "Copied");
+    assert.equal(t("lookupOpenInExporter"), "Open in Avatar Exporter");
+    assert.equal(t("lookupGroupsCount", { count: 3 }), "Groups (3)");
+    assert.equal(t("lookupMembersCount", { count: "1,234" }), "1,234 members");
+    assert.equal(t("lookupRankLabel", { rank: 255 }), "Rank 255");
+
+    setLang("id");
+    assert.equal(t("lookupSearchButton"), "Cari Pengguna");
+    assert.equal(t("lookupFriends"), "Teman");
+    assert.equal(t("lookupFollowers"), "Pengikut");
+    assert.equal(t("lookupFollowing"), "Mengikuti");
+    assert.equal(t("lookupJoined"), "Bergabung");
+    assert.equal(t("lookupNoBio"), "Tidak ada bio.");
+    assert.equal(t("lookupCopied"), "Tersalin");
+    assert.equal(t("lookupOpenInExporter"), "Buka di Avatar Exporter");
+    assert.equal(t("lookupGroupsCount", { count: 3 }), "Grup (3)");
+    assert.equal(t("lookupNotFound"), "Akun Roblox tidak ditemukan.");
+    assert.equal(t("lookupRateLimited"), "Terlalu banyak permintaan. Tunggu sebentar lalu coba lagi.");
+    assert.equal(t("lookupOffline"), "API sedang offline. Coba lagi sesaat lagi.");
+    setLang("en");
+});

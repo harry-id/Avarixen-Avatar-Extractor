@@ -38,6 +38,10 @@ import {
     isOwnProfile,
     toRemotePrefsPayload,
     mergeRemotePrefs,
+    formatAccountAge,
+    formatJoinedDate,
+    formatProfileCount,
+    filterGroups,
     escapeHTML,
     explorerNode,
     disposeMaterialCreator,
@@ -123,6 +127,11 @@ function setLanguage(lang) {
     }
     if (typeof updateAuthModalTexts === "function") {
         updateAuthModalTexts();
+    }
+
+    // User Lookup renders dynamic profile cards, so re-render its labels too.
+    if (typeof refreshLookupLanguage === "function") {
+        refreshLookupLanguage();
     }
 }
 
@@ -2267,6 +2276,475 @@ searchForm.addEventListener("submit", (event) => {
 
 
 
+// ===== User Lookup view =====
+const lookupForm = document.getElementById("lookupForm");
+const lookupInput = document.getElementById("lookupInput");
+const lookupButton = document.getElementById("lookupButton");
+const lookupStateEl = document.getElementById("lookupState");
+const lookupProfileEl = document.getElementById("lookupProfile");
+
+let activateView = () => {};
+let lookupAbort = null;
+let lookupSeq = 0;
+let lookupViewState = { kind: "empty", key: null };
+let currentLookupProfile = null;
+let lookupCopyTimer = null;
+
+function makeLookupEl(tag, className, text) {
+    const el = document.createElement(tag);
+    if (className) {
+        el.className = className;
+    }
+    if (text !== undefined && text !== null) {
+        el.textContent = String(text);
+    }
+    return el;
+}
+
+function renderLookupLoading() {
+    lookupStateEl.setAttribute("aria-busy", "true");
+    lookupStateEl.replaceChildren();
+
+    const skeleton = makeLookupEl("div", "lookup-skeleton");
+    skeleton.setAttribute("role", "status");
+    skeleton.setAttribute("aria-label", t("lookupLoading"));
+    skeleton.append(makeLookupEl("div", "lookup-skeleton-avatar"));
+
+    const lines = makeLookupEl("div", "lookup-skeleton-lines");
+    lines.append(makeLookupEl("div", "lookup-skeleton-line"));
+    lines.append(makeLookupEl("div", "lookup-skeleton-line medium"));
+    lines.append(makeLookupEl("div", "lookup-skeleton-line short"));
+    skeleton.append(lines);
+
+    lookupStateEl.append(skeleton);
+    lookupStateEl.append(makeLookupEl("p", "lookup-loading-text", t("lookupLoading")));
+}
+
+function renderLookupView() {
+    if (lookupViewState.kind === "profile" && currentLookupProfile) {
+        lookupStateEl.hidden = true;
+        lookupStateEl.setAttribute("aria-busy", "false");
+        lookupProfileEl.hidden = false;
+        renderLookupProfile(currentLookupProfile);
+        return;
+    }
+
+    lookupProfileEl.hidden = true;
+    lookupProfileEl.replaceChildren();
+    lookupStateEl.hidden = false;
+
+    if (lookupViewState.kind === "loading") {
+        renderLookupLoading();
+        return;
+    }
+
+    lookupStateEl.setAttribute("aria-busy", "false");
+    lookupStateEl.replaceChildren();
+
+    if (lookupViewState.kind === "error") {
+        const message = t(lookupViewState.key || "lookupError");
+        lookupStateEl.append(makeLookupEl("div", "lookup-error", message));
+        return;
+    }
+
+    lookupStateEl.append(makeLookupEl("div", "lookup-empty", t("lookupEmptyState")));
+}
+
+function copyLookupUserId(id, button) {
+    const text = String(id);
+    const showCopied = () => {
+        if (!button || !button.isConnected) {
+            return;
+        }
+        if (lookupCopyTimer) {
+            clearTimeout(lookupCopyTimer);
+        }
+        button.textContent = t("lookupCopied");
+        button.classList.add("is-copied");
+        lookupCopyTimer = setTimeout(() => {
+            lookupCopyTimer = null;
+            if (button.isConnected) {
+                button.textContent = `${t("lookupUserIdLabel")}: ${text}`;
+                button.classList.remove("is-copied");
+            }
+        }, 1500);
+    };
+
+    try {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+            navigator.clipboard.writeText(text).then(showCopied, () => {
+                showCopied();
+            });
+            return;
+        }
+    } catch {
+        // fall through to the textarea fallback
+    }
+
+    try {
+        const textarea = document.createElement("textarea");
+        textarea.value = text;
+        textarea.setAttribute("readonly", "");
+        textarea.style.position = "fixed";
+        textarea.style.opacity = "0";
+        document.body.appendChild(textarea);
+        textarea.select();
+        document.execCommand("copy");
+        textarea.remove();
+    } catch {
+        // best effort; still show the brief Copied feedback
+    }
+    showCopied();
+}
+
+function openProfileInExporter(profile) {
+    if (!profile) {
+        return;
+    }
+    const query = profile.name || (profile.id !== undefined && profile.id !== null
+        ? String(profile.id)
+        : "");
+    if (!query) {
+        return;
+    }
+    activateView("exporter");
+    searchInput.value = query;
+    // Allow a fresh search even if a previous exporter lookup was in-flight;
+    // the search handler aborts/supersedes the old operation.
+    searchButton.disabled = false;
+    searchButton.click();
+}
+
+function renderLookupProfile(profile) {
+    if (lookupCopyTimer) {
+        clearTimeout(lookupCopyTimer);
+        lookupCopyTimer = null;
+    }
+
+    lookupProfileEl.replaceChildren();
+    if (!profile) {
+        return;
+    }
+
+    const lang = getCurrentLang();
+    const displayName = profile.displayName || profile.name || `#${profile.id}`;
+    const username = profile.name ? `@${profile.name}` : `#${profile.id}`;
+    const counts = profile.counts && typeof profile.counts === "object" ? profile.counts : {};
+
+    // Header card
+    const headerCard = makeLookupEl("section", "lookup-card lookup-header-card");
+    const avatarFrame = makeLookupEl("div", "lookup-avatar-frame");
+    const monogram = String(displayName).trim().charAt(0).toUpperCase() || "?";
+    const fallback = makeLookupEl("div", "lookup-avatar-fallback", monogram);
+    fallback.setAttribute("aria-label", t("lookupNoHeadshot"));
+    fallback.title = t("lookupNoHeadshot");
+
+    if (typeof profile.headshotUrl === "string" && /^https:\/\//i.test(profile.headshotUrl)) {
+        const img = document.createElement("img");
+        img.alt = t("lookupAvatarAlt", { name: displayName });
+        img.loading = "lazy";
+        img.decoding = "async";
+        img.referrerPolicy = "no-referrer";
+        img.addEventListener("error", () => {
+            img.remove();
+            if (!avatarFrame.querySelector(".lookup-avatar-fallback")) {
+                avatarFrame.append(fallback);
+            }
+        });
+        img.src = profile.headshotUrl;
+        avatarFrame.append(img);
+    } else {
+        avatarFrame.append(fallback);
+    }
+    headerCard.append(avatarFrame);
+
+    const headerMain = makeLookupEl("div", "lookup-header-main");
+    const nameRow = makeLookupEl("div", "lookup-name-row");
+    nameRow.append(makeLookupEl("h2", "lookup-display-name", displayName));
+
+    const badges = makeLookupEl("div", "lookup-badges");
+    if (profile.hasVerifiedBadge) {
+        badges.append(makeLookupEl("span", "lookup-badge lookup-badge-verified", t("lookupVerified")));
+    }
+    if (profile.isBanned) {
+        badges.append(makeLookupEl("span", "lookup-badge lookup-badge-banned", t("lookupBanned")));
+    }
+    if (badges.childNodes.length) {
+        nameRow.append(badges);
+    }
+    headerMain.append(nameRow);
+    headerMain.append(makeLookupEl("div", "lookup-username", username));
+
+    const metaRow = makeLookupEl("div", "lookup-meta-row");
+    const copyButton = makeLookupEl("button", "lookup-copy-btn", `${t("lookupUserIdLabel")}: ${profile.id}`);
+    copyButton.type = "button";
+    copyButton.setAttribute("aria-label", t("lookupCopyId"));
+    copyButton.title = t("lookupCopyId");
+    copyButton.addEventListener("click", () => copyLookupUserId(profile.id, copyButton));
+    metaRow.append(copyButton);
+
+    const openExporterButton = makeLookupEl("button", "lookup-open-exporter", t("lookupOpenInExporter"));
+    openExporterButton.type = "button";
+    openExporterButton.addEventListener("click", () => openProfileInExporter(profile));
+    metaRow.append(openExporterButton);
+
+    const robloxLink = makeLookupEl("a", "lookup-roblox-link", t("lookupOpenRoblox"));
+    robloxLink.href = `https://www.roblox.com/users/${encodeURIComponent(String(profile.id))}/profile`;
+    robloxLink.target = "_blank";
+    robloxLink.rel = "noopener noreferrer";
+    metaRow.append(robloxLink);
+    headerMain.append(metaRow);
+    headerCard.append(headerMain);
+    lookupProfileEl.append(headerCard);
+
+    // Stats row
+    const statsGrid = makeLookupEl("div", "lookup-stats-grid");
+    const stats = [
+        { label: "lookupFriends", value: formatProfileCount(counts.friends, lang) },
+        { label: "lookupFollowers", value: formatProfileCount(counts.followers, lang) },
+        { label: "lookupFollowing", value: formatProfileCount(counts.following, lang) },
+        {
+            label: "lookupJoined",
+            value: formatJoinedDate(profile.created, lang),
+            sub: formatAccountAge(profile.created)
+        }
+    ];
+    for (const stat of stats) {
+        const tile = makeLookupEl("div", "lookup-stat");
+        tile.append(makeLookupEl("span", "lookup-stat-label", t(stat.label)));
+        tile.append(makeLookupEl("span", "lookup-stat-value", stat.value));
+        if (stat.sub) {
+            tile.append(makeLookupEl("span", "lookup-stat-sub", stat.sub));
+        }
+        statsGrid.append(tile);
+    }
+    lookupProfileEl.append(statsGrid);
+
+    // Bio card
+    const bioCard = makeLookupEl("section", "lookup-card lookup-bio-card");
+    bioCard.append(makeLookupEl("h3", "lookup-card-title", t("lookupBio")));
+    const hasBio = typeof profile.description === "string" && profile.description.length > 0;
+    const bioText = makeLookupEl(
+        "p",
+        `lookup-bio-text${hasBio ? "" : " lookup-bio-empty"}`,
+        hasBio ? profile.description : t("lookupNoBio")
+    );
+    bioCard.append(bioText);
+    lookupProfileEl.append(bioCard);
+
+    // Groups & roles card
+    const groupsCard = makeLookupEl("section", "lookup-card lookup-groups-card");
+    const details = document.createElement("details");
+    details.open = true;
+    details.className = "lookup-groups-details";
+    const summary = document.createElement("summary");
+    const groups = profile.groups;
+    const groupsCount = groups === null || groups === undefined ? "—" : String(groups.length);
+    summary.append(makeLookupEl("span", "lookup-card-title", t("lookupGroupsCount", { count: groupsCount })));
+    const chevron = makeLookupEl("span", "lookup-groups-chevron", "▸");
+    chevron.setAttribute("aria-hidden", "true");
+    summary.append(chevron);
+    details.append(summary);
+
+    const groupsBody = makeLookupEl("div", "lookup-groups-body");
+    if (groups === null || groups === undefined) {
+        groupsBody.append(makeLookupEl("div", "lookup-groups-empty", t("lookupGroupsUnavailable")));
+    } else if (!Array.isArray(groups) || groups.length === 0) {
+        groupsBody.append(makeLookupEl("div", "lookup-groups-empty", t("lookupNoGroups")));
+    } else {
+        let filterInput = null;
+        if (groups.length > 5) {
+            const filterWrap = makeLookupEl("div", "lookup-group-filter");
+            filterInput = document.createElement("input");
+            filterInput.type = "search";
+            filterInput.id = "lookupGroupsFilter";
+            filterInput.placeholder = t("lookupGroupFilterPlaceholder");
+            filterInput.setAttribute("aria-label", t("lookupGroupFilterPlaceholder"));
+            filterInput.autocomplete = "off";
+            filterWrap.append(filterInput);
+            groupsBody.append(filterWrap);
+        }
+
+        const list = makeLookupEl("div", "lookup-groups-list");
+        list.id = "lookupGroupsList";
+        const renderRows = (query = "") => {
+            list.replaceChildren();
+            const filtered = filterGroups(groups, query);
+            if (!filtered.length) {
+                list.append(makeLookupEl("div", "lookup-groups-empty", t("lookupNoMatchingGroups")));
+                return;
+            }
+            for (const entry of filtered) {
+                if (!entry || typeof entry !== "object") {
+                    continue;
+                }
+                const row = makeLookupEl("div", "lookup-group-row");
+                const groupLink = makeLookupEl(
+                    "a",
+                    "lookup-group-name",
+                    entry.name || `#${entry.id}`
+                );
+                groupLink.href = `https://www.roblox.com/groups/${encodeURIComponent(String(entry.id))}`;
+                groupLink.target = "_blank";
+                groupLink.rel = "noopener noreferrer";
+                row.append(groupLink);
+
+                if (entry.role && entry.role.name) {
+                    row.append(makeLookupEl("span", "lookup-group-role", entry.role.name));
+                }
+                if (entry.role && Number.isFinite(Number(entry.role.rank))) {
+                    row.append(makeLookupEl(
+                        "span",
+                        "lookup-rank-badge",
+                        t("lookupRankLabel", { rank: entry.role.rank })
+                    ));
+                }
+                if (
+                    entry.memberCount !== null &&
+                    entry.memberCount !== undefined &&
+                    Number.isFinite(Number(entry.memberCount))
+                ) {
+                    row.append(makeLookupEl(
+                        "span",
+                        "lookup-group-members",
+                        t("lookupMembersCount", {
+                            count: formatProfileCount(entry.memberCount, lang)
+                        })
+                    ));
+                }
+                list.append(row);
+            }
+        };
+        renderRows("");
+        if (filterInput) {
+            filterInput.addEventListener("input", () => renderRows(filterInput.value));
+        }
+        groupsBody.append(list);
+    }
+    details.append(groupsBody);
+    groupsCard.append(details);
+    lookupProfileEl.append(groupsCard);
+}
+
+function refreshLookupLanguage() {
+    renderLookupView();
+}
+
+function setLookupState(nextState) {
+    if (nextState.kind !== "profile") {
+        currentLookupProfile = null;
+    }
+    lookupViewState = nextState;
+    renderLookupView();
+}
+
+function lookupErrorKeyForStatus(status) {
+    if (status === 404) {
+        return "lookupNotFound";
+    }
+    if (status === 429) {
+        return "lookupRateLimited";
+    }
+    return "lookupError";
+}
+
+async function runUserLookup(rawQuery) {
+    const query = String(rawQuery || "").trim();
+    if (!query) {
+        lookupSeq += 1;
+        lookupAbort = newAbort(lookupAbort);
+        setLookupState({ kind: "error", key: "lookupEmptyQuery" });
+        return;
+    }
+
+    const seq = ++lookupSeq;
+    lookupAbort = newAbort(lookupAbort);
+    const signal = lookupAbort.signal;
+    setLookupState({ kind: "loading", key: null });
+
+    try {
+        let userId = null;
+
+        if (/^[1-9]\d{0,19}$/.test(query)) {
+            userId = query;
+        } else {
+            const userResponse = await apiFetch(
+                BACKEND_URL + "/api/roblox/user",
+                {
+                    method: "POST",
+                    headers: apiHeaders(),
+                    timeoutMs: 30000,
+                    signal,
+                    body: JSON.stringify({ username: query })
+                }
+            );
+            const userResult = await userResponse.json().catch(() => null);
+
+            if (seq !== lookupSeq) {
+                return;
+            }
+
+            if (!userResponse.ok || !userResult || !userResult.success || !userResult.user) {
+                setLookupState({
+                    kind: "error",
+                    key: lookupErrorKeyForStatus(userResponse.status)
+                });
+                return;
+            }
+
+            userId = userResult.user.id;
+        }
+
+        const profileResponse = await apiFetch(
+            `${BACKEND_URL}/api/roblox/profile/${encodeURIComponent(String(userId))}`,
+            {
+                headers: acceptLanguageHeaders(),
+                timeoutMs: 30000,
+                signal
+            }
+        );
+        const profileResult = await profileResponse.json().catch(() => null);
+
+        if (seq !== lookupSeq) {
+            return;
+        }
+
+        if (!profileResponse.ok || !profileResult || !profileResult.success || !profileResult.profile) {
+            setLookupState({
+                kind: "error",
+                key: lookupErrorKeyForStatus(profileResponse.status)
+            });
+            return;
+        }
+
+        currentLookupProfile = profileResult.profile;
+        setLookupState({ kind: "profile", key: null });
+    } catch (error) {
+        if (seq !== lookupSeq) {
+            return;
+        }
+        if (error && error.code === "ECANCELLED") {
+            return;
+        }
+        if (error && error.isApiOffline) {
+            setLookupState({ kind: "error", key: "lookupOffline" });
+        } else if (error && /rate|429|too many/i.test(error.message || "")) {
+            setLookupState({ kind: "error", key: "lookupRateLimited" });
+        } else {
+            setLookupState({ kind: "error", key: "lookupError" });
+        }
+    }
+}
+
+lookupForm?.addEventListener("submit", (event) => {
+    event.preventDefault();
+    runUserLookup(lookupInput ? lookupInput.value : "");
+});
+
+renderLookupView();
+
+
+
 reloadButton.addEventListener(
     "click",
     async () => {
@@ -2925,7 +3403,7 @@ let onLocalPrefsChanged = null;
         desktopQuery.addListener(handleDesktopChange);
     }
 
-    const activateView = (viewName) => {
+    activateView = (viewName) => {
         document.querySelectorAll(".app-view").forEach((section) => {
             section.hidden = section.id !== `view-${viewName}`;
         });
