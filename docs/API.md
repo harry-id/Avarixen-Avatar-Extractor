@@ -160,7 +160,7 @@ Resolve a Roblox username to a user ID.
 ---
 
 ### `GET /api/roblox/profile/:userId`
-Aggregated public Roblox profile: core account info plus best-effort counts, headshot thumbnail, and groups/roles. Uses only unauthenticated public Roblox endpoints.
+Aggregated public Roblox profile: core account info plus best-effort counts, headshot thumbnail, groups/roles, and currently worn avatar items. Uses only unauthenticated public Roblox endpoints (`users.roblox.com`, `friends.roblox.com`, `thumbnails.roblox.com`, `groups.roblox.com`, and `avatar.roblox.com`); it does not call inventory endpoints or catalog pricing/detail endpoints.
 
 **Path**
 | Param | Description |
@@ -180,7 +180,16 @@ Aggregated public Roblox profile: core account info plus best-effort counts, hea
     "isBanned": false,
     "hasVerifiedBadge": false,
     "headshotUrl": "https://tr.rbxcdn.com/...",
+    "avatarType": "R15",
     "counts": { "friends": 0, "followers": 0, "following": 0 },
+    "equipped": [
+      {
+        "id": 301811432,
+        "name": "Oakley Pants",
+        "assetType": { "id": 12, "name": "Pants" },
+        "thumbnailUrl": "https://tr.rbxcdn.com/.../150/150/Pants/Png/noFilter"
+      }
+    ],
     "groups": [
       {
         "id": 123,
@@ -194,7 +203,9 @@ Aggregated public Roblox profile: core account info plus best-effort counts, hea
   }
 }
 ```
-Secondary sections are fetched in parallel with `Promise.allSettled`. A failed secondary endpoint becomes `null` (`counts.friends`, `counts.followers`, `counts.following`, `headshotUrl`, or `groups`) and its section key (`friends`, `followers`, `following`, `headshot`, `groups`) is added to `partialFailures`; the response is still `200`. Headshot URLs are returned only when they are `https://` on `*.rbxcdn.com`. Successful responses are cached in memory for `PROFILE_CACHE_TTL_MS` (default `90000` ms, max `200` entries); `5xx`/network errors are not cached.
+Secondary sections are fetched in parallel with `Promise.allSettled`. A failed secondary endpoint becomes `null` (`counts.friends`, `counts.followers`, `counts.following`, `headshotUrl`, `groups`, `equipped`, or `avatarType`) and its section key (`friends`, `followers`, `following`, `headshot`, `groups`, or `equipped`) is added to `partialFailures`; the response is still `200`.
+
+`avatarType` is `"R6"`, `"R15"`, or `null`. `equipped` comes from `GET https://avatar.roblox.com/v1/users/{userId}/avatar`; only assets with a positive numeric ID are kept (capped at `100`), normalized to `{ id, name, assetType: { id, name }, thumbnailUrl }`. Thumbnails come from `GET https://thumbnails.roblox.com/v1/assets` in chunks of up to `50` asset IDs, only when at least one valid asset exists. `thumbnailUrl` is `null` for missing, non-`Completed`, or invalid URLs; any missing/invalid thumbnail or thumbnail request failure keeps the equipped items and adds `"equippedThumbnails"` to `partialFailures`. If the avatar endpoint itself fails, `equipped` and `avatarType` are `null` and `"equipped"` is added to `partialFailures`. Headshot and item thumbnail URLs are returned only when they are `https://` on `*.rbxcdn.com`. Successful responses are cached in memory for `PROFILE_CACHE_TTL_MS` (default `90000` ms, max `200` entries); `5xx`/network errors are not cached.
 
 **Errors**
 | Status | Message key |
