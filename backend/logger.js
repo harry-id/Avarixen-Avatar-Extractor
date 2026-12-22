@@ -47,6 +47,9 @@ let patched = false;
 let maxBytes = DEFAULT_MAX_BYTES;
 let maxFiles = DEFAULT_MAX_FILES;
 let bytesWritten = 0;
+let rotating = false;
+let rotationPromise = null;
+const pendingLines = [];
 
 function parseLogLimit(value, fallback) {
     if (value === undefined || value === null || String(value).trim() === "") {
@@ -112,11 +115,15 @@ function openStream() {
         // createWriteStream below will surface the real error.
     }
 
-    stream = fs.createWriteStream(filePath, { flags: "a", mode: 0o600 });
-    stream.on("error", () => {
+    const currentStream = fs.createWriteStream(filePath, { flags: "a", mode: 0o600 });
+    currentStream.on("error", () => {
         // If the log file becomes unwritable, fall back to console only.
-        stream = null;
+        // A retired stream must never clear a newer active stream.
+        if (stream === currentStream) {
+            stream = null;
+        }
     });
+    stream = currentStream;
 
     try {
         bytesWritten = fs.statSync(filePath).size;
@@ -125,31 +132,121 @@ function openStream() {
     }
 }
 
+// Wait for a stream's buffered writes to reach the file before rotating. The
+// error/close listeners and timeout guard guarantee rotation cannot hang.
+function endStream(target) {
+    return new Promise((resolve) => {
+        if (!target || target.destroyed) {
+            resolve();
+            return;
+        }
+
+        let settled = false;
+        let timer = null;
+        const finish = () => {
+            if (settled) {
+                return;
+            }
+            settled = true;
+            if (timer) {
+                clearTimeout(timer);
+            }
+            target.removeListener("finish", finish);
+            target.removeListener("error", finish);
+            target.removeListener("close", finish);
+            resolve();
+        };
+
+        target.once("finish", finish);
+        target.once("error", finish);
+        target.once("close", finish);
+        timer = setTimeout(finish, 2000);
+        if (typeof timer.unref === "function") {
+            timer.unref();
+        }
+
+        try {
+            target.end();
+        } catch {
+            finish();
+        }
+    });
+}
+
+function flushPendingLines() {
+    if (rotating) {
+        return;
+    }
+
+    while (pendingLines.length > 0) {
+        if (!stream) {
+            pendingLines.length = 0;
+            return;
+        }
+
+        const entry = pendingLines[0];
+        if (rotateIfNeeded(entry.lineBytes)) {
+            // Rotation is now in flight; keep this line queued so it is written
+            // to the freshly opened file in order.
+            return;
+        }
+
+        pendingLines.shift();
+        try {
+            stream.write(entry.line);
+            bytesWritten += entry.lineBytes;
+        } catch {
+            // Never let logging crash the server.
+        }
+    }
+}
+
+function startRotation() {
+    if (rotating) {
+        return rotationPromise;
+    }
+
+    rotating = true;
+    const oldStream = stream;
+    const promise = (async () => {
+        try {
+            // Let the old stream flush all buffered writes before renaming.
+            await endStream(oldStream);
+            rotateLogFile(filePath, maxFiles);
+            openStream();
+        } catch {
+            // Rotation must never break request handling. If it fails, restart
+            // the stream in append mode and keep logging to the current file.
+            try {
+                openStream();
+            } catch {
+                stream = null;
+            }
+        } finally {
+            rotating = false;
+            rotationPromise = null;
+            flushPendingLines();
+        }
+    })();
+
+    rotationPromise = promise;
+    return promise;
+}
+
 function rotateIfNeeded(extraBytes = 0) {
     // Never rotate while the stream is still opening: buffered writes have
     // not reached the file yet, so renaming here would lose them. The next
     // log line (after the stream is open) will perform the rotation.
-    if (!stream || maxBytes <= 0 || stream.pending) {
-        return;
+    if (!stream || maxBytes <= 0 || rotating || stream.pending) {
+        return false;
     }
 
     if (bytesWritten + extraBytes <= maxBytes) {
-        return;
+        return false;
     }
 
-    try {
-        stream.end();
-        rotateLogFile(filePath, maxFiles);
-        openStream();
-    } catch {
-        // Rotation must never break request handling. If it fails, restart
-        // the stream in append mode and keep logging to the current file.
-        try {
-            openStream();
-        } catch {
-            stream = null;
-        }
-    }
+    startRotation();
+    return true;
 }
 
 function stripAnsi(value) {
@@ -207,10 +304,6 @@ function sanitizeLogMessage(value) {
 }
 
 function writeLine(level, args) {
-    if (!stream) {
-        return;
-    }
-
     if (LEVELS[level] < minLevel) {
         return;
     }
@@ -219,7 +312,21 @@ function writeLine(level, args) {
     const line = `[${timestamp()}] [${level.toUpperCase()}] ${sanitizeLogMessage(message)}\n`;
     const lineBytes = Buffer.byteLength(line);
 
-    rotateIfNeeded(lineBytes);
+    // While rotating, queue lines so they land in the new file in order and
+    // never interleave with the old stream being flushed/renamed.
+    if (rotating) {
+        pendingLines.push({ line, lineBytes });
+        return;
+    }
+
+    if (!stream) {
+        return;
+    }
+
+    if (rotateIfNeeded(lineBytes)) {
+        pendingLines.push({ line, lineBytes });
+        return;
+    }
 
     if (!stream) {
         return;
@@ -295,6 +402,9 @@ function initLogger(options = {}) {
             }
         }
 
+        rotating = false;
+        rotationPromise = null;
+        pendingLines.length = 0;
         openStream();
     } catch {
         stream = null;
@@ -306,8 +416,93 @@ function initLogger(options = {}) {
     return { filePath, enabled: true };
 }
 
+async function drainPendingAndRotations() {
+    for (;;) {
+        const pendingRotation = rotationPromise;
+        if (pendingRotation) {
+            await pendingRotation.catch(() => {});
+            continue;
+        }
+        if (rotating) {
+            // Defensive: a rotation flag without a promise should not occur.
+            await new Promise((resolve) => setImmediate(resolve));
+            continue;
+        }
+        flushPendingLines();
+        if (rotationPromise) {
+            continue;
+        }
+        return;
+    }
+}
+
+/**
+ * Flush all buffered log lines (including any in-flight rotation) without
+ * closing the stream. Await this during graceful shutdown.
+ */
+async function flush() {
+    await drainPendingAndRotations();
+
+    const target = stream;
+    if (!target) {
+        return;
+    }
+
+    await new Promise((resolve) => {
+        let settled = false;
+        let timer = null;
+        const finish = () => {
+            if (settled) {
+                return;
+            }
+            settled = true;
+            if (timer) {
+                clearTimeout(timer);
+            }
+            target.removeListener("error", finish);
+            target.removeListener("close", finish);
+            resolve();
+        };
+
+        target.once("error", finish);
+        target.once("close", finish);
+        timer = setTimeout(finish, 2000);
+        if (typeof timer.unref === "function") {
+            timer.unref();
+        }
+
+        try {
+            // An empty write is a barrier: its callback fires after prior
+            // buffered writes have been handed to the OS.
+            target.write("", finish);
+        } catch {
+            finish();
+        }
+    });
+}
+
+/**
+ * Flush pending lines and close the active log stream. Safe to call multiple
+ * times. Await this during graceful shutdown so final log lines are not lost.
+ */
+async function close() {
+    await drainPendingAndRotations();
+
+    const target = stream;
+    stream = null;
+    pendingLines.length = 0;
+
+    if (target) {
+        await endStream(target);
+    }
+}
+
 module.exports = {
     initLogger,
+    flush,
+    close,
+    flushLogger: flush,
+    closeLogger: close,
     parseLogLimit,
     rotateLogFile,
     stripAnsi,

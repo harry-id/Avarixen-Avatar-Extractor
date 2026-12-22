@@ -22,7 +22,7 @@ const devPreset = applyDevPreset(process.env);
 
 // Start file logging before anything else logs. Tees console output to a log
 // file (ANSI stripped); disable with AAE_LOG_FILE=false.
-const { initLogger } = require("./logger");
+const { initLogger, flushLogger, closeLogger } = require("./logger");
 const logTarget = initLogger();
 if (logTarget.enabled) {
     console.log(`[log] file logging enabled: ${logTarget.filePath}`);
@@ -778,6 +778,28 @@ server.on("error", (error) => {
 });
 
 let shuttingDown = false;
+let finalizingShutdown = false;
+
+async function finalizeShutdown() {
+    if (finalizingShutdown) {
+        return;
+    }
+    finalizingShutdown = true;
+
+    try {
+        await flushLogger();
+        await closeLogger();
+    } catch (error) {
+        // Logging cleanup is best-effort; still exit promptly.
+        try {
+            process.stderr.write(`Logger shutdown failed: ${error && error.message}\n`);
+        } catch {
+            // ignore
+        }
+    }
+
+    process.exit(0);
+}
 
 function shutdown(signal) {
     if (shuttingDown) {
@@ -797,10 +819,14 @@ function shutdown(signal) {
         console.error("Error closing conversion pool:", error);
     }
 
-    server.close(() => process.exit(0));
+    server.close(() => {
+        finalizeShutdown();
+    });
 
     // Do not hang forever if keep-alive connections stay open.
-    setTimeout(() => process.exit(0), 10_000).unref();
+    setTimeout(() => {
+        finalizeShutdown();
+    }, 10_000).unref();
 }
 
 process.on("SIGTERM", () => shutdown("SIGTERM"));
