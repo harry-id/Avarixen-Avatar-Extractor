@@ -31,3 +31,7 @@ temp/
 
 # Build artifacts
 backend/backend.tar.gz
+
+# Test and local harness artifacts
+test-results/
+.harness/
