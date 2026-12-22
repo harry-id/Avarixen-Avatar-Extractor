@@ -716,4 +716,69 @@ test.describe("batch 2 regressions", () => {
         await expect(backface).toBeChecked();
     }, 30000);
 
+    test("settings persistence keeps sequential changes and restores export name", async ({ page }) => {
+        await installMockApi(page);
+        await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        await expect(page.locator("#apiStatusText")).toContainText("API Online", { timeout: 15000 });
+
+        await page.locator('button.nav-item[data-view="settings"]').click();
+        await page.locator("#settingsPreferredFormat").selectOption("fbx");
+        await page.locator("#settingsPreferredSubdivision").selectOption("2");
+        const prefs = await page.evaluate(() => JSON.parse(localStorage.getItem("aae_prefs") || "{}"));
+        expect(prefs.format).toBe("fbx");
+        expect(prefs.subdivision).toBe("2");
+
+        await page.locator("#settingsExportName").fill("saved_export");
+        await page.locator("#applyExportName").click();
+        await page.reload({ waitUntil: "domcontentloaded" });
+        await expect(page.locator("#apiStatusText")).toContainText("API Online", { timeout: 15000 });
+        await page.locator('button.nav-item[data-view="settings"]').click();
+        await expect(page.locator("#settingsExportName")).toHaveValue("saved_export");
+        await expect(page.locator("#exportName")).toHaveValue("saved_export");
+    }, 30000);
+
+    test("Unset switches back to the default API and reloads", async ({ page }) => {
+        const healthUrls = [];
+        await page.route("**/api/health", async (route) => {
+            healthUrls.push(route.request().url());
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({ version: "1" })
+            });
+        });
+
+        await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        await expect(page.locator("#apiStatusText")).toContainText("API Online", { timeout: 15000 });
+
+        await page.evaluate(() => {
+            localStorage.setItem("aae_api_base_url", "https://custom.example.test");
+        });
+        await page.reload({ waitUntil: "domcontentloaded" });
+        await expect.poll(() => healthUrls.some((u) => u.includes("custom.example.test"))).toBe(true);
+
+        await page.locator('button.nav-item[data-view="settings"]').click();
+        await expect(page.locator('[data-i18n="settingsApiBaseUrlHint"]')).toContainText("reload the page");
+        const beforeUnset = healthUrls.length;
+        await Promise.all([
+            page.waitForNavigation({ waitUntil: "domcontentloaded" }),
+            page.locator("#unsetApiBaseUrl").click()
+        ]);
+        await expect.poll(() =>
+            healthUrls.slice(beforeUnset).some((u) => u.includes("api.harrycore.web.id/api/health"))
+        ).toBe(true);
+        expect(await page.evaluate(() => localStorage.getItem("aae_api_base_url"))).toBeNull();
+    }, 30000);
+
+    test("Bend accessories resets when switching from layered to classic", async ({ page }) => {
+        await installMockApi(page);
+        await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        await expect(page.locator("#apiStatusText")).toContainText("API Online", { timeout: 15000 });
+
+        await searchFor(page, "layered");
+        await expect(page.locator("#bendAccessories")).toBeChecked();
+        await searchFor(page, "classic");
+        await expect(page.locator("#bendAccessories")).not.toBeChecked();
+    }, 30000);
+
 });

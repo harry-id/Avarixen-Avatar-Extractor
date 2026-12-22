@@ -1277,13 +1277,13 @@ function setAccountAvatarType(rigType, compatibility) {
             bendAllByDefault = parsed.bendAllByDefault === true || parsed.bendAllByDefault === "true";
         }
     } catch { /* ignore */ }
-    if (bendAllByDefault) {
-        if (bendAccessoriesEl && !bendAccessoriesEl.checked) {
-            bendAccessoriesEl.checked = true;
-        }
-    } else if (hasLayered) {
-        if (bendAccessoriesEl && !bendAccessoriesEl.checked) {
-            bendAccessoriesEl.checked = true;
+    // Reset per avatar: preference OR layered clothing decides the initial
+    // state, so a previous layered avatar cannot leave the box stuck on.
+    const bendDefault = bendAllByDefault || hasLayered;
+    if (bendAccessoriesEl) {
+        const wasChecked = bendAccessoriesEl.checked;
+        bendAccessoriesEl.checked = bendDefault;
+        if (!bendAllByDefault && hasLayered && !wasChecked) {
             showToast("info", t("toastLayeredAuto"));
         }
     }
@@ -2781,11 +2781,12 @@ updateViewerDiagnostics();
         }
     }
 
-    function savePrefs(prefs) {
+    let prefs = loadPrefs();
+
+    function savePrefs(nextPrefs) {
+        prefs = nextPrefs;
         try { localStorage.setItem(PREF_KEY, JSON.stringify(prefs)); } catch { /* session-only */ }
     }
-
-    const prefs = loadPrefs();
 
     if (formatSelect) formatSelect.value = prefs.format;
     if (subdivisionSelect) subdivisionSelect.value = prefs.subdivision;
@@ -2793,6 +2794,8 @@ updateViewerDiagnostics();
     if (bendAllCheckbox) bendAllCheckbox.checked = prefs.bendAllByDefault === "true";
     if (autoRigCheckbox) autoRigCheckbox.checked = prefs.autoRigByDefault === "true";
     if (exportNameInput) exportNameInput.value = prefs.exportName;
+    const exporterExportNameInput = document.getElementById("exportName");
+    if (exporterExportNameInput) exporterExportNameInput.value = prefs.exportName;
 
     // Apply prefs to the exporter controls immediately (override defaults).
     const meshQualityEl = document.getElementById("meshQuality");
@@ -2874,22 +2877,9 @@ updateViewerDiagnostics();
         showToast("success", t("settingsSaved"));
     });
 
-    // --- Advanced: Custom API base URL (Apply / Unset, no reload) ---
+    // --- Advanced: Custom API base URL (Apply / Unset reload consistently) ---
     if (apiBaseInput) {
         apiBaseInput.value = storedApiBaseUrl || "";
-    }
-    function refreshApiHealth() {
-        fetch(`${BACKEND_URL}/api/health`, { cache: "no-store" })
-            .then((resp) => {
-                if (resp.ok) return resp.json();
-                throw new Error("health check failed");
-            })
-            .then((health) => {
-                showToast("info", `API health OK (v${health && health.version ? health.version : "?"})`);
-            })
-            .catch(() => {
-                showToast("warning", "API health check failed.");
-            });
     }
     applyApiBtn?.addEventListener("click", () => {
         try {
@@ -2906,10 +2896,12 @@ updateViewerDiagnostics();
         location.reload();
     });
     unsetApiBtn?.addEventListener("click", () => {
-        try { localStorage.removeItem("aae_api_base_url"); } catch { /* session-only */ }
+        try {
+            localStorage.removeItem("aae_api_base_url");
+            localStorage.setItem("aae_api_pending_test", "1");
+        } catch { /* storage unavailable */ }
         apiBaseInput.value = "";
-        showToast("success", t("settingsSaved"));
-        refreshApiHealth();
+        location.reload();
     });
 
     // Changelog modal: opened manually via the footer button only.
@@ -2989,16 +2981,15 @@ setLanguage(getCurrentLang());
 refreshControls();
 
 renderApiStatus("checking");
-checkApiStatus();
-setInterval(checkApiStatus, 30000);
 
-// A pending API test was requested by the previous session (Apply on a custom
-// API base URL reloads the page with this flag): run the health check now and
-// clear the flag so the next restart starts clean.
+// Clear a pending API test flag left by Apply/Unset. The normal page-load
+// health check below already runs once; do not overlap it with a second call.
 try {
     if (localStorage.getItem("aae_api_pending_test") === "1") {
         localStorage.removeItem("aae_api_pending_test");
-        checkApiStatus();
     }
 } catch { /* storage unavailable */ }
+
+checkApiStatus();
+setInterval(checkApiStatus, 30000);
 
