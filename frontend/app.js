@@ -14,11 +14,20 @@ import { OBJLoader } from
     "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/loaders/OBJLoader.js";
 
 import { FORMAT_OPTION_SUPPORT } from "./format-support.mjs";
-import { sanitizeExportName, resolveAssetFiles, objMtlFileNames, zipEntryName, expandFilenameTemplate } from "./naming.mjs";
+import {
+    snapshotExportIdentity,
+    resolveExportFileStem,
+    resolveExportDownloadName,
+    resolveAssetFiles,
+    objMtlFileNames,
+    zipEntryName
+} from "./naming.mjs";
 import { buildConversionParams, compatibilityHasLayeredClothing } from "./convert-params.mjs";
 import {
     resolveApiBaseUrl,
-    cameraPositionForPreset
+    cameraPositionForPreset,
+    escapeHTML,
+    explorerNode
 } from "./ui-helpers.mjs";
 import { isStatusBusyKey, isStatusErrorKey } from "./status.mjs";
 import { getCurrentLang, setLang, t } from "./i18n.mjs";
@@ -1204,6 +1213,9 @@ function clearPreview() {
     operationToken += 1;
     modelLoadToken += 1;
     explorerLoadToken += 1;
+    // Cancel any in-flight export so a cleared/new search cannot keep
+    // downloading or generate a file for stale identity state.
+    convertAbort = newAbort(convertAbort);
 
     if (currentModel) {
 
@@ -1452,35 +1464,6 @@ function buildRigTree(bones) {
         walk(name, 1);
     }
     return lines;
-}
-
-function explorerNode(name, meta, cls, depth, warning = null, targetName = null, isLast = false) {
-    const d = depth || 0;
-    const pad = 10 + d * 16; /* indent room for the CSS guide lines */
-    const metaHtml = meta !== null && meta !== undefined
-        ? `<span class="node-meta">${meta}</span>`
-        : "";
-    const warningHtml = warning
-        ? `<span class="node-warning" title="${escapeHTML(warning)}">⚠</span>`
-        : "";
-    const badgeHtml = targetName
-        ? `<span class="node-badge">${escapeHTML(cls)}</span>`
-        : "";
-    const eyeHtml = targetName
-        ? `<button type="button" class="node-eye" data-eye-target="${escapeHTML(targetName)}" title="👁" aria-label="Toggle visibility">👁</button>`
-        : "";
-    const targetAttr = targetName
-        ? ` data-preview-target="${escapeHTML(targetName)}" tabindex="0"`
-        : "";
-    const lastAttr = isLast ? ` data-last="true"` : "";
-    return `<div class="explorer-node" data-depth="${d}"${lastAttr} style="padding-left:${pad}px" title="${escapeHTML(name)}"${targetAttr}>`
-        + `<span class="node-icon ${cls}"></span>`
-        + `<span class="node-name">${escapeHTML(name)}</span>`
-        + badgeHtml
-        + warningHtml
-        + metaHtml
-        + eyeHtml
-        + `</div>`;
 }
 
 // --- Explorer <-> preview linking: visibility toggles + click highlight ---
@@ -1957,9 +1940,10 @@ searchButton.addEventListener(
         clearPreview();
 
         const requestToken = ++operationToken;
-        // A new search supersedes any in-flight user lookup and download.
+        // A new search supersedes any in-flight user lookup, download, and export.
         userAbort = newAbort(userAbort);
         downloadAbort = newAbort(downloadAbort);
+        convertAbort = newAbort(convertAbort);
         searchButton.disabled = true;
 
         searchButton.textContent = t("searchButtonSearching");
@@ -2081,23 +2065,6 @@ searchForm.addEventListener("submit", (event) => {
     searchButton.click();
 
 });
-
-
-
-function escapeHTML(value) {
-
-    return String(value).replace(
-        /[&<>"']/g,
-        character => ({
-            "&": "&amp;",
-            "<": "&lt;",
-            ">": "&gt;",
-            '"': "&quot;",
-            "'": "&#039;"
-        })[character]
-    );
-
-}
 
 
 
@@ -2365,31 +2332,33 @@ async function downloadZip() {
 
     downloadButton.textContent = t("downloadCreating");
 
+    // Snapshot identity before any await so clearing or starting a new search
+    // cannot change the target user or turn filenames into `..._null.zip`.
+    const identity = snapshotExportIdentity({
+        userId: currentUserId,
+        username: currentUsername,
+        displayName: currentDisplayName,
+        rigType: currentRigType
+    });
+    const assetFiles = currentAssetFiles;
+    const signal = convertAbort.signal;
+
     const assetPath =
-        `${BACKEND_URL}/assets/${encodeURIComponent(currentUserId)}/`;
+        `${BACKEND_URL}/assets/${encodeURIComponent(identity.userId)}/`;
 
     const customExportName =
         (document.getElementById("exportName")?.value || "").trim();
-    const fileStem = expandFilenameTemplate(customExportName || currentDisplayName, {
-        display: currentDisplayName || "",
-        username: currentUsername || "",
-        userId: currentUserId || "",
-        isRigged: currentRigType ? true : false
-    });
-    const safeName = sanitizeExportName(fileStem, "Avarixen");
+    const safeName = resolveExportFileStem(identity, customExportName);
     const baseName = safeName.toLowerCase();
-    // Download filename uses the resolved template stem: {username}_{user_id}.zip
-    // (or the custom export name when one was provided).
-    const safeUsername = sanitizeExportName(currentUsername || currentDisplayName, "Avarixen");
 
     // Prefer the exact file list the download endpoint reported. The old HEAD
     // probe stopped at the first gap and silently dropped later textures.
     let files = [];
 
-    if (currentAssetFiles && currentAssetFiles.length) {
-        files = resolveAssetFiles(currentAssetFiles);
+    if (assetFiles && assetFiles.length) {
+        files = resolveAssetFiles(assetFiles);
     } else {
-        files = resolveAssetFiles(currentAssetFiles);
+        files = resolveAssetFiles(assetFiles);
 
         let textureIndex = 1;
 
@@ -2399,7 +2368,7 @@ async function downloadZip() {
             const check = await apiFetch(assetPath + filename, {
                 method: "HEAD",
                 timeoutMs: 15000,
-                signal: convertAbort.signal
+                signal
             });
 
             if (!check.ok) break;
@@ -2415,7 +2384,7 @@ async function downloadZip() {
 
         const response = await apiFetch(
             assetPath + file,
-            { timeoutMs: 60000, signal: convertAbort.signal }
+            { timeoutMs: 60000, signal }
         );
 
         if (!response.ok) {
@@ -2463,9 +2432,10 @@ async function downloadZip() {
 
     link.href = url;
 
-    link.download = customExportName
-        ? `${safeName}_${currentUserId}.zip`
-        : `${safeUsername}_${currentUserId}.zip`;
+    link.download = resolveExportDownloadName(identity, {
+        customExportName,
+        extension: "zip"
+    });
 
     document.body.appendChild(link);
 
@@ -2484,6 +2454,16 @@ async function downloadZip() {
 
 async function downloadConverted(format) {
 
+    // Snapshot identity before any await so clearing or starting a new search
+    // cannot change the target user or turn filenames into `..._null.glb`.
+    const identity = snapshotExportIdentity({
+        userId: currentUserId,
+        username: currentUsername,
+        displayName: currentDisplayName,
+        rigType: currentRigType
+    });
+    const signal = convertAbort.signal;
+
     const rig = document.getElementById("autoRig").checked;
 
     // Separate assets: keep body parts as objects and bundle the model with
@@ -2495,7 +2475,7 @@ async function downloadConverted(format) {
     const subdivision = Number(document.getElementById("meshQuality").value) || 0;
     const moreJoints =
         rig &&
-        currentRigType === "R6" &&
+        identity.rigType === "R6" &&
         document.getElementById("moreJoints").checked;
 
     // Bend accessories: when on, multi-part R15 clothing deforms with the body.
@@ -2505,17 +2485,11 @@ async function downloadConverted(format) {
     const rigVersionEl = document.getElementById("rigVersion");
     const rigVersion = rigVersionEl ? rigVersionEl.value : "classic";
 
-    const convertUrl = `${BACKEND_URL}/api/roblox/convert/${encodeURIComponent(currentUserId)}/${format}`;
+    const convertUrl = `${BACKEND_URL}/api/roblox/convert/${encodeURIComponent(identity.userId)}/${format}`;
 
     const customExportName =
         (document.getElementById("exportName")?.value || "").trim();
-    const fileStem = expandFilenameTemplate(customExportName || currentDisplayName, {
-        display: currentDisplayName || "",
-        username: currentUsername || "",
-        userId: currentUserId || "",
-        isRigged: currentRigType ? true : false
-    });
-    const safeName = sanitizeExportName(fileStem, "Avarixen");
+    const safeName = resolveExportFileStem(identity, customExportName);
 
     const params = buildConversionParams({
         rig,
@@ -2538,7 +2512,7 @@ async function downloadConverted(format) {
     const response = await apiFetch(url, {
         headers: acceptLanguageHeaders(),
         timeoutMs: 300000,
-        signal: convertAbort.signal
+        signal
     });
 
     if (!response.ok) {
@@ -2559,17 +2533,16 @@ async function downloadConverted(format) {
 
     // Download filename uses the resolved template stem: {username}_{user_id}.{ext}
     // (or the custom export name from Preferences when provided).
-    const safeUsername = sanitizeExportName(currentUsername || currentDisplayName, "Avarixen");
-
     // Separate mode returns a ZIP instead of a bare model file.
     let ext = format;
     if (contentType.includes("zip")) ext = "zip";
 
     const link = document.createElement("a");
     link.href = objUrl;
-    link.download = customExportName
-        ? `${safeName}_${currentUserId}.${ext}`
-        : `${safeUsername}_${currentUserId}.${ext}`;
+    link.download = resolveExportDownloadName(identity, {
+        customExportName,
+        extension: ext
+    });
 
     document.body.appendChild(link);
     link.click();

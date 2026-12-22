@@ -7,7 +7,10 @@ import {
     resolveAssetFiles,
     sanitizeExportName,
     zipEntryName,
-    expandFilenameTemplate
+    expandFilenameTemplate,
+    snapshotExportIdentity,
+    resolveExportFileStem,
+    resolveExportDownloadName
 } from "../naming.mjs";
 
 test("sanitizeExportName strips characters that are unsafe in file names", () => {
@@ -95,4 +98,28 @@ test("expandFilenameTemplate treats missing tokens with defaults", () => {
         userId: "12345"
     });
     assert.equal(result, "cooluser_12345");
+});
+
+test("export identity snapshot keeps filenames stable after search state clears", () => {
+    const state = {
+        userId: "12345",
+        username: "alice",
+        displayName: "Alice",
+        rigType: "R6"
+    };
+    const identity = snapshotExportIdentity(state);
+
+    // Simulate clearPreview() / a new search mutating the live app state.
+    state.userId = null;
+    state.username = null;
+    state.displayName = null;
+    state.rigType = null;
+
+    assert.equal(resolveExportDownloadName(identity, { extension: "zip" }), "alice_12345.zip");
+    assert.equal(resolveExportDownloadName(identity, { extension: "glb" }), "alice_12345.glb");
+    assert.equal(
+        resolveExportDownloadName(identity, { customExportName: "my avatar", extension: "fbx" }),
+        "my avatar_12345.fbx"
+    );
+    assert.equal(resolveExportFileStem(identity, ""), "Alice");
 });

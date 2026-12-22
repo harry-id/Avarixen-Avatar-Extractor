@@ -6,7 +6,9 @@ import {
     shouldShowChangelog,
     resolveApiBaseUrl,
     cameraPositionForPreset,
-    treeBranchPrefix
+    treeBranchPrefix,
+    escapeHTML,
+    explorerNode
 } from "../ui-helpers.mjs";
 
 test("changelog notice shows when stored version differs", () => {
@@ -59,4 +61,19 @@ test("tree branch prefixes reflect depth and last-sibling state", () => {
     assert.equal(treeBranchPrefix(1), "├─");
     assert.equal(treeBranchPrefix(1, true), "└─");
     assert.equal(treeBranchPrefix(3, true), "└─");
+});
+
+test("explorerNode escapes untrusted meta markup", () => {
+    const meta = '<img src=x onerror="alert(1)"><script>alert(2)</script>';
+    const html = explorerNode("Name", meta, "player", 0);
+
+    assert.equal(html.includes("<img"), false);
+    assert.equal(html.includes("<script>"), false);
+    assert.equal(html.includes(escapeHTML(meta)), true);
+    assert.equal(html.includes('<span class="node-meta">'), true);
+});
+
+test("explorerNode keeps plain meta text intact", () => {
+    const html = explorerNode("Torso", "12 v", "player", 0);
+    assert.equal(html.includes('<span class="node-meta">12 v</span>'), true);
 });

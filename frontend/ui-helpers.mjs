@@ -53,3 +53,45 @@ export function treeBranchPrefix(depth, isLast = false) {
     }
     return isLast ? "└─" : "├─";
 }
+
+export function escapeHTML(value) {
+    return String(value).replace(
+        /[&<>"']/g,
+        character => ({
+            "&": "&amp;",
+            "<": "&lt;",
+            ">": "&gt;",
+            '"': "&quot;",
+            "'": "&#039;"
+        })[character]
+    );
+}
+
+export function explorerNode(name, meta, cls, depth, warning = null, targetName = null, isLast = false) {
+    const d = depth || 0;
+    const pad = 10 + d * 16; /* indent room for the CSS guide lines */
+    const metaHtml = meta !== null && meta !== undefined
+        ? `<span class="node-meta">${escapeHTML(meta)}</span>`
+        : "";
+    const warningHtml = warning
+        ? `<span class="node-warning" title="${escapeHTML(warning)}">⚠</span>`
+        : "";
+    const badgeHtml = targetName
+        ? `<span class="node-badge">${escapeHTML(cls)}</span>`
+        : "";
+    const eyeHtml = targetName
+        ? `<button type="button" class="node-eye" data-eye-target="${escapeHTML(targetName)}" title="👁" aria-label="Toggle visibility">👁</button>`
+        : "";
+    const targetAttr = targetName
+        ? ` data-preview-target="${escapeHTML(targetName)}" tabindex="0"`
+        : "";
+    const lastAttr = isLast ? ` data-last="true"` : "";
+    return `<div class="explorer-node" data-depth="${d}"${lastAttr} style="padding-left:${pad}px" title="${escapeHTML(name)}"${targetAttr}>`
+        + `<span class="node-icon ${cls}"></span>`
+        + `<span class="node-name">${escapeHTML(name)}</span>`
+        + badgeHtml
+        + warningHtml
+        + metaHtml
+        + eyeHtml
+        + `</div>`;
+}
