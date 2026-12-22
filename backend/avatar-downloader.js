@@ -4,8 +4,7 @@ const path = require("path");
 const zlib = require("zlib");
 const { getLang, t } = require("./i18n");
 const { fetchAvatar3D, fetchPlayerAvatar, fetchAvatarMetadataJson, isAllowedMetadataUrl } = require("./avatar-metadata");
-const { normalizeObjForExport, renameObjGroups } = require("./obj-utils");
-const { getPartInfo } = require("./auto-rig");
+const { normalizeObjForExport } = require("./obj-utils");
 const {
     fetchWithTimeout: defaultFetchWithTimeout,
     isTimeoutError
@@ -14,6 +13,8 @@ const { withUserLock, isUserLocked } = require("./user-lock");
 const { createAdmissionLimiter } = require("./admission-limiter");
 const { parseNonNegativeNumber, parsePositiveNumber } = require("./config");
 const { sweepDownloads, entrySize, getAvailableBytes, isOldBackupOfMissingOutput, touchEntry } = require("./downloads-cleanup");
+const { getSharedPool } = require("./worker/shared-pool");
+const { getRigSummary, renameBodyParts } = require("./worker/parts-client");
 const { version: APP_VERSION } = require("./package.json");
 
 const DEFAULT_MAX_CONCURRENT_DOWNLOADS = 2;
@@ -250,27 +251,8 @@ function planTextures(hashes, buffers, mtlText) {
  * `hint` is the Roblox playerAvatarType ("R6"/"R15"), used to disambiguate
  * borderline rigs.
  */
-function applyBodyPartNames(assetDir, objText, hint = null) {
-    try {
-        const info = getPartInfo(assetDir, { hint });
-        const renames = Object.create(null);
-
-        for (const group of info.groups) {
-            if (group.name.startsWith("Player") && group.part) {
-                // Spaces are group separators in OBJ, so Left Arm -> LeftArm.
-                renames[group.name] = group.part.replace(/\s+/g, "");
-            }
-        }
-
-        return {
-            objText: info.rigType ? renameObjGroups(objText, renames) : objText,
-            rigType: info.rigType || null,
-            compatibility: info.compatibility || null
-        };
-    } catch (error) {
-        console.warn("Body-part renaming skipped:", error.message);
-        return { objText, rigType: null, compatibility: null };
-    }
+async function applyBodyPartNames(assetDir, objText, hint = null, pool = null) {
+    return renameBodyParts(pool || getSharedPool(), assetDir, objText, hint);
 }
 
 function contentLength(response) {
@@ -797,7 +779,7 @@ function sendDownloadSuccess(res, lang, data) {
 
 // Build a success payload from an already-cached avatar directory (used by the
 // optional cache-first window). Returns null if the cache is not usable.
-async function readCachedResult(downloadsRoot, userId) {
+async function readCachedResult(downloadsRoot, userId, pool = null) {
     const dir = path.join(downloadsRoot, userId);
     let entries;
     try {
@@ -830,14 +812,15 @@ async function readCachedResult(downloadsRoot, userId) {
         // avatar.json is optional
     }
     // Recompute the same rig metadata a fresh download returns so cache-first
-    // responses keep the rig badge and layered-clothing auto-bend signal.
-    try {
-        const info = getPartInfo(dir, { hint: robloxType || undefined });
-        rigType = info.rigType || null;
-        compatibility = info.compatibility || null;
-    } catch {
-        // Corrupt/partial cache still serves files with unknown rig metadata.
-    }
+    // responses keep the rig badge and layered-clothing auto-bend signal. The
+    // analysis runs in the shared worker pool and is cached by OBJ stat.
+    const summary = await getRigSummary(
+        pool || getSharedPool(),
+        dir,
+        robloxType || undefined
+    );
+    rigType = summary.rigType || null;
+    compatibility = summary.compatibility || null;
     return {
         textureCount: textureFiles.length,
         files: [
@@ -949,6 +932,7 @@ module.exports = function (app, options = {}) {
         ? options.minFreeDiskBytes
         : parseNonNegativeNumber(process.env.MIN_FREE_DISK_BYTES, 512 * 1024 * 1024);
     const getFreeDiskBytes = options.getFreeDiskBytes || getAvailableBytes;
+    const pool = options.pool || getSharedPool();
     const downloadsRoot = options.downloadsRoot || path.join(__dirname, "../downloads");
     const downloadLimiter = options.downloadLimiter || createAdmissionLimiter({
         maxConcurrent: parsePositiveNumber(process.env.MAX_CONCURRENT_DOWNLOADS, DEFAULT_MAX_CONCURRENT_DOWNLOADS),
@@ -1228,8 +1212,13 @@ module.exports = function (app, options = {}) {
                         )
                         .catch(() => {});
 
-                    // Rename PlayerN groups, then persist again.
-                    const partInfo = applyBodyPartNames(stagingDir, obj, robloxType);
+                    // Rename PlayerN groups in the worker, then persist again.
+                    const partInfo = await applyBodyPartNames(
+                        stagingDir,
+                        obj,
+                        robloxType,
+                        pool
+                    );
                     obj = partInfo.objText;
                     await fs.writeFile(path.join(stagingDir, "avatar.obj"), obj);
 
@@ -1332,7 +1321,7 @@ module.exports = function (app, options = {}) {
         // calls. NOTE: the frontend deliberately re-downloads to show outfit
         // changes, so enabling this can show a slightly stale avatar.
         if (await isCacheFresh(downloadsRoot, userId, downloadsCacheFirstMs)) {
-            const cached = await readCachedResult(downloadsRoot, userId);
+            const cached = await readCachedResult(downloadsRoot, userId, pool);
             if (cached) {
                 await touchEntry(path.join(downloadsRoot, userId));
                 return sendDownloadSuccess(res, lang, cached);
@@ -1392,6 +1381,7 @@ module.exports.fetchAssetResponse = fetchAssetResponse;
 module.exports.decompress = decompress;
 module.exports.decompressStream = decompressStream;
 module.exports.readCachedResult = readCachedResult;
+module.exports.applyBodyPartNames = applyBodyPartNames;
 module.exports.isValidAssetHash = isValidAssetHash;
 module.exports.recoverDownloads = recoverDownloads;
 module.exports.DownloadTooLargeError = DownloadTooLargeError;

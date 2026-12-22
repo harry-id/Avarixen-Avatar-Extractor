@@ -520,23 +520,20 @@ function getApiKey() {
     return apiKey;
 }
 
+// Shared worker pool for conversions and worker-backed OBJ/rig analysis.
+// Created on boot and closed on shutdown.
+const { getSharedPool } = require("./worker/shared-pool");
+const conversionPool = getSharedPool();
+
 require("./avatar-downloader")(app, {
     fetchWithTimeout,
     getApiKey,
     downloadsMaxBytes,
     downloadsMinAgeMs,
-    minFreeDiskBytes
+    minFreeDiskBytes,
+    pool: conversionPool
 });
 
-// Conversion worker pool, created on boot and closed on shutdown.
-const { ConversionPool } = require("./worker/conversion-pool");
-const conversionPool = new ConversionPool({
-    size: parsePositiveNumber(process.env.MAX_CONCURRENT_CONVERSIONS, 2),
-    recycleAfter: parsePositiveNumber(process.env.MAX_WORKER_RECYCLE_JOBS, 50),
-    resourceLimits: {
-        maxOldGenerationSizeMb: parsePositiveNumber(process.env.MAX_WORKER_HEAP_MB, 512)
-    }
-});
 require("./convert")(app, { pool: conversionPool });
 
 app.get("/", (req, res) => {

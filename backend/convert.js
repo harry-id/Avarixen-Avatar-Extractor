@@ -6,14 +6,15 @@ const { NodeIO } = require("@gltf-transform/core");
 const JSZip = require("jszip");
 const { getLang, t } = require("./i18n");
 const { buildFbx } = require("./fbx-exporter");
-const { convertAvatar, getPartInfo, readCachedAvatarMeta } = require("./auto-rig");
+const { readCachedAvatarMeta } = require("./auto-rig");
 const { deriveHasLayeredClothing } = require("./avatar-assets");
 const { createConversionLimiter } = require("./conversion-limiter");
 const { createAdmissionLimiter } = require("./admission-limiter");
 const { parseNonNegativeNumber, parsePositiveNumber } = require("./config");
 const { isUserLocked, tryWithUserLock } = require("./user-lock");
 const { touchEntry } = require("./downloads-cleanup");
-const { ConversionPool } = require("./worker/conversion-pool");
+const { getSharedPool } = require("./worker/shared-pool");
+const { getPartsInfo, getFbxHeadGroups } = require("./worker/parts-client");
 const profile = require("./profiler");
 
 const SUPPORTED_FORMATS = ["glb", "gltf", "fbx"];
@@ -230,24 +231,14 @@ function handleExportError(res, lang, error, { rig, logLabel }) {
     });
 }
 
-// Reusable conversion worker pool (size = MAX_CONCURRENT_CONVERSIONS). Created
-// lazily once and shared across route registrations. Tests can inject a pool via
-// options.pool.
-let defaultPool = null;
+// Reusable worker pool (size = MAX_CONCURRENT_CONVERSIONS). Shared with the
+// downloader/parts paths so one bounded pool covers all background work. Tests
+// can inject a pool via options.pool.
 function getPool(options = {}) {
     if (options.pool) {
         return options.pool;
     }
-    if (!defaultPool) {
-        defaultPool = new ConversionPool({
-            size: parsePositiveNumber(process.env.MAX_CONCURRENT_CONVERSIONS, 2),
-            recycleAfter: parsePositiveNumber(process.env.MAX_WORKER_RECYCLE_JOBS, 50),
-            resourceLimits: {
-                maxOldGenerationSizeMb: parsePositiveNumber(process.env.MAX_WORKER_HEAP_MB, 512)
-            }
-        });
-    }
-    return defaultPool;
+    return getSharedPool();
 }
 
 // Send a worker conversion result using the same response shapes as before.
@@ -364,10 +355,10 @@ module.exports = function (app, options = {}) {
             // explorer cannot read avatar.json/avatar.obj across a cache swap.
             // tryWithUserLock is non-blocking: if a same-user download/conversion
             // grabbed the lock while we waited for a slot, fail fast instead of
-            // blocking while holding the slot. getPartInfo does not take the
+            // blocking while holding the slot. The worker task does not take the
             // lock itself, so there is no re-entry/deadlock.
             const attempt = tryWithUserLock(userId, () =>
-                getPartInfo(assetDir, { moreJoints, rigVersion })
+                getPartsInfo(pool, assetDir, { moreJoints, rigVersion })
             );
 
             if (attempt.locked) {
@@ -524,18 +515,11 @@ module.exports = function (app, options = {}) {
 
         try {
             // Keep the head out of the mesh-quality subdivision for FBX (matches
-            // the GLB/GLTF behaviour).
+            // the GLB/GLTF behaviour). Run the OBJ analysis in the worker pool.
             let excludeSubdivision = [];
             if (fmt === "fbx" && subdivision > 0) {
                 try {
-                    const info = getPartInfo(assetDir);
-                    excludeSubdivision = info.groups
-                        .filter(
-                            (g) =>
-                                !/^handle/i.test(g.name) &&
-                                (g.part === "Head" || /^head$/i.test(g.name))
-                        )
-                        .map((g) => g.name);
+                    excludeSubdivision = await getFbxHeadGroups(pool, assetDir);
                 } catch {
                     excludeSubdivision = [];
                 }

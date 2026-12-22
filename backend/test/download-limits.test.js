@@ -16,8 +16,13 @@ const {
     DownloadTooLargeError
 } = require("../avatar-downloader");
 const { createAdmissionLimiter } = require("../admission-limiter");
+const { ConversionPool } = require("../worker/conversion-pool");
+const { after } = require("node:test");
 
 const USER_ID = String(9_920_000_000 + Math.floor(Math.random() * 100000));
+const POOL = new ConversionPool({ size: 1, recycleAfter: 1000, log: () => {} });
+
+after(() => POOL.close());
 
 function jsonResponse(value) {
     return {
@@ -130,6 +135,7 @@ async function withServer(options, run) {
         getApiKey: () => "test-key",
         minFreeDiskBytes: 0,
         getFreeDiskBytes: async () => Number.MAX_SAFE_INTEGER,
+        pool: POOL,
         ...options
     });
 

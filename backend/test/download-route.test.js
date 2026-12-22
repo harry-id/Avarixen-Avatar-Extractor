@@ -10,6 +10,7 @@ const http = require("node:http");
 const express = require("express");
 
 const registerDownloadRoutes = require("../avatar-downloader");
+const { ConversionPool } = require("../worker/conversion-pool");
 const { after } = require("node:test");
 
 const USER_ID = String(9_900_000_000 + Math.floor(Math.random() * 100000));
@@ -20,8 +21,12 @@ const USER_ID = String(9_900_000_000 + Math.floor(Math.random() * 100000));
 // file's in-flight staging directory and cause a spurious ENOENT.
 const DOWNLOADS_DIR = fsSync.mkdtempSync(path.join(os.tmpdir(), "aae-download-route-"));
 const USER_DIR = path.join(DOWNLOADS_DIR, USER_ID);
+const POOL = new ConversionPool({ size: 1, recycleAfter: 1000, log: () => {} });
 
-after(() => fs.rm(DOWNLOADS_DIR, { recursive: true, force: true }));
+after(async () => {
+    POOL.close();
+    await fs.rm(DOWNLOADS_DIR, { recursive: true, force: true });
+});
 
 const OBJ = [
     "mtllib avatar.mtl",
@@ -105,6 +110,7 @@ async function withServer({ failAssets = false, fetchWithTimeout, ...rest } = {}
         downloadsRoot: DOWNLOADS_DIR,
         fetchWithTimeout: fetchWithTimeout || makeFetch({ failAssets }),
         getApiKey: () => "test-key",
+        pool: POOL,
         ...rest
     });
 

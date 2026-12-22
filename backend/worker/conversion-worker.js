@@ -22,6 +22,7 @@ const BACKEND = path.join(__dirname, "..");
 const { NodeIO } = require("@gltf-transform/core");
 const rig = require("../auto-rig");
 const { buildFbx } = require("../fbx-exporter");
+const { isTaskType, runTask } = require("./tasks");
 
 // Forward worker logs to the main thread so the file logger captures them.
 function forwardConsole(level) {
@@ -168,6 +169,20 @@ async function convertJob(job) {
     return serializeGltfEmbedded(doc);
 }
 
+function postError(job, t0, err) {
+    parentPort.postMessage({
+        ok: false,
+        id: job.id,
+        ms: Date.now() - t0,
+        error: {
+            name: err && err.name,
+            message: err && err.message ? String(err.message) : String(err),
+            stack: err && err.stack,
+            code: err && err.code
+        }
+    });
+}
+
 async function handle(job) {
     const t0 = Date.now();
     try {
@@ -182,17 +197,22 @@ async function handle(job) {
         }
         parentPort.postMessage(result, transfer);
     } catch (err) {
+        postError(job, t0, err);
+    }
+}
+
+async function handleTask(job) {
+    const t0 = Date.now();
+    try {
+        const result = await runTask(job.task, job);
         parentPort.postMessage({
-            ok: false,
+            ...result,
+            ok: true,
             id: job.id,
-            ms: Date.now() - t0,
-            error: {
-                name: err && err.name,
-                message: err && err.message ? String(err.message) : String(err),
-                stack: err && err.stack,
-                code: err && err.code
-            }
+            ms: Date.now() - t0
         });
+    } catch (err) {
+        postError(job, t0, err);
     }
 }
 
@@ -214,5 +234,19 @@ parentPort.on("message", (job) => {
         }, job.ms || 1000);
         return;
     }
-    handle(job);
+
+    const task = job && job.task ? job.task : "convert";
+    if (!isTaskType(task)) {
+        const error = new Error(`Unknown worker task: ${String(task)}`);
+        error.name = "UnknownTaskError";
+        error.code = "EUNKNOWNTASK";
+        postError(job || {}, Date.now(), error);
+        return;
+    }
+
+    if (task === "convert") {
+        handle(job);
+    } else {
+        handleTask(job);
+    }
 });
