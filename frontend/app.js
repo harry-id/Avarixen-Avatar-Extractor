@@ -373,7 +373,7 @@ function setStatusError(error) {
     }
 }
 
-async function checkApiStatus() {
+async function checkApiStatus({ notify = false } = {}) {
     const seq = ++apiStatusRequestSeq;
     try {
         const healthSignal =
@@ -401,6 +401,12 @@ async function checkApiStatus() {
         }
         apiVersion = health && typeof health.version === "string" ? health.version : null;
         renderApiStatus("online");
+        if (notify) {
+            showToast(
+                "success",
+                t("toastApiHealthOk", { version: apiVersion || "?" })
+            );
+        }
         // Clear a stale "API Offline" message once the API is back.
         if (currentStatusKey === "apiOffline") {
             setStatus(currentUserId ? "statusLoaded" : "statusWaiting");
@@ -410,6 +416,9 @@ async function checkApiStatus() {
             return;
         }
         renderApiStatus("offline");
+        if (notify) {
+            showToast("warning", t("toastApiHealthFailed"));
+        }
         // Surface "API Offline" only when idle; never overwrite an active
         // download/convert operation or its specific error message.
         if (isIdleStatusKey(currentStatusKey)) {
@@ -2992,13 +3001,16 @@ refreshControls();
 renderApiStatus("checking");
 
 // Clear a pending API test flag left by Apply/Unset. The normal page-load
-// health check below already runs once; do not overlap it with a second call.
+// health check below already runs once and shows a localized result toast
+// when the flag requested an explicit API test.
+let pendingApiHealthTest = false;
 try {
     if (localStorage.getItem("aae_api_pending_test") === "1") {
         localStorage.removeItem("aae_api_pending_test");
+        pendingApiHealthTest = true;
     }
 } catch { /* storage unavailable */ }
 
-checkApiStatus();
-setInterval(checkApiStatus, 30000);
+checkApiStatus({ notify: pendingApiHealthTest });
+setInterval(() => checkApiStatus(), 30000);
 

@@ -13,7 +13,17 @@ test("indonesian translations are preserved for the id language", () => {
     setLang("id");
     assert.equal(t("statusWaiting"), "Masukkan username Roblox untuk memuat pratinjau 3D.");
     assert.equal(t("appTitle"), "Avarixen");
+    assert.equal(t("apiChecking"), "Memeriksa...");
+    assert.equal(t("toastApiHealthOk", { version: "1.3.1-beta" }), "Pemeriksaan API berhasil (v1.3.1-beta).");
+    assert.equal(t("toastApiHealthFailed"), "Pemeriksaan API gagal.");
     setLang(DEFAULT_LANG);
+});
+
+test("API health toast strings are localized in English", () => {
+    setLang("en");
+    assert.equal(t("apiChecking"), "Checking...");
+    assert.equal(t("toastApiHealthOk", { version: "1.3.1-beta" }), "API health check succeeded (v1.3.1-beta).");
+    assert.equal(t("toastApiHealthFailed"), "API health check failed.");
 });
 
 test("missing translation keys fall back to the key itself", () => {

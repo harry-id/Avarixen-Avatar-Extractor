@@ -934,4 +934,24 @@ test.describe("batch 4 regressions", () => {
         expect(violations).toEqual([]);
         expect(consoleErrors).toEqual([]);
     }, 30000);
+
+    test("pending API test flag shows a localized health toast", async ({ page }) => {
+        await page.route("**/api/health", async (route) => {
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({ status: "online", version: "1.3.1-beta" })
+            });
+        });
+        await page.addInitScript(() => {
+            localStorage.setItem("aae_api_pending_test", "1");
+            localStorage.setItem("aae_lang", "id");
+        });
+
+        await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        await expect(page.locator("#toasts .toast")).toContainText(
+            "Pemeriksaan API berhasil (v1.3.1-beta).",
+            { timeout: 15000 }
+        );
+    }, 30000);
 });
