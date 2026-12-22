@@ -71,12 +71,16 @@ function checkLimitError(error) {
 // Per-file asset download chatter is noisy; enable with LOG_ASSETS=1.
 const logAssets = process.env.LOG_ASSETS === "1";
 
+function isGzipBuffer(buffer) {
+    return buffer.length >= 2 && buffer[0] === 0x1f && buffer[1] === 0x8b;
+}
+
 function decompress(buffer, maxBytes = DEFAULT_MAX_AVATAR_BYTES) {
     if (buffer.length > maxBytes) {
         throw new DownloadTooLargeError();
     }
 
-    if (buffer.length >= 2 && buffer[0] === 0x1f && buffer[1] === 0x8b) {
+    if (isGzipBuffer(buffer)) {
         try {
             return zlib.gunzipSync(buffer, { maxOutputLength: maxBytes });
         } catch (error) {
@@ -85,6 +89,69 @@ function decompress(buffer, maxBytes = DEFAULT_MAX_AVATAR_BYTES) {
     }
 
     return buffer;
+}
+
+// Streaming gzip decoder with a shared running byte budget. The budget is
+// committed only when a complete response is decoded successfully, and the
+// stream is destroyed as soon as cumulative decompressed bytes exceed maxBytes
+// (before the caller converts any buffer to a string).
+function decompressStream(buffer, { maxBytes = DEFAULT_MAX_AVATAR_BYTES, budget = { used: 0 } } = {}) {
+    return new Promise((resolve, reject) => {
+        const input = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
+        const limit = Number.isFinite(maxBytes) && maxBytes > 0
+            ? maxBytes
+            : DEFAULT_MAX_AVATAR_BYTES;
+        const alreadyUsed = Number.isFinite(budget.used) ? budget.used : 0;
+
+        if (!isGzipBuffer(input)) {
+            if (input.length > limit || alreadyUsed + input.length > limit) {
+                reject(new DownloadTooLargeError("Decompressed avatar data exceeds the configured size limit"));
+                return;
+            }
+            budget.used = alreadyUsed + input.length;
+            resolve(input);
+            return;
+        }
+
+        if (input.length > limit) {
+            reject(new DownloadTooLargeError());
+            return;
+        }
+
+        const gunzip = zlib.createGunzip();
+        const chunks = [];
+        let total = 0;
+        let settled = false;
+
+        const finish = (error) => {
+            if (settled) {
+                return;
+            }
+            settled = true;
+            if (error) {
+                gunzip.destroy();
+                reject(error);
+                return;
+            }
+            budget.used = alreadyUsed + total;
+            resolve(Buffer.concat(chunks, total));
+        };
+
+        gunzip.on("data", (chunk) => {
+            if (settled) {
+                return;
+            }
+            total += chunk.length;
+            if (alreadyUsed + total > limit) {
+                finish(new DownloadTooLargeError("Decompressed avatar data exceeds the configured size limit"));
+                return;
+            }
+            chunks.push(chunk);
+        });
+        gunzip.on("error", (error) => finish(checkLimitError(error)));
+        gunzip.on("end", () => finish(null));
+        gunzip.end(input);
+    });
 }
 
 function isValidAssetHash(hash) {
@@ -1072,8 +1139,17 @@ module.exports = function (app, options = {}) {
                     signal.removeEventListener("abort", abortAssets);
                 }
 
-                let obj = decompress(objRaw, maxAvatarBytes).toString("utf8");
-                let mtl = decompress(mtlRaw, maxAvatarBytes).toString("utf8");
+                const decompressBudget = { used: 0 };
+                const objBuffer = await decompressStream(objRaw, {
+                    maxBytes: maxAvatarBytes,
+                    budget: decompressBudget
+                });
+                const mtlBuffer = await decompressStream(mtlRaw, {
+                    maxBytes: maxAvatarBytes,
+                    budget: decompressBudget
+                });
+                let obj = objBuffer.toString("utf8");
+                let mtl = mtlBuffer.toString("utf8");
 
                 if (
                     Buffer.byteLength(obj) + Buffer.byteLength(mtl) > maxAvatarBytes
@@ -1304,6 +1380,7 @@ module.exports.planTextures = planTextures;
 module.exports.readResponseLimited = readResponseLimited;
 module.exports.fetchAssetResponse = fetchAssetResponse;
 module.exports.decompress = decompress;
+module.exports.decompressStream = decompressStream;
 module.exports.isValidAssetHash = isValidAssetHash;
 module.exports.recoverDownloads = recoverDownloads;
 module.exports.DownloadTooLargeError = DownloadTooLargeError;

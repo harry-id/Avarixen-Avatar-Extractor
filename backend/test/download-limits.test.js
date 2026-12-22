@@ -5,12 +5,14 @@ const assert = require("node:assert/strict");
 const fs = require("fs/promises");
 const os = require("os");
 const path = require("path");
+const zlib = require("zlib");
 const express = require("express");
 
 const registerDownloadRoutes = require("../avatar-downloader");
 const {
     readResponseLimited,
     fetchAssetResponse,
+    decompressStream,
     DownloadTooLargeError
 } = require("../avatar-downloader");
 const { createAdmissionLimiter } = require("../admission-limiter");
@@ -861,6 +863,79 @@ test("concurrent downloads keep independent byte budgets", async () => {
             assert.equal(a.status, 200);
             assert.equal(b.status, 200);
         });
+    } finally {
+        await fs.rm(root, { recursive: true, force: true });
+    }
+});
+
+test("streaming gzip decompression enforces one shared cumulative cap across obj and mtl", async () => {
+    const budget = { used: 0 };
+    const first = zlib.gzipSync(Buffer.alloc(60, 1));
+    const second = zlib.gzipSync(Buffer.alloc(60, 2));
+
+    const decoded = await decompressStream(first, { maxBytes: 100, budget });
+    assert.equal(decoded.length, 60);
+    assert.equal(budget.used, 60);
+
+    await assert.rejects(
+        () => decompressStream(second, { maxBytes: 100, budget }),
+        (error) => error instanceof DownloadTooLargeError
+    );
+    assert.equal(budget.used, 60, "failed second stream must not commit bytes");
+});
+
+test("streaming gzip decompression aborts an oversized stream before buffering it", async () => {
+    const bomb = zlib.gzipSync(Buffer.alloc(1024 * 1024, 0));
+    const budget = { used: 0 };
+
+    await assert.rejects(
+        () => decompressStream(bomb, { maxBytes: 10_000, budget }),
+        (error) => error instanceof DownloadTooLargeError
+    );
+    assert.equal(budget.used, 0);
+});
+
+test("cumulative gzip decompression across obj and mtl returns 413", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "aae-download-gzip-cap-"));
+    const meta = JSON.stringify({
+        obj: "objhash",
+        mtl: "mtlhash",
+        textures: ["texhash"]
+    });
+    const obj = Buffer.from("v 0 0 0\n".repeat(20)); // 160 bytes
+    const mtl = Buffer.from("newmtl m\nKd 1 1 1\n".repeat(8)); // 160 bytes
+    const fetchWithTimeout = async (url) => {
+        if (url.includes("thumbnails.roblox.com/v1/users/avatar-3d")) {
+            return jsonResponse({ data: [{ imageUrl: "https://tr.rbxcdn.com/metadata" }] });
+        }
+        if (url.includes("avatar.roblox.com")) {
+            return { ok: false, status: 404, headers: { get: () => null } };
+        }
+        if (url.endsWith("/metadata")) {
+            return bufferResponse(Buffer.from(meta));
+        }
+        if (url.endsWith("/objhash")) return bufferResponse(zlib.gzipSync(obj));
+        if (url.endsWith("/mtlhash")) return bufferResponse(zlib.gzipSync(mtl));
+        if (url.endsWith("/texhash")) return bufferResponse(Buffer.from("texture"));
+        throw new Error(`Unexpected URL: ${url}`);
+    };
+
+    try {
+        await withServer({
+            downloadsRoot: root,
+            fetchWithTimeout,
+            maxAssetBytes: 4096,
+            // Each decompressed file (160 bytes) fits, but their sum (320) does not.
+            maxAvatarBytes: 200
+        }, async (base) => {
+            const response = await fetch(`${base}/api/roblox/download/${USER_ID}`);
+            assert.equal(response.status, 413);
+        });
+
+        await assert.rejects(
+            () => fs.access(path.join(root, USER_ID)),
+            /ENOENT/
+        );
     } finally {
         await fs.rm(root, { recursive: true, force: true });
     }
