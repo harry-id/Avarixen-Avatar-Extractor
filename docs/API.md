@@ -159,6 +159,53 @@ Resolve a Roblox username to a user ID.
 
 ---
 
+### `GET /api/roblox/profile/:userId`
+Aggregated public Roblox profile: core account info plus best-effort counts, headshot thumbnail, and groups/roles. Uses only unauthenticated public Roblox endpoints.
+
+**Path**
+| Param | Description |
+|---|---|
+| `userId` | Positive numeric Roblox user ID (`^[1-9]\d{0,19}$`) |
+
+**200**
+```json
+{
+  "success": true,
+  "profile": {
+    "id": 1,
+    "name": "builderman",
+    "displayName": "builderman",
+    "description": "...",
+    "created": "2006-09-01T00:00:00.000Z",
+    "isBanned": false,
+    "hasVerifiedBadge": false,
+    "headshotUrl": "https://tr.rbxcdn.com/...",
+    "counts": { "friends": 0, "followers": 0, "following": 0 },
+    "groups": [
+      {
+        "id": 123,
+        "name": "Example Group",
+        "memberCount": 456,
+        "isVerifiedBadge": true,
+        "role": { "name": "Member", "rank": 1 }
+      }
+    ],
+    "partialFailures": []
+  }
+}
+```
+Secondary sections are fetched in parallel with `Promise.allSettled`. A failed secondary endpoint becomes `null` (`counts.friends`, `counts.followers`, `counts.following`, `headshotUrl`, or `groups`) and its section key (`friends`, `followers`, `following`, `headshot`, `groups`) is added to `partialFailures`; the response is still `200`. Headshot URLs are returned only when they are `https://` on `*.rbxcdn.com`. Successful responses are cached in memory for `PROFILE_CACHE_TTL_MS` (default `90000` ms, max `200` entries); `5xx`/network errors are not cached.
+
+**Errors**
+| Status | Message key |
+|---|---|
+| `400` | `profile.invalid_user_id` |
+| `404` | `profile.not_found` |
+| `502` | `profile.upstream_failed` |
+| `504` | `profile.timeout` |
+
+---
+
 ### `GET /api/roblox/avatar/:userId`
 Fetch raw Roblox avatar-3D metadata (thumbnail image URL).
 
