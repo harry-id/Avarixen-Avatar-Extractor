@@ -214,43 +214,190 @@ function contentLength(response) {
     return Number.isFinite(number) && number >= 0 ? number : null;
 }
 
+function abortErrorForSignal(signal) {
+    if (signal && signal.reason !== undefined) {
+        return signal.reason;
+    }
+    const error = new Error("Response read aborted");
+    error.name = "AbortError";
+    return error;
+}
+
+function notifyBudgetWaiters(budget) {
+    if (!budget || !budget.waiters || budget.waiters.size === 0) {
+        return;
+    }
+    const waiters = [...budget.waiters];
+    budget.waiters.clear();
+    for (const wake of waiters) {
+        wake();
+    }
+}
+
+function waitForBudgetChange(budget, signal) {
+    if (signal && signal.aborted) {
+        return Promise.reject(abortErrorForSignal(signal));
+    }
+    return new Promise((resolve, reject) => {
+        if (!budget.waiters) {
+            budget.waiters = new Set();
+        }
+        let settled = false;
+        const cleanup = () => {
+            budget.waiters.delete(wake);
+            if (signal) {
+                signal.removeEventListener("abort", onAbort);
+            }
+        };
+        const wake = () => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolve();
+        };
+        const onAbort = () => {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(abortErrorForSignal(signal));
+        };
+        budget.waiters.add(wake);
+        if (signal) {
+            signal.addEventListener("abort", onAbort, { once: true });
+        }
+    });
+}
+
+// Reserve bytes for an in-flight response so concurrent reads cannot commit
+// past the shared avatar budget. If other responses hold reservations, wait
+// until they settle: a failed sibling releases space and a successful sibling
+// makes an over-budget reservation impossible. The reservation is released on
+// failure/abort and converted into committed usage only on success.
+async function reserveBudget(budget, bytes, ownReserved = 0, signal) {
+    if (!budget || !Number.isFinite(budget.max)) {
+        return true;
+    }
+    if (!Number.isFinite(bytes) || bytes < 0) {
+        return false;
+    }
+    while (true) {
+        const used = Number.isFinite(budget.used) ? budget.used : 0;
+        const reserved = Number.isFinite(budget.reserved) ? budget.reserved : 0;
+        if (used + reserved + bytes <= budget.max) {
+            budget.reserved = reserved + bytes;
+            return true;
+        }
+        const otherReserved = reserved - ownReserved;
+        if (otherReserved <= 0) {
+            return false;
+        }
+        await waitForBudgetChange(budget, signal);
+    }
+}
+
+function releaseBudget(budget, bytes) {
+    if (!budget || !Number.isFinite(budget.reserved) || !(bytes > 0)) {
+        return;
+    }
+    budget.reserved = Math.max(0, budget.reserved - bytes);
+    notifyBudgetWaiters(budget);
+}
+
+function commitBudget(budget, reservedBytes, usedBytes) {
+    if (!budget) {
+        return;
+    }
+    const used = Number.isFinite(budget.used) ? budget.used : 0;
+    const reserved = Number.isFinite(budget.reserved) ? budget.reserved : 0;
+    budget.reserved = Math.max(0, reserved - reservedBytes);
+    budget.used = used + usedBytes;
+    notifyBudgetWaiters(budget);
+}
+
+async function cancelResponseBody(response) {
+    try {
+        const body = response && response.body;
+        if (!body) {
+            return;
+        }
+        if (typeof body.cancel === "function") {
+            await body.cancel();
+            return;
+        }
+        if (typeof body.getReader === "function") {
+            const reader = body.getReader();
+            await reader.cancel();
+        }
+    } catch {
+        // Disposal is best-effort and must never mask the validation error.
+    }
+}
+
 /**
  * Read a response body without ever buffering more than the configured limits.
  * The optional shared budget carries a per-avatar total across concurrent asset
- * downloads.
+ * downloads. Bytes are reserved while streaming, committed on success, and
+ * released on failure so retried attempts do not leak budget.
  */
-async function readResponseLimited(response, { maxBytes, budget } = {}) {
+async function readResponseLimited(response, { maxBytes, budget, signal } = {}) {
     const limit = Number.isFinite(maxBytes) && maxBytes > 0
         ? maxBytes
         : DEFAULT_MAX_ASSET_BYTES;
     const declared = contentLength(response);
 
     if (declared !== null && declared > limit) {
+        await cancelResponseBody(response);
         throw new DownloadTooLargeError();
     }
 
-    const remainingBudget = budget && Number.isFinite(budget.max)
-        ? budget.max - budget.used
-        : Infinity;
-
-    if (declared !== null && declared > remainingBudget) {
-        throw new DownloadTooLargeError("Avatar exceeds the configured total size limit");
-    }
-
     if (!response.body || typeof response.body.getReader !== "function") {
-        const buffer = Buffer.from(await response.arrayBuffer());
-        if (buffer.length > limit || buffer.length > remainingBudget) {
-            throw new DownloadTooLargeError();
+        let reserved = 0;
+        if (declared !== null) {
+            if (!(await reserveBudget(budget, declared, 0, signal))) {
+                await cancelResponseBody(response);
+                throw new DownloadTooLargeError("Avatar exceeds the configured total size limit");
+            }
+            reserved = declared;
         }
-        if (budget) budget.used += buffer.length;
-        return buffer;
+        try {
+            const buffer = Buffer.from(await response.arrayBuffer());
+            if (buffer.length > limit) {
+                throw new DownloadTooLargeError();
+            }
+            if (buffer.length > reserved) {
+                const extra = buffer.length - reserved;
+                if (!(await reserveBudget(budget, extra, reserved, signal))) {
+                    throw new DownloadTooLargeError("Avatar exceeds the configured total size limit");
+                }
+                reserved += extra;
+            }
+            commitBudget(budget, reserved, buffer.length);
+            reserved = 0;
+            return buffer;
+        } catch (error) {
+            if (reserved > 0) {
+                releaseBudget(budget, reserved);
+                reserved = 0;
+            }
+            throw checkLimitError(error);
+        }
     }
 
-    const reader = response.body.getReader();
+    let reserved = 0;
+    if (declared !== null) {
+        if (!(await reserveBudget(budget, declared, 0, signal))) {
+            await cancelResponseBody(response);
+            throw new DownloadTooLargeError("Avatar exceeds the configured total size limit");
+        }
+        reserved = declared;
+    }
+
     const chunks = [];
     let total = 0;
+    let reader = null;
 
     try {
+        reader = response.body.getReader();
         while (true) {
             const { done, value } = await reader.read();
             if (done) break;
@@ -262,21 +409,30 @@ async function readResponseLimited(response, { maxBytes, budget } = {}) {
                 throw new DownloadTooLargeError();
             }
 
-            if (budget) {
-                budget.used += chunk.length;
-                if (budget.used > budget.max) {
+            if (total > reserved) {
+                const extra = total - reserved;
+                if (!(await reserveBudget(budget, extra, reserved, signal))) {
                     throw new DownloadTooLargeError("Avatar exceeds the configured total size limit");
                 }
+                reserved += extra;
             }
-
             chunks.push(chunk);
         }
+
+        const result = Buffer.concat(chunks, total);
+        commitBudget(budget, reserved, total);
+        reserved = 0;
+        return result;
     } catch (error) {
-        await reader.cancel().catch(() => {});
+        if (reserved > 0) {
+            releaseBudget(budget, reserved);
+            reserved = 0;
+        }
+        if (reader) {
+            await reader.cancel().catch(() => {});
+        }
         throw checkLimitError(error);
     }
-
-    return Buffer.concat(chunks, total);
 }
 
 async function fetchAssetResponse(url, fetchWithTimeout, headers, signal) {
@@ -322,7 +478,8 @@ async function tryDownloadUrl(url, fetchWithTimeout, headers, options = {}) {
 
     return readResponseLimited(response, {
         maxBytes: options.maxBytes,
-        budget: options.budget
+        budget: options.budget,
+        signal: options.signal
     });
 }
 
@@ -766,7 +923,7 @@ module.exports = function (app, options = {}) {
 
         let release;
         try {
-            release = await downloadLimiter.acquire();
+            release = await downloadLimiter.acquire({ signal });
         } catch (error) {
             if (error && error.code === "EDOWNLOADBUSY") {
                 throw downloadResponseError(503, "download.busy", "EDOWNLOADBUSY");
@@ -783,6 +940,12 @@ module.exports = function (app, options = {}) {
         if (typeof deadline.unref === "function") deadline.unref();
 
         try {
+            if (signal.aborted) {
+                throw signal.reason || Object.assign(new Error("Download aborted"), {
+                    name: "AbortError"
+                });
+            }
+
             // Serialize same-user cache mutations with conversions/explorer.
             return await withUserLock(userId, async () => {
                 const avatar = await fetchAvatar3D(
@@ -859,28 +1022,55 @@ module.exports = function (app, options = {}) {
                     throw downloadResponseError(502, "download.metadata_incomplete");
                 }
 
-                const byteBudget = { used: 0, max: maxAvatarBytes };
-                const [objRaw, mtlRaw, ...textureRawBuffers] =
-                    await Promise.all([
+                const byteBudget = { used: 0, reserved: 0, max: maxAvatarBytes };
+                // Sibling assets share a per-download controller: a required
+                // failure cancels the remaining requests without touching the
+                // parent request signal or other users' downloads.
+                const assetController = new AbortController();
+                const abortAssets = () => assetController.abort(signal.reason);
+                if (signal.aborted) {
+                    assetController.abort(signal.reason);
+                } else {
+                    signal.addEventListener("abort", abortAssets, { once: true });
+                }
+
+                let objRaw;
+                let mtlRaw;
+                let textureRawBuffers;
+                try {
+                    const results = await Promise.all([
                         downloadAsset(metadata.obj, fetchWithTimeout, {
-                            signal,
+                            signal: assetController.signal,
                             maxBytes: maxAssetBytes,
                             budget: byteBudget
                         }),
                         downloadAsset(metadata.mtl, fetchWithTimeout, {
-                            signal,
+                            signal: assetController.signal,
                             maxBytes: maxAssetBytes,
                             budget: byteBudget
                         }),
                         ...metadata.textures.map((hash) =>
                             downloadAsset(hash, fetchWithTimeout, {
                                 allowFailure: true,
-                                signal,
+                                signal: assetController.signal,
                                 maxBytes: maxAssetBytes,
                                 budget: byteBudget
                             })
                         )
                     ]);
+                    [objRaw, mtlRaw, ...textureRawBuffers] = results;
+                } catch (error) {
+                    if (!assetController.signal.aborted) {
+                        const abortError = new Error("Sibling asset download aborted");
+                        abortError.name = "AbortError";
+                        abortError.code = "EASSETABORT";
+                        abortError.cause = error;
+                        assetController.abort(abortError);
+                    }
+                    throw error;
+                } finally {
+                    signal.removeEventListener("abort", abortAssets);
+                }
 
                 let obj = decompress(objRaw, maxAvatarBytes).toString("utf8");
                 let mtl = decompress(mtlRaw, maxAvatarBytes).toString("utf8");

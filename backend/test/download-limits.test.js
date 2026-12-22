@@ -36,6 +36,50 @@ function bufferResponse(buffer, headers = {}) {
     };
 }
 
+function streamingResponse(chunks, { errorAfter = null, onCancel = null } = {}) {
+    let index = 0;
+    let cancelled = false;
+
+    return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        body: {
+            getReader() {
+                return {
+                    async read() {
+                        if (cancelled) {
+                            return { done: true, value: undefined };
+                        }
+                        if (index < chunks.length) {
+                            return { done: false, value: chunks[index++] };
+                        }
+                        if (errorAfter) {
+                            throw errorAfter;
+                        }
+                        return { done: true, value: undefined };
+                    },
+                    async cancel() {
+                        cancelled = true;
+                        if (onCancel) {
+                            await onCancel();
+                        }
+                    }
+                };
+            }
+        }
+    };
+}
+
+async function waitFor(predicate, timeoutMs = 2000) {
+    const started = Date.now();
+    while (Date.now() - started < timeoutMs) {
+        if (predicate()) return;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.fail("condition was not met before timeout");
+}
+
 function metadata() {
     return JSON.stringify({
         obj: "objhash",
@@ -405,6 +449,503 @@ test("oversized aggregate avatar returns 413", async () => {
             () => fs.access(path.join(root, USER_ID)),
             /ENOENT/
         );
+    } finally {
+        await fs.rm(root, { recursive: true, force: true });
+    }
+});
+
+test("failed response streams release reserved shared budget", async () => {
+    const budget = { used: 0, reserved: 0, max: 10 };
+    const failing = streamingResponse(
+        [Buffer.alloc(6, 1)],
+        { errorAfter: new Error("simulated stream failure") }
+    );
+
+    await assert.rejects(
+        () => readResponseLimited(failing, { maxBytes: 100, budget }),
+        /simulated stream failure/
+    );
+    assert.equal(budget.used, 0);
+    assert.equal(budget.reserved, 0);
+
+    const success = streamingResponse([Buffer.alloc(8, 2)]);
+    const buffer = await readResponseLimited(success, { maxBytes: 100, budget });
+    assert.equal(buffer.length, 8);
+    assert.equal(budget.used, 8);
+    assert.equal(budget.reserved, 0);
+});
+
+test("concurrent reads wait for a failing reservation and then succeed", async () => {
+    const budget = { used: 0, reserved: 0, max: 10 };
+    let releaseFirst;
+    const firstGate = new Promise((resolve) => {
+        releaseFirst = resolve;
+    });
+    let step = 0;
+
+    const first = {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        body: {
+            getReader() {
+                return {
+                    async read() {
+                        if (step === 0) {
+                            step = 1;
+                            return { done: false, value: Buffer.alloc(6, 1) };
+                        }
+                        if (step === 1) {
+                            step = 2;
+                            await firstGate;
+                            throw new Error("first stream failed");
+                        }
+                        return { done: true, value: undefined };
+                    },
+                    async cancel() {}
+                };
+            }
+        }
+    };
+
+    const firstPromise = readResponseLimited(first, { maxBytes: 100, budget });
+    await waitFor(() => budget.reserved === 6);
+
+    let secondSettled = false;
+    const secondPromise = readResponseLimited(
+        streamingResponse([Buffer.alloc(6, 2)]),
+        { maxBytes: 100, budget }
+    );
+    secondPromise.then(
+        () => { secondSettled = true; },
+        () => { secondSettled = true; }
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(secondSettled, false, "second read waits while first holds budget");
+    assert.equal(budget.reserved, 6);
+    assert.equal(budget.used, 0);
+
+    releaseFirst();
+    await assert.rejects(() => firstPromise, /first stream failed/);
+    const secondBuffer = await secondPromise;
+    assert.equal(secondBuffer.length, 6);
+    assert.equal(budget.used, 6);
+    assert.equal(budget.reserved, 0);
+});
+
+test("concurrent reads cannot commit past the shared budget", async () => {
+    const budget = { used: 0, reserved: 0, max: 10 };
+    let releaseFirst;
+    const firstGate = new Promise((resolve) => {
+        releaseFirst = resolve;
+    });
+    let step = 0;
+
+    const first = {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        body: {
+            getReader() {
+                return {
+                    async read() {
+                        if (step === 0) {
+                            step = 1;
+                            return { done: false, value: Buffer.alloc(6, 1) };
+                        }
+                        if (step === 1) {
+                            step = 2;
+                            await firstGate;
+                            return { done: true, value: undefined };
+                        }
+                        return { done: true, value: undefined };
+                    },
+                    async cancel() {}
+                };
+            }
+        }
+    };
+
+    const firstPromise = readResponseLimited(first, { maxBytes: 100, budget });
+    await waitFor(() => budget.reserved === 6);
+
+    let secondSettled = false;
+    const secondPromise = readResponseLimited(
+        streamingResponse([Buffer.alloc(6, 2)]),
+        { maxBytes: 100, budget }
+    );
+    secondPromise.then(
+        () => { secondSettled = true; },
+        () => { secondSettled = true; }
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(secondSettled, false);
+
+    releaseFirst();
+    const firstBuffer = await firstPromise;
+    assert.equal(firstBuffer.length, 6);
+    await assert.rejects(
+        () => secondPromise,
+        (error) => error instanceof DownloadTooLargeError
+    );
+    assert.equal(budget.used, 6);
+    assert.equal(budget.reserved, 0);
+});
+
+test("oversized Content-Length responses have their bodies cancelled", async () => {
+    let cancelled = 0;
+    const response = {
+        ok: true,
+        status: 200,
+        headers: { get: () => "100" },
+        body: {
+            cancel: async () => {
+                cancelled += 1;
+            }
+        }
+    };
+
+    await assert.rejects(
+        () => readResponseLimited(response, { maxBytes: 10 }),
+        (error) => error instanceof DownloadTooLargeError
+    );
+    assert.equal(cancelled, 1);
+});
+
+test("response body cancellation errors do not mask size validation errors", async () => {
+    let cancelled = 0;
+    const response = {
+        ok: true,
+        status: 200,
+        headers: { get: () => "100" },
+        body: {
+            cancel: async () => {
+                cancelled += 1;
+                throw new Error("cancel failed");
+            }
+        }
+    };
+
+    await assert.rejects(
+        () => readResponseLimited(response, { maxBytes: 10 }),
+        (error) => error instanceof DownloadTooLargeError
+    );
+    assert.equal(cancelled, 1);
+});
+
+test("Content-Length rejection over the shared budget also cancels the body", async () => {
+    let cancelled = 0;
+    const budget = { used: 8, reserved: 0, max: 10 };
+    const response = {
+        ok: true,
+        status: 200,
+        headers: { get: () => "5" },
+        body: {
+            cancel: async () => {
+                cancelled += 1;
+            }
+        }
+    };
+
+    await assert.rejects(
+        () => readResponseLimited(response, { maxBytes: 100, budget }),
+        (error) => error instanceof DownloadTooLargeError
+    );
+    assert.equal(cancelled, 1);
+    assert.equal(budget.used, 8);
+});
+
+test("retried texture download succeeds after an earlier failed attempt", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "aae-download-retry-"));
+    const obj = Buffer.from("v 0 0 0\n");
+    const mtl = Buffer.from("newmtl m\nKd 1 1 1\n");
+    const texture = Buffer.from("0123456789");
+    const meta = JSON.stringify({
+        obj: "objhash",
+        mtl: "mtlhash",
+        textures: ["texhash"]
+    });
+    let textureAttempts = 0;
+
+    const fetchWithTimeout = async (url) => {
+        if (url.includes("thumbnails.roblox.com/v1/users/avatar-3d")) {
+            return jsonResponse({ data: [{ imageUrl: "https://tr.rbxcdn.com/metadata" }] });
+        }
+        if (url.includes("avatar.roblox.com")) {
+            return { ok: false, status: 404, headers: { get: () => null } };
+        }
+        if (url.endsWith("/metadata")) {
+            return bufferResponse(Buffer.from(meta));
+        }
+        if (url.endsWith("/objhash")) return bufferResponse(obj);
+        if (url.endsWith("/mtlhash")) return bufferResponse(mtl);
+        if (url.endsWith("/texhash")) {
+            textureAttempts += 1;
+            if (textureAttempts === 1) {
+                // A failed attempt larger than the remaining avatar margin:
+                // if its bytes leaked into the budget the retry would 413.
+                return streamingResponse(
+                    [Buffer.alloc(40, 7)],
+                    { errorAfter: new Error("simulated mid-stream failure") }
+                );
+            }
+            return bufferResponse(texture);
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+    };
+
+    try {
+        await withServer({
+            downloadsRoot: root,
+            fetchWithTimeout,
+            maxAssetBytes: 1024,
+            // The failed attempt + obj + mtl fit (~66 bytes), but the leaked
+            // bytes plus the retried texture would exceed 70.
+            maxAvatarBytes: 70
+        }, async (base) => {
+            const response = await fetch(`${base}/api/roblox/download/${USER_ID}`);
+            assert.equal(response.status, 200);
+            const body = await response.json();
+            assert.equal(body.success, true);
+            assert.equal(body.textureCount, 1);
+        });
+
+        assert.equal(textureAttempts, 2, "texture should retry on the next CDN host");
+    } finally {
+        await fs.rm(root, { recursive: true, force: true });
+    }
+});
+
+test("required asset failure aborts outstanding sibling downloads", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "aae-download-siblings-"));
+    const meta = JSON.stringify({
+        obj: "objhash",
+        mtl: "mtlhash",
+        textures: ["texhash"]
+    });
+    const started = { mtl: false, texture: false };
+    const aborted = { mtl: false, texture: false };
+
+    const fetchWithTimeout = (url, options = {}) => {
+        if (url.includes("thumbnails.roblox.com/v1/users/avatar-3d")) {
+            return Promise.resolve(jsonResponse({
+                data: [{ imageUrl: "https://tr.rbxcdn.com/metadata" }]
+            }));
+        }
+        if (url.includes("avatar.roblox.com")) {
+            return Promise.resolve({ ok: false, status: 404, headers: { get: () => null } });
+        }
+        if (url.endsWith("/metadata")) {
+            return Promise.resolve(bufferResponse(Buffer.from(meta)));
+        }
+        if (url.endsWith("/objhash")) {
+            return Promise.resolve({ ok: false, status: 500, headers: { get: () => null } });
+        }
+        if (url.endsWith("/mtlhash") || url.endsWith("/texhash")) {
+            const key = url.endsWith("/mtlhash") ? "mtl" : "texture";
+            started[key] = true;
+            return new Promise((resolve, reject) => {
+                const rejectAbort = () => {
+                    aborted[key] = true;
+                    const error = new Error("aborted");
+                    error.name = "AbortError";
+                    reject(error);
+                };
+                if (options.signal) {
+                    if (options.signal.aborted) {
+                        rejectAbort();
+                    } else {
+                        options.signal.addEventListener("abort", rejectAbort, { once: true });
+                    }
+                }
+            });
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+    };
+
+    try {
+        await withServer({
+            downloadsRoot: root,
+            fetchWithTimeout
+        }, async (base) => {
+            const response = await fetch(`${base}/api/roblox/download/${USER_ID}`);
+            assert.equal(response.status, 500);
+        });
+
+        assert.equal(started.mtl, true);
+        assert.equal(started.texture, true);
+        assert.equal(aborted.mtl, true, "mtl sibling should be aborted");
+        assert.equal(aborted.texture, true, "texture sibling should be aborted");
+    } finally {
+        await fs.rm(root, { recursive: true, force: true });
+    }
+});
+
+test("optional asset failures do not abort otherwise successful downloads", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "aae-download-optional-"));
+    const obj = Buffer.from("v 0 0 0\n");
+    const mtl = Buffer.from(
+        "newmtl m\nKd 1 1 1\nmap_Kd texbad\nmap_Kd texgood\n"
+    );
+    const texture = Buffer.from("0123456789");
+    const meta = JSON.stringify({
+        obj: "objhash",
+        mtl: "mtlhash",
+        textures: ["texbad", "texgood"]
+    });
+    let aborted = false;
+    const watchedSignals = new WeakSet();
+
+    const fetchWithTimeout = async (url, options = {}) => {
+        if (options.signal && !watchedSignals.has(options.signal)) {
+            watchedSignals.add(options.signal);
+            options.signal.addEventListener("abort", () => {
+                aborted = true;
+            }, { once: true });
+        }
+        if (url.includes("thumbnails.roblox.com/v1/users/avatar-3d")) {
+            return jsonResponse({ data: [{ imageUrl: "https://tr.rbxcdn.com/metadata" }] });
+        }
+        if (url.includes("avatar.roblox.com")) {
+            return { ok: false, status: 404, headers: { get: () => null } };
+        }
+        if (url.endsWith("/metadata")) {
+            return bufferResponse(Buffer.from(meta));
+        }
+        if (url.endsWith("/objhash")) return bufferResponse(obj);
+        if (url.endsWith("/mtlhash")) return bufferResponse(mtl);
+        if (url.endsWith("/texbad")) {
+            return { ok: false, status: 404, headers: { get: () => null } };
+        }
+        if (url.endsWith("/texgood")) return bufferResponse(texture);
+        throw new Error(`Unexpected URL: ${url}`);
+    };
+
+    try {
+        await withServer({
+            downloadsRoot: root,
+            fetchWithTimeout
+        }, async (base) => {
+            const response = await fetch(`${base}/api/roblox/download/${USER_ID}`);
+            assert.equal(response.status, 200);
+            const body = await response.json();
+            assert.equal(body.success, true);
+            assert.equal(body.textureCount, 1);
+        });
+
+        assert.equal(aborted, false, "optional failure must not abort siblings");
+        const mtlText = await fs.readFile(path.join(root, USER_ID, "avatar.mtl"), "utf8");
+        assert.match(mtlText, /texture1\.png/);
+        assert.doesNotMatch(mtlText, /texbad|texgood/);
+    } finally {
+        await fs.rm(root, { recursive: true, force: true });
+    }
+});
+
+test("concurrent downloads keep independent byte budgets", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "aae-download-budgets-"));
+    const userA = String(9_950_000_000 + Math.floor(Math.random() * 100000));
+    const userB = String(9_960_000_000 + Math.floor(Math.random() * 100000));
+
+    try {
+        await withServer({
+            downloadsRoot: root,
+            maxAssetBytes: 1024,
+            // One avatar fits (~33 bytes), two combined do not.
+            maxAvatarBytes: 40
+        }, async (base) => {
+            const [a, b] = await Promise.all([
+                fetch(`${base}/api/roblox/download/${userA}`),
+                fetch(`${base}/api/roblox/download/${userB}`)
+            ]);
+            assert.equal(a.status, 200);
+            assert.equal(b.status, 200);
+        });
+    } finally {
+        await fs.rm(root, { recursive: true, force: true });
+    }
+});
+
+test("queued download is cancelled only when all coalesced waiters disconnect", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "aae-download-queue-abort-"));
+    const limiter = createAdmissionLimiter({
+        maxConcurrent: 1,
+        maxQueue: 4,
+        code: "EDOWNLOADBUSY"
+    });
+    const firstId = USER_ID;
+    const secondId = String(Number(USER_ID) + 1);
+    const fetched = [];
+    let markFirstStarted;
+    const firstStarted = new Promise((resolve) => {
+        markFirstStarted = resolve;
+    });
+
+    const fetchWithTimeout = (url, options = {}) => {
+        fetched.push(url);
+        if (url.includes(`userId=${firstId}`)) {
+            markFirstStarted();
+            return new Promise((resolve, reject) => {
+                const rejectAbort = () => {
+                    const error = new Error("aborted");
+                    error.name = "AbortError";
+                    reject(error);
+                };
+                if (options.signal) {
+                    if (options.signal.aborted) {
+                        rejectAbort();
+                    } else {
+                        options.signal.addEventListener("abort", rejectAbort, { once: true });
+                    }
+                }
+            });
+        }
+        return Promise.reject(new Error("second download should not start"));
+    };
+
+    try {
+        await withServer({
+            downloadsRoot: root,
+            downloadLimiter: limiter,
+            fetchWithTimeout
+        }, async (base) => {
+            const acFirst = new AbortController();
+            const first = fetch(`${base}/api/roblox/download/${firstId}`, {
+                signal: acFirst.signal
+            }).catch(() => null);
+            await firstStarted;
+
+            const acSecondA = new AbortController();
+            const secondA = fetch(`${base}/api/roblox/download/${secondId}`, {
+                signal: acSecondA.signal
+            }).catch(() => null);
+            await waitFor(() => limiter.queued === 1);
+
+            const acSecondB = new AbortController();
+            const secondB = fetch(`${base}/api/roblox/download/${secondId}`, {
+                signal: acSecondB.signal
+            }).catch(() => null);
+            await waitFor(() => limiter.queued === 1);
+
+            // One coalesced waiter disconnects: the shared queued download stays.
+            acSecondA.abort();
+            await secondA;
+            await new Promise((resolve) => setTimeout(resolve, 50));
+            assert.equal(limiter.queued, 1);
+
+            // The last waiter disconnects: the queued request is removed.
+            acSecondB.abort();
+            await secondB;
+            await waitFor(() => limiter.queued === 0);
+            assert.equal(
+                fetched.some((url) => url.includes(`userId=${secondId}`)),
+                false,
+                "queued download must not start after all waiters disconnect"
+            );
+
+            acFirst.abort();
+            await first;
+        });
     } finally {
         await fs.rm(root, { recursive: true, force: true });
     }
