@@ -18,19 +18,83 @@ const {
 } = require("./auto-rig");
 const { deriveHasLayeredClothing, countAccessoryAssets } = require("./avatar-assets");
 const { effectiveSubdivisionLevel, MAX_OUTPUT_FACES_FBX } = require("./conversion-budget");
+const { parsePositiveNumber } = require("./config");
 const profile = require("./profiler");
+
+const DEFAULT_MAX_TEXTURE_PIXELS = 4096 * 4096;
+const DEFAULT_MAX_JOB_TEXTURE_PIXELS = 64 * 1024 * 1024;
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 
 let THREE = null;
 let FBXExporter = null;
+let modulesPromise = null;
 
-async function ensureModules() {
-    if (!THREE) {
-        const threeMod = await import("three");
-        THREE = threeMod;
-        const fbxMod = await import("@comfyorg/fbx-exporter-three");
-        FBXExporter = fbxMod.FBXExporter;
+async function loadDefaultModules() {
+    const [threeMod, fbxMod] = await Promise.all([
+        import("three"),
+        import("@comfyorg/fbx-exporter-three")
+    ]);
+    return { THREE: threeMod, FBXExporter: fbxMod.FBXExporter };
+}
+
+async function ensureModules(loader = loadDefaultModules) {
+    if (THREE && FBXExporter) {
+        return { THREE, FBXExporter };
     }
-    return { THREE, FBXExporter };
+
+    if (!modulesPromise) {
+        modulesPromise = Promise.resolve()
+            .then(() => loader())
+            .then((modules) => {
+                if (!modules || !modules.THREE || !modules.FBXExporter) {
+                    throw new Error("FBX conversion modules are unavailable");
+                }
+                THREE = modules.THREE;
+                FBXExporter = modules.FBXExporter;
+                return { THREE, FBXExporter };
+            })
+            .catch((error) => {
+                THREE = null;
+                FBXExporter = null;
+                modulesPromise = null;
+                throw error;
+            });
+    }
+
+    return modulesPromise;
+}
+
+function __resetModulesForTests() {
+    THREE = null;
+    FBXExporter = null;
+    modulesPromise = null;
+}
+
+function parsePngDimensions(buf) {
+    if (!Buffer.isBuffer(buf) || buf.length < 24) {
+        return null;
+    }
+    if (!buf.subarray(0, 8).equals(PNG_SIGNATURE)) {
+        return null;
+    }
+    const ihdrLength = buf.readUInt32BE(8);
+    const ihdrType = buf.toString("ascii", 12, 16);
+    if (ihdrLength !== 13 || ihdrType !== "IHDR") {
+        return null;
+    }
+    const width = buf.readUInt32BE(16);
+    const height = buf.readUInt32BE(20);
+    if (!width || !height) {
+        return null;
+    }
+    return { width, height };
+}
+
+function pixelsWithinLimit(width, height, limit) {
+    if (!Number.isFinite(limit) || limit <= 0 || width <= 0 || height <= 0) {
+        return false;
+    }
+    return width <= Math.floor(limit / height);
 }
 
 function parseObj(text) {
@@ -198,12 +262,18 @@ function resolveTexture(assetDir, filename) {
     return resolved;
 }
 
-async function loadTexture(assetDir, filename, cache = null) {
+async function loadTexture(assetDir, filename, cache = null, options = {}) {
     const resolved = resolveTexture(assetDir, filename);
 
     if (!resolved) {
         return null;
     }
+
+    const maxTexturePixels = Number.isFinite(options.maxTexturePixels) && options.maxTexturePixels > 0
+        ? options.maxTexturePixels
+        : DEFAULT_MAX_TEXTURE_PIXELS;
+    const pixelBudget = options.pixelBudget || null;
+    let reservedPixels = 0;
 
     try {
         const buf = fs.readFileSync(resolved);
@@ -217,7 +287,32 @@ async function loadTexture(assetDir, filename, cache = null) {
             return cache.get(hash);
         }
 
+        // Validate PNG dimensions from IHDR before pngjs allocates a buffer
+        // sized by attacker-controlled width/height values.
+        const dimensions = parsePngDimensions(buf);
+        if (!dimensions) {
+            return null;
+        }
+        const pixels = dimensions.width * dimensions.height;
+        if (!pixelsWithinLimit(dimensions.width, dimensions.height, maxTexturePixels)) {
+            return null;
+        }
+        if (pixelBudget) {
+            const remaining = pixelBudget.max - pixelBudget.used;
+            if (!pixelsWithinLimit(dimensions.width, dimensions.height, remaining)) {
+                return null;
+            }
+            pixelBudget.used += pixels;
+            reservedPixels = pixels;
+        }
+
         const png = PNG.sync.read(buf);
+        if (!pixelsWithinLimit(png.width, png.height, maxTexturePixels)) {
+            if (pixelBudget && reservedPixels > 0) {
+                pixelBudget.used -= reservedPixels;
+            }
+            return null;
+        }
 
         const texture = new THREE.DataTexture(
             new Uint8ClampedArray(png.data),
@@ -232,9 +327,13 @@ async function loadTexture(assetDir, filename, cache = null) {
         if (cache) {
             cache.set(hash, texture);
         }
+        reservedPixels = 0;
 
         return texture;
     } catch {
+        if (pixelBudget && reservedPixels > 0) {
+            pixelBudget.used -= reservedPixels;
+        }
         return null;
     }
 }
@@ -271,9 +370,18 @@ async function buildFbx({
     rig = false,
     moreJoints = false,
     bendAccessories = false,
-    rigVersion = "classic"
+    rigVersion = "classic",
+    maxTexturePixels: maxTexturePixelsOption,
+    maxJobTexturePixels: maxJobTexturePixelsOption
 }) {
     assertObjTextLimits(objText);
+
+    const maxTexturePixels = maxTexturePixelsOption !== undefined
+        ? maxTexturePixelsOption
+        : parsePositiveNumber(process.env.MAX_TEXTURE_PIXELS, DEFAULT_MAX_TEXTURE_PIXELS);
+    const maxJobTexturePixels = maxJobTexturePixelsOption !== undefined
+        ? maxJobTexturePixelsOption
+        : parsePositiveNumber(process.env.MAX_JOB_TEXTURE_PIXELS, DEFAULT_MAX_JOB_TEXTURE_PIXELS);
 
     const { THREE: T, FBXExporter } = await ensureModules();
 
@@ -398,11 +506,17 @@ async function buildFbx({
 
         const texMap = new Map();
         const textureCache = new Map();
+        const pixelBudget = { used: 0, max: maxJobTexturePixels };
         for (const name of matNames) {
             const material = mtl.get(name);
 
             if (material?.map_Kd) {
-                const texture = await loadTexture(assetDir, material.map_Kd, textureCache);
+                const texture = await loadTexture(
+                    assetDir,
+                    material.map_Kd,
+                    textureCache,
+                    { maxTexturePixels, pixelBudget }
+                );
 
                 if (texture) {
                     texMap.set(name, texture);
@@ -874,7 +988,17 @@ async function buildFbx({
         preset: "blender"
     }));
 
-    return Buffer.from(fbxBytes);
+    // Return a Buffer view over the exporter's exact ArrayBuffer without
+    // copying, so worker_threads can transfer the underlying buffer directly.
+    if (fbxBytes instanceof ArrayBuffer) {
+        return Buffer.from(fbxBytes);
+    }
+    return Buffer.from(fbxBytes.buffer, fbxBytes.byteOffset, fbxBytes.byteLength);
 }
 
-module.exports = { buildFbx };
+module.exports = {
+    buildFbx,
+    ensureModules,
+    parsePngDimensions,
+    __resetModulesForTests
+};

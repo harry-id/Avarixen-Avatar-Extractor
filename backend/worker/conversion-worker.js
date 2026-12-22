@@ -50,9 +50,19 @@ console.warn = forwardConsole("warn");
 console.error = forwardConsole("error");
 
 function toTransferable(buffer) {
-    // Return a standalone ArrayBuffer (transferable) copy of a Buffer/Uint8Array.
-    const u8 = Buffer.isBuffer(buffer) ? buffer : Buffer.from(buffer);
-    return u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
+    // Return a standalone ArrayBuffer (transferable) view. Avoid copying when
+    // the input already spans its entire backing ArrayBuffer (e.g. the FBX
+    // exporter's output); only slice pooled/sub-range buffers.
+    if (buffer instanceof ArrayBuffer) {
+        return buffer;
+    }
+    const view = ArrayBuffer.isView(buffer)
+        ? new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength)
+        : Buffer.from(buffer);
+    if (view.byteOffset === 0 && view.byteLength === view.buffer.byteLength) {
+        return view.buffer;
+    }
+    return view.buffer.slice(view.byteOffset, view.byteOffset + view.byteLength);
 }
 
 async function serializeGlb(doc) {

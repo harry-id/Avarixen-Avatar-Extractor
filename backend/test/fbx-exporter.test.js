@@ -7,7 +7,12 @@ const os = require("os");
 const path = require("path");
 const { PNG } = require("pngjs");
 
-const { buildFbx } = require("../fbx-exporter");
+const {
+    buildFbx,
+    ensureModules,
+    parsePngDimensions,
+    __resetModulesForTests
+} = require("../fbx-exporter");
 
 async function loadFbx(buffer) {
     const { FBXLoader } = await import("three/examples/jsm/loaders/FBXLoader.js");
@@ -527,6 +532,178 @@ test("FBX keeps layered R15 handles as SkinnedMesh with skin attributes", async 
         assert.ok(handle.geometry.attributes.skinWeight);
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+function pngHeaderOnly(width, height) {
+    const buf = Buffer.alloc(33);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0);
+    buf.writeUInt32BE(13, 8);
+    buf.write("IHDR", 12, "ascii");
+    buf.writeUInt32BE(width, 16);
+    buf.writeUInt32BE(height, 20);
+    buf[24] = 8; // bit depth
+    buf[25] = 6; // RGBA
+    return buf;
+}
+
+function countPngSignatures(buffer) {
+    const pngSignature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    let embedded = 0;
+    let index = 0;
+    while ((index = buffer.indexOf(pngSignature, index)) !== -1) {
+        embedded += 1;
+        index += pngSignature.length;
+    }
+    return embedded;
+}
+
+test("FBX rejects a PNG header dimension bomb before decoding it", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aae-fbx-"));
+
+    try {
+        const obj = [
+            "mtllib avatar.mtl",
+            "v 0 0 0",
+            "v 1 0 0",
+            "v 0 1 0",
+            "vt 0 0",
+            "vt 1 0",
+            "vt 0 1",
+            "usemtl cloth",
+            "f 1/1 2/2 3/3",
+            ""
+        ].join("\n");
+        const mtl = "newmtl cloth\nmap_Kd bomb.png\n";
+        const bomb = pngHeaderOnly(100_000, 100_000);
+        assert.deepEqual(parsePngDimensions(bomb), { width: 100_000, height: 100_000 });
+
+        fs.writeFileSync(path.join(dir, "avatar.obj"), obj);
+        fs.writeFileSync(path.join(dir, "avatar.mtl"), mtl);
+        fs.writeFileSync(path.join(dir, "bomb.png"), bomb);
+
+        const fbx = await buildFbx({
+            objText: obj,
+            mtlText: mtl,
+            assetDir: dir,
+            splitParts: true,
+            groupName: "Tester"
+        });
+
+        assert.ok(Buffer.isBuffer(fbx));
+        assert.equal(countPngSignatures(fbx), 0, "dimension bomb must not be decoded/embedded");
+        assert.equal(fbx.includes(Buffer.from("bomb.png")), false);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test("FBX enforces a shared per-job decoded-pixel budget across textures", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aae-fbx-"));
+
+    try {
+        const obj = [
+            "mtllib avatar.mtl",
+            "v 0 0 0",
+            "v 1 0 0",
+            "v 0 1 0",
+            "vt 0 0",
+            "vt 1 0",
+            "vt 0 1",
+            "usemtl clothA",
+            "g Head",
+            "f 1/1 2/2 3/3",
+            "usemtl clothB",
+            "g Torso",
+            "f 1/1 2/2 3/3",
+            ""
+        ].join("\n");
+        const mtl = [
+            "newmtl clothA",
+            "Kd 1 1 1",
+            "map_Kd texture1.png",
+            "",
+            "newmtl clothB",
+            "Kd 0.5 0.5 0.5",
+            "map_Kd texture2.png",
+            ""
+        ].join("\n");
+        const pngA = new PNG({ width: 2, height: 2 });
+        pngA.data.fill(100);
+        const pngB = new PNG({ width: 2, height: 2 });
+        pngB.data.fill(200);
+
+        fs.writeFileSync(path.join(dir, "avatar.obj"), obj);
+        fs.writeFileSync(path.join(dir, "avatar.mtl"), mtl);
+        fs.writeFileSync(path.join(dir, "texture1.png"), PNG.sync.write(pngA));
+        fs.writeFileSync(path.join(dir, "texture2.png"), PNG.sync.write(pngB));
+
+        const fbx = await buildFbx({
+            objText: obj,
+            mtlText: mtl,
+            assetDir: dir,
+            splitParts: true,
+            groupName: "Tester",
+            // Each 2x2 texture is 4 pixels; only the first fits the job budget.
+            maxTexturePixels: 4,
+            maxJobTexturePixels: 4
+        });
+
+        assert.equal(countPngSignatures(fbx), 1, "only one texture fits the shared pixel budget");
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test("buildFbx returns a zero-copy view over its exact ArrayBuffer", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aae-fbx-"));
+
+    try {
+        const fbx = await buildFbx({
+            objText: OBJ,
+            mtlText: MTL,
+            assetDir: dir
+        });
+
+        assert.equal(fbx.byteOffset, 0);
+        assert.equal(fbx.buffer.byteLength, fbx.byteLength);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test("ensureModules retries after a failed import instead of poisoning the worker", async () => {
+    __resetModulesForTests();
+    const fakeThree = { fake: "three" };
+    const FakeExporter = class FakeExporter {};
+    let attempts = 0;
+
+    try {
+        await assert.rejects(
+            () => ensureModules(async () => {
+                attempts += 1;
+                throw new Error("simulated import failure");
+            }),
+            /simulated import failure/
+        );
+
+        const loaded = await ensureModules(async () => {
+            attempts += 1;
+            return { THREE: fakeThree, FBXExporter: FakeExporter };
+        });
+        assert.equal(attempts, 2, "failed import must not be cached");
+        assert.equal(loaded.THREE, fakeThree);
+        assert.equal(loaded.FBXExporter, FakeExporter);
+
+        const cached = await ensureModules(async () => {
+            attempts += 1;
+            return { THREE: {}, FBXExporter: class Other {} };
+        });
+        assert.equal(attempts, 2, "successful import is cached");
+        assert.equal(cached.THREE, fakeThree);
+        assert.equal(cached.FBXExporter, FakeExporter);
+    } finally {
+        __resetModulesForTests();
     }
 });
 
