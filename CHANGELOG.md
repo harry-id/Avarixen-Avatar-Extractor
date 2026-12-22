@@ -2,7 +2,7 @@
 
 All notable changes to Avarixen Avatar Extractor are documented here.
 
-## [Unreleased]
+## [1.3.1-beta] - 2026-12-22
 
 ### Added
 - Frontend asset split: inline `<style>` extracted to `frontend/styles.css` and inline `<script type="module">` extracted to `frontend/app.js`, both served by `frontend/server.js` with correct MIME types (`text/css; charset=utf-8` and `text/javascript; charset=utf-8`).

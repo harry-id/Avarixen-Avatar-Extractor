@@ -1449,7 +1449,7 @@ button:not(.nav-item):not(.icon-button):hover { background: #202025; }
     cursor: pointer;
 }
 .changelog-btn:hover { color: var(--aae-text); background: var(--aae-hover); }
-/* Keep footer View Changelog button compact next to v1.3.0-beta.3 */
+/* Keep footer View Changelog button compact next to v1.3.1-beta */
 #footerChangelogBtn.changelog-btn {
     height: auto;
     min-height: 0;
