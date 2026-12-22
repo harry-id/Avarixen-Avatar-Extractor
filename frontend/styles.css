@@ -1156,6 +1156,15 @@ body.sidebar-open #sidebar { transform: none; }
     position: fixed; inset: 0;
     background: rgba(0, 0, 0, .55);
     z-index: 65;
+    cursor: pointer;
+    touch-action: manipulation;
+}
+
+/* Lock background scrolling while the mobile slide-over drawer is open. */
+@media (max-width: 959px) {
+    body.sidebar-open {
+        overflow: hidden;
+    }
 }
 
 /* Sidebar reopen / open toggle: non-sticky, lives in the top-left

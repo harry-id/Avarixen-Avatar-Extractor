@@ -969,4 +969,40 @@ test.describe("batch 4 regressions", () => {
         await expect(statusEl).toHaveClass(/is-success/);
         await expect(statusEl).not.toHaveClass(/is-waiting/);
     }, 30000);
+
+    test("mobile sidebar syncs aria-expanded, closes on Escape/backdrop, and locks scroll", async ({ page }) => {
+        await page.setViewportSize({ width: 390, height: 844 });
+        await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        await dismissChangelog(page);
+
+        const openBtn = page.locator("#sidebarOpenBtn");
+        const collapseBtn = page.locator("#sidebarCollapse");
+        const backdrop = page.locator("#sidebarBackdrop");
+        const body = page.locator("body");
+
+        await expect(openBtn).toBeVisible();
+        await expect(openBtn).toHaveAttribute("aria-expanded", "false");
+        await expect(collapseBtn).toHaveAttribute("aria-expanded", "false");
+        await expect(backdrop).toBeHidden();
+
+        await openBtn.click();
+        await expect(body).toHaveClass(/sidebar-open/);
+        await expect(openBtn).toHaveAttribute("aria-expanded", "true");
+        await expect(collapseBtn).toHaveAttribute("aria-expanded", "true");
+        await expect(backdrop).toBeVisible();
+        expect(await body.evaluate((el) => getComputedStyle(el).overflowY)).toBe("hidden");
+
+        await page.keyboard.press("Escape");
+        await expect(body).not.toHaveClass(/sidebar-open/);
+        await expect(openBtn).toHaveAttribute("aria-expanded", "false");
+        await expect(collapseBtn).toHaveAttribute("aria-expanded", "false");
+        await expect(backdrop).toBeHidden();
+
+        await openBtn.click();
+        await expect(backdrop).toBeVisible();
+        await page.mouse.click(350, 400);
+        await expect(body).not.toHaveClass(/sidebar-open/);
+        await expect(openBtn).toHaveAttribute("aria-expanded", "false");
+        await expect(backdrop).toBeHidden();
+    }, 30000);
 });

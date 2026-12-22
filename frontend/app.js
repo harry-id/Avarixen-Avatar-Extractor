@@ -2682,15 +2682,21 @@ updateViewerDiagnostics();
 {
     const backdropEl = document.getElementById("sidebarBackdrop");
     const reopenEl = document.getElementById("sidebarOpenBtn");
+    const collapseEl = document.getElementById("sidebarCollapse");
+    const isMobileSidebar = () => window.innerWidth < 960;
+    const isSidebarOpen = () => document.body.classList.contains("sidebar-open");
     const syncBackdrop = () => {
+        const open = isSidebarOpen();
+        const mobile = isMobileSidebar();
         if (backdropEl) {
-            backdropEl.hidden = !(
-                document.body.classList.contains("sidebar-open") &&
-                window.innerWidth < 960
-            );
+            backdropEl.hidden = !(open && mobile);
         }
         if (reopenEl) {
-            reopenEl.hidden = document.body.classList.contains("sidebar-open");
+            reopenEl.hidden = open;
+            reopenEl.setAttribute("aria-expanded", String(open));
+        }
+        if (collapseEl) {
+            collapseEl.setAttribute("aria-expanded", String(open));
         }
     };
     // Desktop starts with the sidebar open; mobile starts closed.
@@ -2699,17 +2705,20 @@ updateViewerDiagnostics();
     }
     syncBackdrop();
     const setSidebarOpen = (open) => {
-        document.body.classList.toggle("sidebar-open", open);
+        document.body.classList.toggle("sidebar-open", Boolean(open));
         syncBackdrop();
         requestAnimationFrame(resizeViewer);
     };
     reopenEl?.addEventListener("click", () => {
-        setSidebarOpen(!document.body.classList.contains("sidebar-open"));
+        setSidebarOpen(!isSidebarOpen());
     });
-    document.getElementById("sidebarCollapse")?.addEventListener("click", () => {
+    collapseEl?.addEventListener("click", () => {
         setSidebarOpen(false);
     });
-    backdropEl?.addEventListener("click", () => setSidebarOpen(false));
+    backdropEl?.addEventListener("click", (event) => {
+        event.preventDefault();
+        setSidebarOpen(false);
+    });
     window.addEventListener("resize", syncBackdrop);
 
     // Follow the 960px breakpoint: desktop opens the sidebar by default,
@@ -2939,8 +2948,15 @@ updateViewerDiagnostics();
         if (event.target === changelogModal) closeChangelog();
     });
     document.addEventListener("keydown", (event) => {
-        if (event.key === "Escape" && changelogModal && !changelogModal.hidden) {
+        if (event.key !== "Escape") {
+            return;
+        }
+        if (changelogModal && !changelogModal.hidden) {
             closeChangelog();
+            return;
+        }
+        if (isMobileSidebar() && isSidebarOpen()) {
+            setSidebarOpen(false);
         }
     });
 
