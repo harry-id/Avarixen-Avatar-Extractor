@@ -41,3 +41,30 @@ test("setLang updates the current language", () => {
     setLang(DEFAULT_LANG);
     assert.equal(getCurrentLang(), "en");
 });
+
+test("module boots in the default language when localStorage throws", async () => {
+    const previous = globalThis.localStorage;
+    globalThis.localStorage = {
+        getItem() {
+            throw new Error("storage blocked");
+        },
+        setItem() {
+            throw new Error("storage blocked");
+        }
+    };
+
+    try {
+        const fresh = await import(`../i18n.mjs?blocked-storage=${Date.now()}-${Math.random()}`);
+        assert.equal(fresh.DEFAULT_LANG, "en");
+        assert.equal(fresh.getCurrentLang(), "en");
+        assert.equal(fresh.t("appSubtitle"), "Roblox Avatar Downloader & 3D Exporter");
+        assert.doesNotThrow(() => fresh.setLang("id"));
+        assert.equal(fresh.getCurrentLang(), "id");
+    } finally {
+        if (previous === undefined) {
+            delete globalThis.localStorage;
+        } else {
+            globalThis.localStorage = previous;
+        }
+    }
+});

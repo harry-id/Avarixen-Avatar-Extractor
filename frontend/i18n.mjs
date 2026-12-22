@@ -442,9 +442,14 @@ export function isSupportedLang(value) {
 }
 
 function detectInitialLang() {
-    const stored = typeof localStorage !== "undefined" ? localStorage.getItem("aae_lang") : null;
-    if (isSupportedLang(stored)) {
-        return stored;
+    try {
+        const stored = typeof localStorage !== "undefined" ? localStorage.getItem("aae_lang") : null;
+        if (isSupportedLang(stored)) {
+            return stored;
+        }
+    } catch {
+        // Storage can be blocked (privacy mode, sandboxed iframe); boot in the
+        // default language instead of aborting module evaluation.
     }
     // English is the default; visitors can switch to Indonesian anytime.
     return DEFAULT_LANG;
@@ -458,8 +463,12 @@ export function getCurrentLang() {
 
 export function setLang(lang) {
     currentLang = lang;
-    if (typeof localStorage !== "undefined") {
-        localStorage.setItem("aae_lang", lang);
+    try {
+        if (typeof localStorage !== "undefined") {
+            localStorage.setItem("aae_lang", lang);
+        }
+    } catch {
+        // Ignore storage write failures; the in-memory language still changes.
     }
     if (typeof document !== "undefined" && document.documentElement) {
         document.documentElement.lang = lang;
