@@ -9,6 +9,7 @@ const { PNG } = require("pngjs");
 
 const {
     buildFbx,
+    buildPartGeometry,
     ensureModules,
     parsePngDimensions,
     __resetModulesForTests
@@ -732,5 +733,208 @@ test("FBX missing metadata preserves the geometric fallback", async () => {
         assert.equal(handle.isSkinnedMesh, true);
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+// ---- Geometry deduplication / typed-array allocation ----
+
+function quadObj() {
+    return {
+        positions: [
+            [0, 0, 0],
+            [1, 0, 0],
+            [1, 1, 0],
+            [0, 1, 0]
+        ],
+        normals: [[0, 0, 1]],
+        uvs: [
+            [0, 0],
+            [1, 0],
+            [1, 1],
+            [0, 1],
+            [0.5, 0.5],
+            [0.5, 0]
+        ],
+        colors: [
+            [1, 1, 1, 1],
+            [1, 1, 1, 1],
+            [1, 1, 1, 1],
+            [1, 1, 1, 1]
+        ],
+        polygons: [
+            {
+                corners: [
+                    { p: 0, t: 0, n: 0 },
+                    { p: 1, t: 1, n: 0 },
+                    { p: 2, t: 2, n: 0 }
+                ],
+                material: "cloth",
+                group: "Torso"
+            },
+            {
+                corners: [
+                    { p: 0, t: 0, n: 0 },
+                    { p: 2, t: 2, n: 0 },
+                    { p: 3, t: 3, n: 0 }
+                ],
+                material: "cloth",
+                group: "Torso"
+            }
+        ]
+    };
+}
+
+function makeGeometry(obj, options = {}) {
+    return buildPartGeometry({
+        T: options.T,
+        obj,
+        offsetX: 0,
+        offsetY: 0,
+        offsetZ: 0,
+        polys: obj.polygons,
+        fixedGroupName: "Torso",
+        recenter: null,
+        rigData: null,
+        skinFn: null,
+        excludeSubdivisionSet: new Set(),
+        safeSubdivision: 0,
+        ...options
+    });
+}
+
+test("buildPartGeometry deduplicates shared vertices with typed index arrays", async () => {
+    const { THREE: T } = await ensureModules();
+    const obj = quadObj();
+
+    const { geometry } = makeGeometry(obj, { T });
+
+    // Two triangles = 6 corners, but the shared edge deduplicates to 4 vertices.
+    assert.equal(geometry.attributes.position.count, 4);
+    assert.equal(geometry.index.count, 6);
+    assert.ok(geometry.index.array instanceof Uint16Array, "small mesh uses Uint16 indices");
+    assert.ok(geometry.attributes.position.array instanceof Float32Array);
+    assert.ok(geometry.attributes.uv.array instanceof Float32Array);
+    assert.ok(geometry.attributes.color.array instanceof Float32Array);
+});
+
+test("buildPartGeometry preserves UV seams, hard normals, and vertex colors", async () => {
+    const { THREE: T } = await ensureModules();
+
+    // UV seam: same position, different UV on the second triangle.
+    const seam = quadObj();
+    seam.polygons[1].corners[0].t = 4;
+    const seamGeometry = makeGeometry(seam, { T }).geometry;
+    assert.equal(seamGeometry.attributes.position.count, 5, "seam vertex stays separate");
+    assert.ok(seamGeometry.attributes.position.count < 6, "other shared corners still dedup");
+
+    // Hard normal: same position/UV, different normal on the second triangle.
+    const hardNormal = quadObj();
+    hardNormal.normals.push([1, 0, 0]);
+    hardNormal.polygons[1].corners[0].n = 1;
+    const normalGeometry = makeGeometry(hardNormal, { T }).geometry;
+    assert.equal(normalGeometry.attributes.position.count, 5, "hard normal stays separate");
+
+    // Vertex color: same position/normal/UV, different color on the second triangle.
+    const colored = quadObj();
+    colored.colors[0] = [1, 0, 0, 1];
+    // Give the second triangle its own color by using a distinct position index
+    // with identical coordinates but different vertex color.
+    colored.positions.push([0, 0, 0]);
+    colored.colors.push([0, 0, 1, 1]);
+    colored.polygons[1].corners[0].p = 4;
+    const colorGeometry = makeGeometry(colored, { T }).geometry;
+    assert.equal(colorGeometry.attributes.position.count, 5, "vertex color stays separate");
+});
+
+test("buildPartGeometry caches shared subdivision edge midpoints", async () => {
+    const { THREE: T } = await ensureModules();
+    const obj = quadObj();
+
+    const { geometry } = makeGeometry(obj, { T, safeSubdivision: 1 });
+
+    // 2 triangles -> 8 triangles -> 24 indices. Unique vertices are the 4
+    // corners plus 5 shared edge midpoints (4 boundary + 1 diagonal).
+    assert.equal(geometry.index.count, 24);
+    assert.equal(geometry.attributes.position.count, 9);
+});
+
+test("buildPartGeometry computes skin weights once per unique vertex", async () => {
+    const { THREE: T } = await ensureModules();
+    const obj = quadObj();
+    let skinCalls = 0;
+    const rigData = {
+        skinFor: (_groupName, x) => {
+            skinCalls += 1;
+            return {
+                indices: [0, 0, 0, 0],
+                weights: [1, 0, 0, 0]
+            };
+        }
+    };
+
+    const { geometry } = makeGeometry(obj, {
+        T,
+        rigData,
+        excludeSubdivisionSet: new Set()
+    });
+
+    assert.equal(skinCalls, 4, "one skin evaluation per unique vertex, not per corner");
+    assert.equal(geometry.attributes.skinIndex.count, 4);
+    assert.equal(geometry.attributes.skinWeight.count, 4);
+    assert.ok(geometry.attributes.skinIndex.array instanceof Uint16Array);
+    assert.ok(geometry.attributes.skinWeight.array instanceof Float32Array);
+    for (let i = 0; i < 4; i++) {
+        assert.equal(geometry.attributes.skinWeight.getX(i), 1);
+    }
+});
+
+test("buildFbx skinned meshes stay valid for Classic and Standard rigs", async () => {
+    for (const rigVersion of ["classic", "standard"]) {
+        const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aae-fbx-rig-"));
+        try {
+            fs.writeFileSync(path.join(dir, "avatar.obj"), R6_OBJ);
+            fs.writeFileSync(path.join(dir, "avatar.mtl"), "");
+
+            const fbx = await buildFbx({
+                objText: R6_OBJ,
+                mtlText: "",
+                assetDir: dir,
+                splitParts: true,
+                groupName: "Tester",
+                rig: true,
+                moreJoints: true,
+                rigVersion
+            });
+
+            const meshes = await fbxMeshes(fbx);
+            const skinned = meshes.filter((mesh) => mesh.isSkinnedMesh);
+            assert.ok(skinned.length > 0, `${rigVersion} rig produces skinned meshes`);
+
+            for (const mesh of skinned) {
+                const position = mesh.geometry.attributes.position;
+                const skinIndex = mesh.geometry.attributes.skinIndex;
+                const skinWeight = mesh.geometry.attributes.skinWeight;
+                assert.ok(skinIndex, `${rigVersion} mesh has skinIndex`);
+                assert.ok(skinWeight, `${rigVersion} mesh has skinWeight`);
+                assert.equal(skinIndex.count, position.count);
+                assert.equal(skinWeight.count, position.count);
+                assert.ok(
+                    mesh.geometry.attributes.position.array instanceof Float32Array
+                );
+                for (let i = 0; i < position.count; i++) {
+                    const sum =
+                        skinWeight.getX(i) +
+                        skinWeight.getY(i) +
+                        skinWeight.getZ(i) +
+                        skinWeight.getW(i);
+                    assert.ok(
+                        Math.abs(sum - 1) < 1e-3,
+                        `${rigVersion} skin weights sum to 1 (got ${sum})`
+                    );
+                }
+            }
+        } finally {
+            fs.rmSync(dir, { recursive: true, force: true });
+        }
     }
 });
