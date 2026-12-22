@@ -27,9 +27,11 @@ import {
     resolveApiBaseUrl,
     cameraPositionForPreset,
     escapeHTML,
-    explorerNode
+    explorerNode,
+    disposeMaterialCreator,
+    disposeObject
 } from "./ui-helpers.mjs";
-import { isStatusBusyKey, isStatusErrorKey } from "./status.mjs";
+import { isStatusBusyKey, isStatusErrorKey, isIdleStatusKey } from "./status.mjs";
 import { getCurrentLang, setLang, t } from "./i18n.mjs";
 
 if (window.__AAE_WEBGL_UNAVAILABLE__) {
@@ -318,6 +320,7 @@ const apiStatusEl = document.getElementById("apiStatus");
 const apiStatusText = document.getElementById("apiStatusText");
 let apiStatusState = null;
 let apiVersion = null;
+let apiStatusRequestSeq = 0;
 
 function renderApiStatus(state) {
     apiStatusState = state;
@@ -371,6 +374,7 @@ function setStatusError(error) {
 }
 
 async function checkApiStatus() {
+    const seq = ++apiStatusRequestSeq;
     try {
         const healthSignal =
             typeof AbortSignal !== "undefined" &&
@@ -381,8 +385,20 @@ async function checkApiStatus() {
             cache: "no-store",
             signal: healthSignal
         });
+        if (seq !== apiStatusRequestSeq) {
+            return;
+        }
         if (!resp.ok) throw new Error("bad status");
+        const contentType = resp.headers && typeof resp.headers.get === "function"
+            ? (resp.headers.get("content-type") || "")
+            : "";
+        if (!contentType.toLowerCase().includes("application/json")) {
+            throw new Error("health check did not return JSON");
+        }
         const health = await resp.json().catch(() => null);
+        if (seq !== apiStatusRequestSeq) {
+            return;
+        }
         apiVersion = health && typeof health.version === "string" ? health.version : null;
         renderApiStatus("online");
         // Clear a stale "API Offline" message once the API is back.
@@ -390,9 +406,13 @@ async function checkApiStatus() {
             setStatus(currentUserId ? "statusLoaded" : "statusWaiting");
         }
     } catch {
+        if (seq !== apiStatusRequestSeq) {
+            return;
+        }
         renderApiStatus("offline");
-        // Surface "API Offline" unless an operation is in progress.
-        if (!currentStatusKey || isStatusErrorKey(currentStatusKey) || currentStatusKey === "statusWaiting" || currentStatusKey === "statusLoaded") {
+        // Surface "API Offline" only when idle; never overwrite an active
+        // download/convert operation or its specific error message.
+        if (isIdleStatusKey(currentStatusKey)) {
             setStatus("apiOffline");
         }
     }
@@ -607,7 +627,11 @@ let preLossStatus = null;
 renderer.domElement.addEventListener("webglcontextlost", (event) => {
     // Allow the browser to fire webglcontextrestored.
     event.preventDefault();
-    preLossStatus = { key: currentStatusKey, raw: currentStatusRaw };
+    preLossStatus = {
+        key: currentStatusKey,
+        params: currentStatusParams,
+        raw: currentStatusRaw ? { ...currentStatusRaw } : null
+    };
     setStatusRaw(t("webglContextLost"), { isError: true });
 });
 renderer.domElement.addEventListener("webglcontextrestored", () => {
@@ -615,7 +639,7 @@ renderer.domElement.addEventListener("webglcontextrestored", () => {
         if (preLossStatus.raw) {
             setStatusRaw(preLossStatus.raw.message, { isError: preLossStatus.raw.isError });
         } else if (preLossStatus.key) {
-            setStatus(preLossStatus.key);
+            setStatus(preLossStatus.key, preLossStatus.params || {});
         }
         preLossStatus = null;
     }
@@ -657,9 +681,28 @@ applyCameraPreset("threequarter");
 // Optional bounding-box overlay (debug panel), rebuilt when toggled or
 // when a new model loads.
 let boundingBoxHelper = null;
+
+function disposeHelper(helper) {
+    if (!helper) {
+        return;
+    }
+    scene.remove(helper);
+    if (helper.geometry && typeof helper.geometry.dispose === "function") {
+        helper.geometry.dispose();
+    }
+    const materials = Array.isArray(helper.material)
+        ? helper.material
+        : [helper.material];
+    for (const material of materials) {
+        if (material && typeof material.dispose === "function") {
+            material.dispose();
+        }
+    }
+}
+
 function updateBoundingBoxHelper() {
     if (boundingBoxHelper) {
-        scene.remove(boundingBoxHelper);
+        disposeHelper(boundingBoxHelper);
         boundingBoxHelper = null;
     }
     const toggle = document.getElementById("sidebarDebugBBox");
@@ -968,43 +1011,6 @@ function prepareModel(root) {
     return flippedNames;
 }
 
-// Release geometries, materials, and textures owned by a loaded model.
-function disposeObject(root) {
-    if (!root) {
-        return;
-    }
-
-    root.traverse((child) => {
-        if (!child.isMesh) {
-            return;
-        }
-
-        if (child.geometry && typeof child.geometry.dispose === "function") {
-            child.geometry.dispose();
-        }
-
-        const materials = Array.isArray(child.material)
-            ? child.material
-            : [child.material];
-
-        for (const material of materials) {
-            if (!material) {
-                continue;
-            }
-
-            for (const value of Object.values(material)) {
-                if (value && value.isTexture && typeof value.dispose === "function") {
-                    value.dispose();
-                }
-            }
-
-            if (typeof material.dispose === "function") {
-                material.dispose();
-            }
-        }
-    });
-}
-
 function loadModel(userId = null, bustCache = false) {
 
     const loadToken = ++modelLoadToken;
@@ -1041,6 +1047,7 @@ function loadModel(userId = null, bustCache = false) {
         materials => {
 
             if (loadToken !== modelLoadToken) {
+                disposeMaterialCreator(materials);
                 return;
             }
 
@@ -1105,6 +1112,7 @@ function loadModel(userId = null, bustCache = false) {
 
                     if (loadToken !== modelLoadToken) {
                         disposeObject(object);
+                        disposeMaterialCreator(materials);
                         return;
                     }
 
@@ -1164,6 +1172,8 @@ function loadModel(userId = null, bustCache = false) {
                 undefined,
 
                 error => {
+
+                    disposeMaterialCreator(materials);
 
                     if (loadToken !== modelLoadToken) {
                         return;
@@ -1468,8 +1478,7 @@ let highlightHelper = null;
 
 function clearHighlight() {
     if (highlightHelper) {
-        scene.remove(highlightHelper);
-        highlightHelper.geometry.dispose();
+        disposeHelper(highlightHelper);
         highlightHelper = null;
     }
     document.querySelectorAll(".explorer-node.is-selected")

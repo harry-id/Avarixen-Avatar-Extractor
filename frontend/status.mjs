@@ -16,6 +16,15 @@ export function isStatusBusyKey(key) {
         key === "statusRigging";
 }
 
+// Idle statuses may be replaced by an API-offline notice; active operations
+// (download/convert/etc.) and operation-specific errors must be preserved.
+export function isIdleStatusKey(key) {
+    return !key ||
+        key === "statusWaiting" ||
+        key === "statusLoaded" ||
+        key === "apiOffline";
+}
+
 export function isStatusErrorKey(key) {
     return key === "statusLoadObjFailed" ||
         key === "statusLoadMtlFailed" ||

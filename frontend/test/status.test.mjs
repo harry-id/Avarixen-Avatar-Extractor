@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { isStatusBusyKey, isStatusErrorKey } from "../status.mjs";
+import { isStatusBusyKey, isStatusErrorKey, isIdleStatusKey } from "../status.mjs";
 
 const BUSY_KEYS = [
     "statusLoadingMaterial",
@@ -65,4 +65,16 @@ test("non-string inputs are neither busy nor error", () => {
     assert.equal(isStatusBusyKey(null), false);
     assert.equal(isStatusBusyKey(undefined), false);
     assert.equal(isStatusErrorKey(123), false);
+});
+
+test("only idle statuses may be replaced by an API-offline notice", () => {
+    assert.equal(isIdleStatusKey(null), true);
+    assert.equal(isIdleStatusKey(""), true);
+    assert.equal(isIdleStatusKey("statusWaiting"), true);
+    assert.equal(isIdleStatusKey("statusLoaded"), true);
+    assert.equal(isIdleStatusKey("apiOffline"), true);
+    for (const key of BUSY_KEYS) {
+        assert.equal(isIdleStatusKey(key), false, `busy status must be preserved: ${key}`);
+    }
+    assert.equal(isIdleStatusKey("errorDownloadAssets"), false);
 });

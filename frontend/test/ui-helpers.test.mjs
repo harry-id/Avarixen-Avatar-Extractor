@@ -8,7 +8,10 @@ import {
     cameraPositionForPreset,
     treeBranchPrefix,
     escapeHTML,
-    explorerNode
+    explorerNode,
+    disposeMaterial,
+    disposeMaterialCreator,
+    disposeObject
 } from "../ui-helpers.mjs";
 
 test("changelog notice shows when stored version differs", () => {
@@ -76,4 +79,31 @@ test("explorerNode escapes untrusted meta markup", () => {
 test("explorerNode keeps plain meta text intact", () => {
     const html = explorerNode("Torso", "12 v", "player", 0);
     assert.equal(html.includes('<span class="node-meta">12 v</span>'), true);
+});
+
+test("disposeMaterialCreator disposes every MTL texture and material", () => {
+    const disposed = [];
+    const texture = { isTexture: true, dispose: () => disposed.push("texture") };
+    const material = { map: texture, dispose: () => disposed.push("material") };
+    disposeMaterialCreator({ materials: { cloth: material } });
+    assert.deepEqual(disposed, ["texture", "material"]);
+});
+
+test("disposeMaterial disposes textures and material on a mesh", () => {
+    const disposed = [];
+    const texture = { isTexture: true, dispose: () => disposed.push("texture") };
+    const material = { map: texture, dispose: () => disposed.push("material") };
+    const geometry = { dispose: () => disposed.push("geometry") };
+    const root = {
+        traverse(callback) {
+            callback({ isMesh: true, geometry, material });
+            callback({ isMesh: false });
+        }
+    };
+    disposeMaterial(material);
+    disposeObject(root);
+    assert.deepEqual(disposed, [
+        "texture", "material",
+        "geometry", "texture", "material"
+    ]);
 });

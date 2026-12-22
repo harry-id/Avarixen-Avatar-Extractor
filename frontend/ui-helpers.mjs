@@ -67,6 +67,54 @@ export function escapeHTML(value) {
     );
 }
 
+export function disposeMaterial(material) {
+    if (!material) {
+        return;
+    }
+    for (const value of Object.values(material)) {
+        if (value && value.isTexture && typeof value.dispose === "function") {
+            value.dispose();
+        }
+    }
+    if (typeof material.dispose === "function") {
+        material.dispose();
+    }
+}
+
+// Dispose every material/texture owned by an MTLLoader MaterialCreator.
+export function disposeMaterialCreator(creator) {
+    if (!creator) {
+        return;
+    }
+    const materials = creator.materials || creator;
+    if (materials && typeof materials === "object") {
+        for (const material of Object.values(materials)) {
+            disposeMaterial(material);
+        }
+    }
+}
+
+// Release geometries, materials, and textures owned by a loaded model.
+export function disposeObject(root) {
+    if (!root || typeof root.traverse !== "function") {
+        return;
+    }
+    root.traverse((child) => {
+        if (!child.isMesh) {
+            return;
+        }
+        if (child.geometry && typeof child.geometry.dispose === "function") {
+            child.geometry.dispose();
+        }
+        const materials = Array.isArray(child.material)
+            ? child.material
+            : [child.material];
+        for (const material of materials) {
+            disposeMaterial(material);
+        }
+    });
+}
+
 export function explorerNode(name, meta, cls, depth, warning = null, targetName = null, isLast = false) {
     const d = depth || 0;
     const pad = 10 + d * 16; /* indent room for the CSS guide lines */

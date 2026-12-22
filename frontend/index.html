@@ -490,6 +490,10 @@
         const canvas = document.createElement("canvas");
         const gl = canvas.getContext("webgl2") || canvas.getContext("webgl");
         window.__AAE_WEBGL_UNAVAILABLE__ = !gl;
+        if (gl) {
+            const loseContext = gl.getExtension("WEBGL_lose_context");
+            if (loseContext) loseContext.loseContext();
+        }
     } catch (error) {
         window.__AAE_WEBGL_UNAVAILABLE__ = true;
     }

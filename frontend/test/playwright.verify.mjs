@@ -682,6 +682,18 @@ async function searchFor(page, username) {
     });
 }
 
+async function patchThreeTextureDispose(page) {
+    await page.evaluate(async () => {
+        const THREE = await import("https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js");
+        window.__disposedTextures = 0;
+        const original = THREE.Texture.prototype.dispose;
+        THREE.Texture.prototype.dispose = function (...args) {
+            window.__disposedTextures += 1;
+            return original.apply(this, args);
+        };
+    });
+}
+
 test.describe("batch 2 regressions", () => {
     test("bounding box toggle, live FPS, and flipped-normals badge stay synced", async ({ page }) => {
         await installMockApi(page);
@@ -770,6 +782,20 @@ test.describe("batch 2 regressions", () => {
         expect(await page.evaluate(() => localStorage.getItem("aae_api_base_url"))).toBeNull();
     }, 30000);
 
+    test("non-JSON 200 health response is treated as offline", async ({ page }) => {
+        await page.route("**/api/health", async (route) => {
+            await route.fulfill({
+                status: 200,
+                contentType: "text/html",
+                body: "<html><body>captive portal</body></html>"
+            });
+        });
+        await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        await expect(page.locator("#apiStatusText")).toHaveText("API Offline", { timeout: 15000 });
+        await expect(page.locator("#status")).toHaveText("API Offline");
+        await expect(page.locator("#apiStatus")).toHaveClass(/offline/);
+    }, 30000);
+
     test("Bend accessories resets when switching from layered to classic", async ({ page }) => {
         await installMockApi(page);
         await page.goto(BASE, { waitUntil: "domcontentloaded" });
@@ -781,4 +807,96 @@ test.describe("batch 2 regressions", () => {
         await expect(page.locator("#bendAccessories")).not.toBeChecked();
     }, 30000);
 
+    test("failed OBJ load disposes loaded MTL textures", async ({ page }) => {
+        await installMockApi(page, {
+            mtl: "newmtl cloth\nKd 1 1 1\nmap_Kd texture1.png\n",
+            onAsset: async (route, clean) => {
+                if (clean.endsWith("/avatar.obj")) {
+                    await route.fulfill({ status: 500, contentType: "text/plain", body: "boom" });
+                    return true;
+                }
+                return false;
+            }
+        });
+        await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        await expect(page.locator("#apiStatusText")).toContainText("API Online", { timeout: 15000 });
+        await patchThreeTextureDispose(page);
+
+        await page.locator("#searchInput").fill("model");
+        await page.locator("#searchButton").click();
+        await expect(page.locator("#status")).toContainText("Failed to load OBJ model.", { timeout: 15000 });
+        await expect.poll(() => page.evaluate(() => window.__disposedTextures)).toBeGreaterThan(0);
+    }, 30000);
+
+    test("superseded model load disposes stale MTL textures", async ({ page }) => {
+        let releaseFirstObj;
+        const firstObjGate = new Promise((resolve) => { releaseFirstObj = resolve; });
+        let markFirstObjStarted;
+        const firstObjStarted = new Promise((resolve) => { markFirstObjStarted = resolve; });
+
+        await installMockApi(page, {
+            mtl: "newmtl cloth\nKd 1 1 1\nmap_Kd texture1.png\n",
+            onAsset: async (route, clean) => {
+                if (clean.includes("/assets/333/avatar.obj")) {
+                    markFirstObjStarted();
+                    await firstObjGate;
+                    await route.fulfill({ status: 200, contentType: "text/plain", body: MOCK_OBJ });
+                    return true;
+                }
+                return false;
+            }
+        });
+        await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        await expect(page.locator("#apiStatusText")).toContainText("API Online", { timeout: 15000 });
+        await patchThreeTextureDispose(page);
+
+        await page.locator("#searchInput").fill("model");
+        await page.locator("#searchButton").click();
+        await firstObjStarted;
+        await expect(page.locator("#searchButton")).toBeEnabled({ timeout: 15000 });
+
+        await page.locator("#searchInput").fill("classic");
+        await page.locator("#searchButton").click();
+        await expect(page.locator("#status")).toContainText("3D model loaded successfully!", { timeout: 15000 });
+
+        releaseFirstObj();
+        await expect.poll(() => page.evaluate(() => window.__disposedTextures)).toBeGreaterThan(0);
+    }, 30000);
+
+    test("WebGL context restore replays status interpolation params", async ({ page }) => {
+        let releaseConvert;
+        const convertGate = new Promise((resolve) => { releaseConvert = resolve; });
+        let markConvertStarted;
+        const convertStarted = new Promise((resolve) => { markConvertStarted = resolve; });
+
+        await installMockApi(page, {
+            onConvert: async (route) => {
+                markConvertStarted();
+                await convertGate;
+                await route.fulfill({
+                    status: 200,
+                    contentType: "model/gltf-binary",
+                    body: Buffer.from("glb")
+                });
+            }
+        });
+        await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        await expect(page.locator("#apiStatusText")).toContainText("API Online", { timeout: 15000 });
+        await searchFor(page, "model");
+
+        await page.locator("#downloadToggle").click();
+        await page.locator('.dropdown-item[data-format="glb"]').click();
+        await page.locator("#downloadButton").click();
+        await convertStarted;
+        await expect(page.locator("#status")).toContainText("Converting model to GLB...");
+
+        await page.evaluate(() => {
+            const canvas = document.querySelector("#viewer canvas");
+            canvas.dispatchEvent(new Event("webglcontextlost", { cancelable: true }));
+            canvas.dispatchEvent(new Event("webglcontextrestored"));
+        });
+        await expect(page.locator("#status")).toContainText("Converting model to GLB...");
+        await expect(page.locator("#status")).not.toContainText("{{format}}");
+        releaseConvert();
+    }, 30000);
 });
