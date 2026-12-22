@@ -1371,6 +1371,9 @@ button:not(.nav-item):not(.icon-button):hover { background: #202025; }
 .status.is-error {
     color: #f44336;
 }
+.status.is-success {
+    color: #4ade80;
+}
 
 /* Visual model tree — CSS guide lines instead of ASCII prefixes */
 .explorer-node {

@@ -1,7 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { isStatusBusyKey, isStatusErrorKey, isIdleStatusKey } from "../status.mjs";
+import {
+    isStatusBusyKey,
+    isStatusErrorKey,
+    isStatusSuccessKey,
+    isIdleStatusKey
+} from "../status.mjs";
 
 const BUSY_KEYS = [
     "statusLoadingMaterial",
@@ -77,4 +82,16 @@ test("only idle statuses may be replaced by an API-offline notice", () => {
         assert.equal(isIdleStatusKey(key), false, `busy status must be preserved: ${key}`);
     }
     assert.equal(isIdleStatusKey("errorDownloadAssets"), false);
+});
+
+test("completed statuses use the success class instead of is-waiting", () => {
+    assert.equal(isStatusSuccessKey("statusDownloaded"), true);
+    assert.equal(isStatusSuccessKey("statusLoaded"), true);
+    assert.equal(isStatusSuccessKey("statusWaiting"), false);
+    for (const key of BUSY_KEYS) {
+        assert.equal(isStatusSuccessKey(key), false, `busy status is not success: ${key}`);
+    }
+    for (const key of ERROR_KEYS) {
+        assert.equal(isStatusSuccessKey(key), false, `error status is not success: ${key}`);
+    }
 });

@@ -954,4 +954,19 @@ test.describe("batch 4 regressions", () => {
             { timeout: 15000 }
         );
     }, 30000);
+
+    test("statusDownloaded uses the success class instead of is-waiting", async ({ page }) => {
+        await installMockApi(page);
+        await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        await expect(page.locator("#apiStatusText")).toContainText("API Online", { timeout: 15000 });
+        await searchFor(page, "model");
+
+        await page.locator("#downloadButton").click();
+        const statusEl = page.locator("#status");
+        await expect(statusEl).toContainText("Assets downloaded! Loading 3D preview...", {
+            timeout: 15000
+        });
+        await expect(statusEl).toHaveClass(/is-success/);
+        await expect(statusEl).not.toHaveClass(/is-waiting/);
+    }, 30000);
 });

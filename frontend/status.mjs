@@ -25,6 +25,10 @@ export function isIdleStatusKey(key) {
         key === "apiOffline";
 }
 
+export function isStatusSuccessKey(key) {
+    return key === "statusDownloaded" || key === "statusLoaded";
+}
+
 export function isStatusErrorKey(key) {
     return key === "statusLoadObjFailed" ||
         key === "statusLoadMtlFailed" ||

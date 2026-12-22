@@ -31,7 +31,7 @@ import {
     disposeMaterialCreator,
     disposeObject
 } from "./ui-helpers.mjs";
-import { isStatusBusyKey, isStatusErrorKey, isIdleStatusKey } from "./status.mjs";
+import { isStatusBusyKey, isStatusErrorKey, isStatusSuccessKey, isIdleStatusKey } from "./status.mjs";
 import { getCurrentLang, setLang, t } from "./i18n.mjs";
 
 if (window.__AAE_WEBGL_UNAVAILABLE__) {
@@ -138,7 +138,7 @@ function renderStatus() {
     // stray animation frame can't wipe it out.
     if (currentStatusRaw) {
         status.textContent = currentStatusRaw.message;
-        status.classList.remove("is-busy", "is-waiting");
+        status.classList.remove("is-busy", "is-waiting", "is-success");
         status.classList.toggle("is-error", currentStatusRaw.isError);
         return;
     }
@@ -146,16 +146,19 @@ function renderStatus() {
     const key = currentStatusKey;
     if (!key) {
         status.textContent = "";
-        status.classList.remove("is-error", "is-busy", "is-waiting");
+        status.classList.remove("is-error", "is-busy", "is-waiting", "is-success");
         return;
     }
 
     const base = t(key, currentStatusParams || {});
     const busy = isStatusBusyKey(key);
+    const error = isStatusErrorKey(key);
+    const success = isStatusSuccessKey(key);
 
-    status.classList.toggle("is-error", isStatusErrorKey(key));
+    status.classList.toggle("is-error", error);
     status.classList.toggle("is-busy", busy);
-    status.classList.toggle("is-waiting", !busy && !isStatusErrorKey(key));
+    status.classList.toggle("is-waiting", !busy && !error && !success);
+    status.classList.toggle("is-success", success);
 
     if (busy) {
         const frame = STATUS_SPINNER_FRAMES[statusSpinnerIndex];
@@ -190,7 +193,7 @@ function setStatusRaw(message, { isError = true } = {}) {
     currentStatusKey = null;
     currentStatusParams = {};
     currentStatusRaw = { message: message || "", isError };
-    status.classList.remove("is-busy", "is-waiting");
+    status.classList.remove("is-busy", "is-waiting", "is-success");
     status.classList.toggle("is-error", isError);
     status.textContent = message || "";
 }
