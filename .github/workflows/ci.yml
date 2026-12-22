@@ -29,13 +29,54 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
           cache: npm
-          cache-dependency-path: backend/package-lock.json
+          cache-dependency-path: |
+            backend/package-lock.json
+            frontend/package-lock.json
       - name: Install backend dependencies
         working-directory: backend
         run: npm ci
       - name: Run backend tests
         working-directory: backend
         run: npm test
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Run frontend unit tests
+        run: node --test frontend/test/*.test.mjs
+
+  frontend-e2e:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            frontend/package-lock.json
+      - name: Install root Playwright dependencies
+        run: npm ci --ignore-scripts
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Install Chromium for Playwright
+        run: npx playwright install --with-deps chromium
+      - name: Run Playwright tests
+        run: |
+          set -euo pipefail
+          PORT=4599 HOST=127.0.0.1 node frontend/server.js > /tmp/aae-frontend.log 2>&1 &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true' EXIT
+          for _ in $(seq 1 50); do
+            if curl -fsS http://127.0.0.1:4599/ >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.2
+          done
+          npx playwright test
 
   audit:
     runs-on: ubuntu-latest
