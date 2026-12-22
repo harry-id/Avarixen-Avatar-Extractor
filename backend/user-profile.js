@@ -5,8 +5,9 @@
 // Uses only unauthenticated public endpoints:
 //   - users.roblox.com core profile
 //   - friends.roblox.com counts (friends/followers/followings)
-//   - thumbnails.roblox.com avatar headshot
+//   - thumbnails.roblox.com avatar headshot and equipped-item thumbnails
 //   - groups.roblox.com group memberships + roles
+//   - avatar.roblox.com currently worn avatar assets
 //
 // Secondary calls are best-effort and run in parallel with Promise.allSettled.
 // Successful normalized profiles are cached in a small bounded TTL map so
@@ -27,6 +28,8 @@ const MAX_CACHE_ENTRIES = 200;
 const DEFAULT_CORE_TIMEOUT_MS = 10_000;
 const DEFAULT_SECONDARY_TIMEOUT_MS = 8_000;
 const DEFAULT_MAX_RESPONSE_BYTES = 1024 * 1024;
+const MAX_EQUIPPED_ITEMS = 100;
+const EQUIPPED_THUMBNAIL_CHUNK_SIZE = 50;
 
 function isValidUserId(value) {
     return typeof value === "string" && USER_ID_RE.test(value);
@@ -92,6 +95,55 @@ function mapGroupEntry(entry) {
             name: typeof role.name === "string" ? role.name : "",
             rank: Number.isFinite(rank) ? rank : 0
         }
+    };
+}
+
+function parseAssetId(value) {
+    if (typeof value === "number") {
+        if (!Number.isSafeInteger(value) || value <= 0) {
+            return null;
+        }
+        const text = String(value);
+        return USER_ID_RE.test(text) ? value : null;
+    }
+
+    if (typeof value === "string" && USER_ID_RE.test(value)) {
+        const parsed = Number(value);
+        return Number.isFinite(parsed) ? parsed : null;
+    }
+
+    return null;
+}
+
+function normalizeAssetType(rawType) {
+    if (typeof rawType === "string") {
+        return { id: null, name: rawType };
+    }
+
+    if (rawType && typeof rawType === "object") {
+        const id = parseAssetId(rawType.id);
+        const name = typeof rawType.name === "string" ? rawType.name : "";
+        return { id, name };
+    }
+
+    return { id: null, name: "" };
+}
+
+function mapEquippedAsset(entry) {
+    if (!entry || typeof entry !== "object") {
+        return null;
+    }
+
+    const id = parseAssetId(entry.id);
+    if (id === null) {
+        return null;
+    }
+
+    return {
+        id,
+        name: typeof entry.name === "string" ? entry.name : "",
+        assetType: normalizeAssetType(entry.assetType),
+        thumbnailUrl: null
     };
 }
 
@@ -259,6 +311,96 @@ function createProfileService(options = {}) {
 
                     return data.data.map(mapGroupEntry);
                 }
+            },
+            {
+                key: "equipped",
+                run: async () => {
+                    const data = await fetchJson(
+                        `https://avatar.roblox.com/v1/users/${encodedId}/avatar`,
+                        secondaryTimeoutMs
+                    );
+
+                    if (!data || typeof data !== "object") {
+                        throw new Error("Invalid avatar payload");
+                    }
+
+                    const avatarType =
+                        data.playerAvatarType === "R6" || data.playerAvatarType === "R15"
+                            ? data.playerAvatarType
+                            : null;
+                    const rawAssets = Array.isArray(data.assets) ? data.assets : [];
+                    const equipped = [];
+
+                    for (const entry of rawAssets) {
+                        if (equipped.length >= MAX_EQUIPPED_ITEMS) {
+                            break;
+                        }
+                        const mapped = mapEquippedAsset(entry);
+                        if (mapped) {
+                            equipped.push(mapped);
+                        }
+                    }
+
+                    if (equipped.length === 0) {
+                        return { avatarType, equipped, thumbnailsFailed: false };
+                    }
+
+                    const chunks = [];
+                    for (let i = 0; i < equipped.length; i += EQUIPPED_THUMBNAIL_CHUNK_SIZE) {
+                        chunks.push(equipped.slice(i, i + EQUIPPED_THUMBNAIL_CHUNK_SIZE));
+                    }
+
+                    const chunkResults = await Promise.allSettled(chunks.map(async (chunk) => {
+                        const assetIds = chunk.map((item) => item.id).join(",");
+                        const payload = await fetchJson(
+                            `https://thumbnails.roblox.com/v1/assets?assetIds=${assetIds}&returnPolicy=PlaceHolder&size=150x150&format=Png&isCircular=false`,
+                            secondaryTimeoutMs
+                        );
+
+                        if (!payload || !Array.isArray(payload.data)) {
+                            throw new Error("Invalid asset thumbnails payload");
+                        }
+
+                        return payload.data;
+                    }));
+
+                    let thumbnailsFailed = false;
+                    const thumbnailsByTarget = new Map();
+
+                    for (const result of chunkResults) {
+                        if (result.status !== "fulfilled") {
+                            thumbnailsFailed = true;
+                            continue;
+                        }
+
+                        for (const entry of result.value) {
+                            if (!entry || typeof entry !== "object") {
+                                continue;
+                            }
+                            const targetId = String(entry.targetId ?? "");
+                            if (!USER_ID_RE.test(targetId)) {
+                                continue;
+                            }
+                            if (entry.state !== "Completed") {
+                                continue;
+                            }
+                            if (!isAllowedThumbnailUrl(entry.imageUrl)) {
+                                continue;
+                            }
+                            thumbnailsByTarget.set(targetId, entry.imageUrl);
+                        }
+                    }
+
+                    for (const item of equipped) {
+                        const thumbnailUrl = thumbnailsByTarget.get(String(item.id)) || null;
+                        item.thumbnailUrl = thumbnailUrl;
+                        if (!thumbnailUrl) {
+                            thumbnailsFailed = true;
+                        }
+                    }
+
+                    return { avatarType, equipped, thumbnailsFailed };
+                }
             }
         ];
     }
@@ -286,19 +428,37 @@ function createProfileService(options = {}) {
             followers: null,
             following: null,
             headshot: null,
-            groups: null
+            groups: null,
+            equipped: null,
+            avatarType: null
         };
         const partialFailures = [];
+        let equippedThumbnailsFailed = false;
 
         settled.forEach((result, index) => {
             const key = tasks[index].key;
             if (result.status === "fulfilled") {
-                values[key] = result.value;
+                if (key === "equipped") {
+                    values.equipped = result.value.equipped;
+                    values.avatarType = result.value.avatarType;
+                    if (result.value.thumbnailsFailed) {
+                        equippedThumbnailsFailed = true;
+                    }
+                } else {
+                    values[key] = result.value;
+                }
             } else {
                 values[key] = null;
+                if (key === "equipped") {
+                    values.avatarType = null;
+                }
                 partialFailures.push(key);
             }
         });
+
+        if (equippedThumbnailsFailed) {
+            partialFailures.push("equippedThumbnails");
+        }
 
         const accountId = Number(account.id);
         const profile = {
@@ -310,11 +470,13 @@ function createProfileService(options = {}) {
             isBanned: Boolean(account.isBanned),
             hasVerifiedBadge: Boolean(account.hasVerifiedBadge),
             headshotUrl: values.headshot,
+            avatarType: values.avatarType,
             counts: {
                 friends: values.friends,
                 followers: values.followers,
                 following: values.following
             },
+            equipped: values.equipped,
             groups: values.groups,
             partialFailures
         };

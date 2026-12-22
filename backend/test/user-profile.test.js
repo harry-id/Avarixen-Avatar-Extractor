@@ -69,6 +69,35 @@ function profileRoutes(overrides = {}) {
                 }
             ]
         }),
+        avatar: () => jsonResponse(200, {
+            playerAvatarType: "R15",
+            assets: [
+                {
+                    id: 301811432,
+                    name: "Oakley Pants",
+                    assetType: { id: 12, name: "Pants" }
+                },
+                {
+                    id: 607702162,
+                    name: "Roblox Baseball Cap",
+                    assetType: { id: 8, name: "Hat" }
+                }
+            ]
+        }),
+        equippedThumbnails: () => jsonResponse(200, {
+            data: [
+                {
+                    targetId: 301811432,
+                    state: "Completed",
+                    imageUrl: "https://tr.rbxcdn.com/150x150/pants.png"
+                },
+                {
+                    targetId: 607702162,
+                    state: "Completed",
+                    imageUrl: "https://tr.rbxcdn.com/150x150/hat.png"
+                }
+            ]
+        }),
         ...overrides.responses
     };
 
@@ -82,6 +111,8 @@ function profileRoutes(overrides = {}) {
         else if (url.includes("/followings/count")) key = "following";
         else if (url.includes("avatar-headshot")) key = "headshot";
         else if (url.includes("groups.roblox.com")) key = "groups";
+        else if (url.includes("avatar.roblox.com/v1/users/")) key = "avatar";
+        else if (url.includes("thumbnails.roblox.com/v1/assets?")) key = "equippedThumbnails";
         else throw new Error(`Unexpected URL: ${url}`);
 
         const handler = responses[key];
@@ -137,6 +168,12 @@ function successFetchForAnyUser() {
         }
         if (url.includes("groups.roblox.com")) {
             return jsonResponse(200, { data: [] });
+        }
+        if (url.includes("avatar.roblox.com/v1/users/")) {
+            return jsonResponse(200, { playerAvatarType: "R15", assets: [] });
+        }
+        if (url.includes("thumbnails.roblox.com/v1/assets?")) {
+            throw new Error("thumbnail request should be skipped when equipped is empty");
         }
         throw new Error(`Unexpected URL: ${url}`);
     };
@@ -284,7 +321,22 @@ test("GET /api/roblox/profile/:userId merges core user, counts, headshot, and gr
             isBanned: false,
             hasVerifiedBadge: true,
             headshotUrl: "https://tr.rbxcdn.com/180x180/headshot.png",
+            avatarType: "R15",
             counts: { friends: 10, followers: 20, following: 30 },
+            equipped: [
+                {
+                    id: 301811432,
+                    name: "Oakley Pants",
+                    assetType: { id: 12, name: "Pants" },
+                    thumbnailUrl: "https://tr.rbxcdn.com/150x150/pants.png"
+                },
+                {
+                    id: 607702162,
+                    name: "Roblox Baseball Cap",
+                    assetType: { id: 8, name: "Hat" },
+                    thumbnailUrl: "https://tr.rbxcdn.com/150x150/hat.png"
+                }
+            ],
             groups: [
                 {
                     id: 123,
@@ -298,7 +350,7 @@ test("GET /api/roblox/profile/:userId merges core user, counts, headshot, and gr
         });
     }, { fetchWithTimeout });
 
-    assert.equal(calls.length, 6);
+    assert.equal(calls.length, 8);
     const urls = calls.map((call) => call.url);
     assert.ok(urls.some((url) => url === "https://users.roblox.com/v1/users/156"));
     assert.ok(urls.some((url) => url.endsWith("/v1/users/156/friends/count")));
@@ -306,6 +358,8 @@ test("GET /api/roblox/profile/:userId merges core user, counts, headshot, and gr
     assert.ok(urls.some((url) => url.endsWith("/v1/users/156/followings/count")));
     assert.ok(urls.some((url) => url.includes("avatar-headshot?userIds=156&size=180x180&format=Png&isCircular=false")));
     assert.ok(urls.some((url) => url === "https://groups.roblox.com/v2/users/156/groups/roles"));
+    assert.ok(urls.some((url) => url === "https://avatar.roblox.com/v1/users/156/avatar"));
+    assert.ok(urls.some((url) => url === "https://thumbnails.roblox.com/v1/assets?assetIds=301811432,607702162&returnPolicy=PlaceHolder&size=150x150&format=Png&isCircular=false"));
     assert.ok(calls.every((call) => typeof call.timeoutMs === "number" && call.timeoutMs > 0));
 });
 
@@ -358,6 +412,233 @@ test("thumbnail URLs from non-rbxcdn hosts or plain HTTP are rejected", async ()
     }
 });
 
+test("asset thumbnail URLs are validated and non-completed/missing thumbnails fall back to null", async () => {
+    const scenarios = [
+        {
+            name: "non-rbxcdn host",
+            response: () => jsonResponse(200, {
+                data: [{ targetId: 301811432, state: "Completed", imageUrl: "https://evil.example.com/a.png" }]
+            })
+        },
+        {
+            name: "plain HTTP",
+            response: () => jsonResponse(200, {
+                data: [{ targetId: 301811432, state: "Completed", imageUrl: "http://tr.rbxcdn.com/a.png" }]
+            })
+        },
+        {
+            name: "non-completed state",
+            response: () => jsonResponse(200, {
+                data: [{ targetId: 301811432, state: "Pending", imageUrl: "https://tr.rbxcdn.com/a.png" }]
+            })
+        },
+        {
+            name: "error state",
+            response: () => jsonResponse(200, {
+                data: [{ targetId: 301811432, state: "Error", imageUrl: "https://tr.rbxcdn.com/a.png" }]
+            })
+        },
+        {
+            name: "missing target entry",
+            response: () => jsonResponse(200, { data: [] })
+        }
+    ];
+
+    for (const scenario of scenarios) {
+        const { fetchWithTimeout } = profileRoutes({
+            responses: {
+                avatar: () => jsonResponse(200, {
+                    playerAvatarType: "R15",
+                    assets: [{ id: 301811432, name: "Oakley Pants", assetType: { id: 12, name: "Pants" } }]
+                }),
+                equippedThumbnails: scenario.response
+            }
+        });
+
+        await withProfileRoute(async ({ base }) => {
+            const response = await fetch(`${base}/api/roblox/profile/156`);
+            assert.equal(response.status, 200, scenario.name);
+            const body = await response.json();
+            assert.equal(body.profile.equipped.length, 1, scenario.name);
+            assert.equal(body.profile.equipped[0].thumbnailUrl, null, scenario.name);
+            assert.deepEqual(body.profile.partialFailures, ["equippedThumbnails"], scenario.name);
+        }, { fetchWithTimeout });
+    }
+});
+
+test("invalid equipped asset IDs are dropped and valid items normalize names/asset types", async () => {
+    const { fetchWithTimeout, calls } = profileRoutes({
+        responses: {
+            avatar: () => jsonResponse(200, {
+                playerAvatarType: "R6",
+                assets: [
+                    { id: "abc", name: "Bad", assetType: { id: 8, name: "Hat" } },
+                    { id: 0, name: "Zero", assetType: { id: 8, name: "Hat" } },
+                    { id: -5, name: "Negative", assetType: { id: 8, name: "Hat" } },
+                    { id: "01", name: "Leading Zero", assetType: { id: 8, name: "Hat" } },
+                    { id: 1.5, name: "Float", assetType: { id: 8, name: "Hat" } },
+                    { id: null, name: "Null", assetType: { id: 8, name: "Hat" } },
+                    { name: "Missing ID", assetType: { id: 8, name: "Hat" } },
+                    { id: 301811432, name: "Valid Shirt", assetType: { id: 11, name: "Shirt" } },
+                    { id: "607702162", name: "String ID Pants", assetType: "Pants" },
+                    { id: 607785314, name: 12345, assetType: null }
+                ]
+            }),
+            equippedThumbnails: () => jsonResponse(200, {
+                data: [
+                    { targetId: 301811432, state: "Completed", imageUrl: "https://tr.rbxcdn.com/a.png" },
+                    { targetId: 607702162, state: "Completed", imageUrl: "https://tr.rbxcdn.com/b.png" },
+                    { targetId: 607785314, state: "Completed", imageUrl: "https://tr.rbxcdn.com/c.png" }
+                ]
+            })
+        }
+    });
+
+    await withProfileRoute(async ({ base }) => {
+        const response = await fetch(`${base}/api/roblox/profile/156`);
+        assert.equal(response.status, 200);
+        const body = await response.json();
+        assert.equal(body.profile.avatarType, "R6");
+        assert.deepEqual(body.profile.equipped, [
+            {
+                id: 301811432,
+                name: "Valid Shirt",
+                assetType: { id: 11, name: "Shirt" },
+                thumbnailUrl: "https://tr.rbxcdn.com/a.png"
+            },
+            {
+                id: 607702162,
+                name: "String ID Pants",
+                assetType: { id: null, name: "Pants" },
+                thumbnailUrl: "https://tr.rbxcdn.com/b.png"
+            },
+            {
+                id: 607785314,
+                name: "",
+                assetType: { id: null, name: "" },
+                thumbnailUrl: "https://tr.rbxcdn.com/c.png"
+            }
+        ]);
+        assert.deepEqual(body.profile.partialFailures, []);
+    }, { fetchWithTimeout });
+
+    const thumbnailCall = calls.find((call) => call.url.includes("thumbnails.roblox.com/v1/assets?"));
+    assert.ok(thumbnailCall.url.includes("assetIds=301811432,607702162,607785314&"));
+});
+
+test("equipped items are capped at 100 and thumbnails are fetched in chunks of 50", async () => {
+    const assets = Array.from({ length: 140 }, (_, index) => ({
+        id: 100000000 + index,
+        name: `Item ${index}`,
+        assetType: { id: 8, name: "Hat" }
+    }));
+    const thumbnailRequests = [];
+    const { fetchWithTimeout } = profileRoutes({
+        responses: {
+            avatar: () => jsonResponse(200, { playerAvatarType: "R15", assets }),
+            equippedThumbnails: (url) => {
+                const ids = new URL(url).searchParams.get("assetIds").split(",");
+                thumbnailRequests.push(ids);
+                return jsonResponse(200, {
+                    data: ids.map((id) => ({
+                        targetId: Number(id),
+                        state: "Completed",
+                        imageUrl: `https://tr.rbxcdn.com/${id}.png`
+                    }))
+                });
+            }
+        }
+    });
+
+    await withProfileRoute(async ({ base }) => {
+        const response = await fetch(`${base}/api/roblox/profile/156`);
+        assert.equal(response.status, 200);
+        const body = await response.json();
+        assert.equal(body.profile.equipped.length, 100);
+        assert.equal(body.profile.equipped[0].id, 100000000);
+        assert.equal(body.profile.equipped[99].id, 100000099);
+        assert.equal(body.profile.equipped[99].thumbnailUrl, "https://tr.rbxcdn.com/100000099.png");
+        assert.deepEqual(body.profile.partialFailures, []);
+    }, { fetchWithTimeout });
+
+    assert.equal(thumbnailRequests.length, 2);
+    assert.equal(thumbnailRequests[0].length, 50);
+    assert.equal(thumbnailRequests[1].length, 50);
+    assert.equal(thumbnailRequests[0][0], "100000000");
+    assert.equal(thumbnailRequests[1][49], "100000099");
+});
+
+test("avatar endpoint failure keeps 200 with null equipped/avatarType and equipped partial failure", async () => {
+    const { fetchWithTimeout, calls } = profileRoutes({
+        responses: {
+            avatar: () => { throw new Error("avatar endpoint down"); },
+            equippedThumbnails: () => { throw new Error("thumbnails should not be requested"); }
+        }
+    });
+
+    await withProfileRoute(async ({ base }) => {
+        const response = await fetch(`${base}/api/roblox/profile/156`);
+        assert.equal(response.status, 200);
+        const body = await response.json();
+        assert.equal(body.success, true);
+        assert.equal(body.profile.equipped, null);
+        assert.equal(body.profile.avatarType, null);
+        assert.deepEqual(body.profile.partialFailures, ["equipped"]);
+        assert.equal(body.profile.headshotUrl, "https://tr.rbxcdn.com/180x180/headshot.png");
+        assert.equal(body.profile.groups.length, 1);
+    }, { fetchWithTimeout });
+
+    assert.equal(calls.some((call) => call.url.includes("thumbnails.roblox.com/v1/assets?")), false);
+});
+
+test("equipped thumbnail endpoint failure keeps items with null thumbnails and equippedThumbnails partial failure", async () => {
+    const { fetchWithTimeout } = profileRoutes({
+        responses: {
+            equippedThumbnails: () => jsonResponse(500, { errors: [{ code: 0 }] })
+        }
+    });
+
+    await withProfileRoute(async ({ base }) => {
+        const response = await fetch(`${base}/api/roblox/profile/156`);
+        assert.equal(response.status, 200);
+        const body = await response.json();
+        assert.equal(body.success, true);
+        assert.equal(body.profile.avatarType, "R15");
+        assert.equal(body.profile.equipped.length, 2);
+        assert.equal(body.profile.equipped[0].id, 301811432);
+        assert.equal(body.profile.equipped[0].thumbnailUrl, null);
+        assert.equal(body.profile.equipped[1].id, 607702162);
+        assert.equal(body.profile.equipped[1].thumbnailUrl, null);
+        assert.deepEqual(body.profile.partialFailures, ["equippedThumbnails"]);
+    }, { fetchWithTimeout });
+});
+
+test("equipped thumbnail requests are skipped when there are no valid equipped items", async () => {
+    const { fetchWithTimeout, calls } = profileRoutes({
+        responses: {
+            avatar: () => jsonResponse(200, {
+                playerAvatarType: "R6",
+                assets: [
+                    { id: "invalid", name: "Bad", assetType: { id: 8, name: "Hat" } },
+                    { id: 0, name: "Zero", assetType: { id: 8, name: "Hat" } }
+                ]
+            }),
+            equippedThumbnails: () => { throw new Error("thumbnails should not be requested"); }
+        }
+    });
+
+    await withProfileRoute(async ({ base }) => {
+        const response = await fetch(`${base}/api/roblox/profile/156`);
+        assert.equal(response.status, 200);
+        const body = await response.json();
+        assert.equal(body.profile.avatarType, "R6");
+        assert.deepEqual(body.profile.equipped, []);
+        assert.deepEqual(body.profile.partialFailures, []);
+    }, { fetchWithTimeout });
+
+    assert.equal(calls.some((call) => call.url.includes("thumbnails.roblox.com/v1/assets?")), false);
+});
+
 test("profile cache serves hits, respects TTL and oldest-entry eviction", async () => {
     const { fetchWithTimeout, calls } = successFetchForAnyUser();
     let currentTime = 1_000_000;
@@ -370,16 +651,16 @@ test("profile cache serves hits, respects TTL and oldest-entry eviction", async 
 
     const first = await service.getProfile("1");
     assert.equal(first.status, 200);
-    assert.equal(calls.length, 6);
+    assert.equal(calls.length, 7);
 
     const cached = await service.getProfile("1");
     assert.equal(cached.status, 200);
-    assert.equal(calls.length, 6, "second lookup should be served from cache");
+    assert.equal(calls.length, 7, "second lookup should be served from cache");
 
     currentTime += 51;
     const expired = await service.getProfile("1");
     assert.equal(expired.status, 200);
-    assert.equal(calls.length, 12, "expired entry should be refetched");
+    assert.equal(calls.length, 14, "expired entry should be refetched");
 
     // Fill the two-entry cache with 1 and 2, then add 3 (evicts oldest 1).
     currentTime += 1;
