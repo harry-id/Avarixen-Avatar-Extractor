@@ -83,6 +83,34 @@ test("frontend serving exposes the extracted frontend modules and keeps the UI r
 
         assert.equal(rootRes.status, 200);
 
+        const csp = rootRes.headers.get("content-security-policy") || "";
+        assert.match(csp, /default-src 'self'/);
+        assert.match(csp, /script-src 'self' 'unsafe-inline' https:\/\/cdn\.jsdelivr\.net/);
+        assert.match(csp, /connect-src 'self' https: http:\/\/localhost:\* http:\/\/127\.0\.0\.1:\*/);
+
+        const cssRes = await fetch(`${BASE}/styles.css`);
+        assert.equal(cssRes.status, 200);
+        assert.match(cssRes.headers.get("cache-control") || "", /public, max-age=\d+/);
+        assert.match(cssRes.headers.get("content-security-policy") || "", /default-src 'self'/);
+
+        const jsRes = await fetch(`${BASE}/app.js`);
+        assert.equal(jsRes.status, 200);
+        assert.match(jsRes.headers.get("cache-control") || "", /public, max-age=\d+/);
+
+        const moduleRes = await fetch(`${BASE}/status.mjs`);
+        assert.equal(moduleRes.status, 200);
+        assert.match(moduleRes.headers.get("cache-control") || "", /public, max-age=\d+/);
+
+        const robotsRes = await fetch(`${BASE}/robots.txt`);
+        assert.equal(robotsRes.status, 200);
+        assert.match(robotsRes.headers.get("content-type") || "", /text\/plain/);
+        assert.match(await robotsRes.text(), /User-agent:/);
+
+        const sitemapRes = await fetch(`${BASE}/sitemap.xml`);
+        assert.equal(sitemapRes.status, 200);
+        assert.match(sitemapRes.headers.get("content-type") || "", /xml/);
+        assert.match(await sitemapRes.text(), /<urlset/);
+
         const forbidden = await fetch(`${BASE}/server.js`);
         assert.equal(forbidden.status, 404);
 

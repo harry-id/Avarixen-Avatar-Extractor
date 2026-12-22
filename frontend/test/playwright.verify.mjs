@@ -900,3 +900,38 @@ test.describe("batch 2 regressions", () => {
         releaseConvert();
     }, 30000);
 });
+
+// ---- Batch 4 regression coverage ----
+
+test.describe("batch 4 regressions", () => {
+    test("CSP header allows CDN modules and produces zero policy violations", async ({ page }) => {
+        await page.addInitScript(() => {
+            window.__cspViolations = [];
+            document.addEventListener("securitypolicyviolation", (event) => {
+                window.__cspViolations.push({
+                    directive: event.violatedDirective,
+                    blockedURI: event.blockedURI,
+                    sourceFile: event.sourceFile
+                });
+            });
+        });
+        const consoleErrors = [];
+        page.on("console", (msg) => {
+            if (msg.type() === "error" && !isApiError(msg.text())) {
+                consoleErrors.push(msg.text());
+            }
+        });
+
+        const res = await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        expect(res.status()).toBe(200);
+        const csp = res.headers()["content-security-policy"] || "";
+        expect(csp).toContain("script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net");
+        expect(csp).toContain("connect-src 'self' https: http://localhost:* http://127.0.0.1:*");
+
+        // Wait for module imports from jsDelivr to execute.
+        await page.waitForTimeout(1500);
+        const violations = await page.evaluate(() => window.__cspViolations || []);
+        expect(violations).toEqual([]);
+        expect(consoleErrors).toEqual([]);
+    }, 30000);
+});
