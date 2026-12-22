@@ -3,6 +3,10 @@ import assert from "node:assert/strict";
 
 import {
     APP_CHANGELOG_VERSION,
+    ACCENT_DEFAULT,
+    ACCENT_PRESETS,
+    normalizeAccent,
+    loadStoredAccent,
     shouldShowChangelog,
     resolveApiBaseUrl,
     cameraPositionForPreset,
@@ -106,4 +110,36 @@ test("disposeMaterial disposes textures and material on a mesh", () => {
         "texture", "material",
         "geometry", "texture", "material"
     ]);
+});
+
+test("accent presets normalize to curated values and default to blue", () => {
+    assert.equal(ACCENT_DEFAULT, "blue");
+    assert.deepEqual(ACCENT_PRESETS, ["blue", "violet", "cyan", "emerald", "amber", "rose", "mono"]);
+    for (const preset of ACCENT_PRESETS) {
+        assert.equal(normalizeAccent(preset), preset);
+    }
+    assert.equal(normalizeAccent("  VIOLET "), "violet");
+    assert.equal(normalizeAccent("neutral"), "mono");
+    assert.equal(normalizeAccent("unknown"), "blue");
+    assert.equal(normalizeAccent(""), "blue");
+    assert.equal(normalizeAccent(null), "blue");
+    assert.equal(normalizeAccent(42), "blue");
+});
+
+test("loadStoredAccent reads aae_prefs safely and defaults to blue", () => {
+    assert.equal(loadStoredAccent({
+        getItem(key) {
+            assert.equal(key, "aae_prefs");
+            return JSON.stringify({ accent: "emerald" });
+        }
+    }), "emerald");
+    assert.equal(loadStoredAccent({
+        getItem() { return JSON.stringify({ accent: "bogus" }); }
+    }), "blue");
+    assert.equal(loadStoredAccent({ getItem() { return null; } }), "blue");
+    assert.equal(loadStoredAccent({ getItem() { return "not-json"; } }), "blue");
+    assert.equal(loadStoredAccent({
+        getItem() { throw new Error("storage blocked"); }
+    }), "blue");
+    assert.equal(loadStoredAccent(null), "blue");
 });

@@ -16,6 +16,14 @@ test("indonesian translations are preserved for the id language", () => {
     assert.equal(t("apiChecking"), "Memeriksa...");
     assert.equal(t("toastApiHealthOk", { version: "1.3.1-beta" }), "Pemeriksaan API berhasil (v1.3.1-beta).");
     assert.equal(t("toastApiHealthFailed"), "Pemeriksaan API gagal.");
+    assert.equal(t("settingsAccent"), "Warna aksen");
+    assert.equal(t("accentBlue"), "Biru");
+    assert.equal(t("accentViolet"), "Ungu");
+    assert.equal(t("accentCyan"), "Sian");
+    assert.equal(t("accentEmerald"), "Zamrud");
+    assert.equal(t("accentAmber"), "Amber");
+    assert.equal(t("accentRose"), "Mawar");
+    assert.equal(t("accentMono"), "Mono");
     setLang(DEFAULT_LANG);
 });
 
@@ -24,6 +32,23 @@ test("API health toast strings are localized in English", () => {
     assert.equal(t("apiChecking"), "Checking...");
     assert.equal(t("toastApiHealthOk", { version: "1.3.1-beta" }), "API health check succeeded (v1.3.1-beta).");
     assert.equal(t("toastApiHealthFailed"), "API health check failed.");
+});
+
+test("accent color tile and preset labels are localized in both languages", () => {
+    setLang("en");
+    assert.equal(t("settingsAccent"), "Accent color");
+    assert.equal(t("accentBlue"), "Blue");
+    assert.equal(t("accentViolet"), "Violet");
+    assert.equal(t("accentCyan"), "Cyan");
+    assert.equal(t("accentEmerald"), "Emerald");
+    assert.equal(t("accentAmber"), "Amber");
+    assert.equal(t("accentRose"), "Rose");
+    assert.equal(t("accentMono"), "Mono");
+    setLang("id");
+    for (const key of ["settingsAccent", "accentBlue", "accentViolet", "accentCyan", "accentEmerald", "accentAmber", "accentRose", "accentMono"]) {
+        assert.notEqual(t(key), key, `expected Indonesian translation for ${key}`);
+    }
+    setLang("en");
 });
 
 test("missing translation keys fall back to the key itself", () => {

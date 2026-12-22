@@ -6,6 +6,32 @@
 // Changelog modal version marker kept for compatibility.
 export const APP_CHANGELOG_VERSION = "frontend-redesign-1";
 
+// Accent color presets (persisted inside aae_prefs). "neutral" is accepted as
+// an alias for the mono preset; anything unknown falls back to blue.
+export const ACCENT_DEFAULT = "blue";
+export const ACCENT_PRESETS = ["blue", "violet", "cyan", "emerald", "amber", "rose", "mono"];
+
+export function normalizeAccent(value) {
+    const raw = typeof value === "string" ? value.trim().toLowerCase() : "";
+    const normalized = raw === "neutral" ? "mono" : raw;
+    return ACCENT_PRESETS.includes(normalized) ? normalized : ACCENT_DEFAULT;
+}
+
+export function loadStoredAccent(storage) {
+    try {
+        const raw = storage && typeof storage.getItem === "function"
+            ? storage.getItem("aae_prefs")
+            : null;
+        if (!raw) {
+            return ACCENT_DEFAULT;
+        }
+        const parsed = JSON.parse(raw);
+        return normalizeAccent(parsed && parsed.accent);
+    } catch {
+        return ACCENT_DEFAULT;
+    }
+}
+
 export function shouldShowChangelog(storedVersion, currentVersion = APP_CHANGELOG_VERSION) {
     return storedVersion !== currentVersion;
 }

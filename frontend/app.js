@@ -25,6 +25,8 @@ import {
 import { buildConversionParams, compatibilityHasLayeredClothing } from "./convert-params.mjs";
 import {
     resolveApiBaseUrl,
+    normalizeAccent,
+    ACCENT_DEFAULT,
     cameraPositionForPreset,
     escapeHTML,
     explorerNode,
@@ -57,6 +59,10 @@ function setLanguage(lang) {
 
     document.querySelectorAll("[data-i18n-title]").forEach((el) => {
         el.title = t(el.dataset.i18nTitle);
+    });
+
+    document.querySelectorAll("[data-i18n-aria-label]").forEach((el) => {
+        el.setAttribute("aria-label", t(el.dataset.i18nAriaLabel));
     });
 
     const searchInputEl = document.getElementById("searchInput");
@@ -601,7 +607,38 @@ const reloadButton =
 
 const scene = new THREE.Scene();
 
-scene.background = new THREE.Color(0x09090b);
+function readThemeToken(name, fallback) {
+    try {
+        const value = getComputedStyle(document.documentElement)
+            .getPropertyValue(name)
+            .trim();
+        return value || fallback;
+    } catch {
+        return fallback;
+    }
+}
+
+let viewerGridCenter = "";
+let viewerGridColor = "";
+let viewerGridOpacity = 0.45;
+
+function createGridHelper() {
+    viewerGridCenter = readThemeToken("--aae-viewer-grid-center", "#3f3f46");
+    viewerGridColor = readThemeToken("--aae-viewer-grid", "#27272a");
+    const opacity = Number(readThemeToken("--aae-viewer-grid-opacity", "0.45"));
+    viewerGridOpacity = Number.isFinite(opacity) ? opacity : 0.45;
+    const center = new THREE.Color(viewerGridCenter).getHex();
+    const grid = new THREE.Color(viewerGridColor).getHex();
+    const helper = new THREE.GridHelper(24, 24, center, grid);
+    helper.material.transparent = true;
+    helper.material.opacity = viewerGridOpacity;
+    return helper;
+}
+
+const initialViewerBg = readThemeToken("--aae-viewer-bg", "#09090b");
+scene.background = new THREE.Color(initialViewerBg);
+let viewerBoxColor = readThemeToken("--aae-viewer-box", "#e4e4e7");
+let viewerHighlightColor = readThemeToken("--aae-viewer-highlight", "#fde047");
 
 
 const initialViewerWidth = viewer.clientWidth || window.innerWidth || 800;
@@ -666,9 +703,7 @@ const controls = new OrbitControls(
 controls.enableDamping = true;
 
 // Ground grid aligned with the centered model's feet (repositioned on load).
-const gridHelper = new THREE.GridHelper(24, 24, 0x3f3f46, 0x27272a);
-gridHelper.material.transparent = true;
-gridHelper.material.opacity = 0.45;
+let gridHelper = createGridHelper();
 scene.add(gridHelper);
 
 // Camera framing state: distance/target are set from the loaded model's
@@ -712,6 +747,30 @@ function disposeHelper(helper) {
     }
 }
 
+function applySceneTheme() {
+    const bg = readThemeToken("--aae-viewer-bg", "#09090b");
+    scene.background.set(bg);
+    viewerBoxColor = readThemeToken("--aae-viewer-box", "#e4e4e7");
+    viewerHighlightColor = readThemeToken("--aae-viewer-highlight", "#fde047");
+
+    const previous = gridHelper;
+    const visible = previous ? previous.visible : true;
+    const y = previous ? previous.position.y : 0;
+    if (previous) {
+        scene.remove(previous);
+        disposeHelper(previous);
+    }
+    gridHelper = createGridHelper();
+    gridHelper.visible = visible;
+    gridHelper.position.y = y;
+    scene.add(gridHelper);
+
+    if (boundingBoxHelper) {
+        updateBoundingBoxHelper();
+    }
+    renderer.render(scene, camera);
+}
+
 function updateBoundingBoxHelper() {
     if (boundingBoxHelper) {
         disposeHelper(boundingBoxHelper);
@@ -721,7 +780,7 @@ function updateBoundingBoxHelper() {
     if (toggle && toggle.checked && currentModel) {
         boundingBoxHelper = new THREE.Box3Helper(
             new THREE.Box3().setFromObject(currentModel),
-            0xe4e4e7
+            new THREE.Color(viewerBoxColor).getHex()
         );
         scene.add(boundingBoxHelper);
     }
@@ -1419,7 +1478,11 @@ if (new URLSearchParams(location.search).has("debug")) {
                 backfaceCulling: backfaceCullingEnabled,
                 boundingBox: Boolean(boundingBoxHelper),
                 highlight: Boolean(highlightHelper),
-                sceneChildren: scene.children.length
+                sceneChildren: scene.children.length,
+                sceneBackground: scene.background ? `#${scene.background.getHexString()}` : null,
+                gridCenter: viewerGridCenter,
+                gridColor: viewerGridColor,
+                gridOpacity: viewerGridOpacity
             }),
             memory: () => ({
                 geometries: renderer.info.memory.geometries,
@@ -1518,7 +1581,10 @@ function selectPreviewObject(rowEl, targetName) {
     if (!target) {
         return;
     }
-    highlightHelper = new THREE.BoxHelper(target, 0xfde047);
+    highlightHelper = new THREE.BoxHelper(
+        target,
+        new THREE.Color(viewerHighlightColor).getHex()
+    );
     scene.add(highlightHelper);
     if (rowEl) rowEl.classList.add("is-selected");
 }
@@ -2777,6 +2843,11 @@ updateViewerDiagnostics();
         document.documentElement.setAttribute("data-theme", valid);
         try { localStorage.setItem(THEME_KEY, valid); } catch { /* session-only */ }
         if (themeSelect) themeSelect.value = valid;
+        const themeColorMeta = document.querySelector('meta[name="theme-color"]');
+        if (themeColorMeta) {
+            themeColorMeta.setAttribute("content", readThemeToken("--aae-bg", "#09090b"));
+        }
+        applySceneTheme();
     }
 
     try {
@@ -2799,7 +2870,8 @@ updateViewerDiagnostics();
         rigVersion: "classic",
         bendAllByDefault: "false",
         autoRigByDefault: "false",
-        exportName: "{username}_{user-id}"
+        exportName: "{username}_{user-id}",
+        accent: ACCENT_DEFAULT
     };
 
     function loadPrefs() {
@@ -2817,6 +2889,31 @@ updateViewerDiagnostics();
         prefs = nextPrefs;
         try { localStorage.setItem(PREF_KEY, JSON.stringify(prefs)); } catch { /* session-only */ }
     }
+
+    // --- Accent color presets ---
+    const accentButtons = document.querySelectorAll(".accent-swatch[data-accent-choice]");
+
+    function applyAccent(accent) {
+        const valid = normalizeAccent(accent);
+        document.documentElement.setAttribute("data-accent", valid);
+        accentButtons.forEach((button) => {
+            const active = button.dataset.accentChoice === valid;
+            button.setAttribute("aria-pressed", String(active));
+            button.classList.toggle("is-active", active);
+        });
+        return valid;
+    }
+
+    prefs = { ...prefs, accent: normalizeAccent(prefs.accent) };
+    applyAccent(prefs.accent);
+
+    accentButtons.forEach((button) => {
+        button.addEventListener("click", () => {
+            const accent = applyAccent(button.dataset.accentChoice);
+            savePrefs({ ...prefs, accent });
+            showToast("success", t("settingsSaved"));
+        });
+    });
 
     if (formatSelect) formatSelect.value = prefs.format;
     if (subdivisionSelect) subdivisionSelect.value = prefs.subdivision;

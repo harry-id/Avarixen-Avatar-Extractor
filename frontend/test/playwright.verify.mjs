@@ -239,9 +239,9 @@ test.describe("frontend refactor verification", () => {
             const themeSelect = page.locator("#settingsTheme");
             const body = page.locator("body");
 
-            // Default dark (Obsidian): #09090b bg, #fafafa text
+            // Default dark (Obsidian): #09090b bg, #e4e4e7 text
             await expect(body).toHaveCSS("background-color", /rgb\(9, 9, 11\)/);
-            await expect(body).toHaveCSS("color", /rgb\(250, 250, 250\)/);
+            await expect(body).toHaveCSS("color", /rgb\(228, 228, 231\)/);
 
             // Switch to light (Daylight): #f4f4f5 bg, #18181b text
             await themeSelect.selectOption("light");
@@ -1006,3 +1006,229 @@ test.describe("batch 4 regressions", () => {
         await expect(backdrop).toBeHidden();
     }, 30000);
 });
+
+// ---- Batch 5 regression coverage: mobile account card, themes, accents ----
+
+function parseRgb(color) {
+    const match = String(color).match(/rgba?\(([^)]+)\)/);
+    if (!match) {
+        throw new Error(`unsupported color format: ${color}`);
+    }
+    const parts = match[1].split(",").map((part) => Number(part.trim()));
+    return parts.slice(0, 3);
+}
+
+function relativeLuminance(rgb) {
+    const [r, g, b] = rgb.map((channel) => {
+        const value = channel / 255;
+        return value <= 0.03928 ? value / 12.92 : Math.pow((value + 0.055) / 1.055, 2.4);
+    });
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function contrastRatio(foreground, background) {
+    const a = relativeLuminance(parseRgb(foreground));
+    const b = relativeLuminance(parseRgb(background));
+    const light = Math.max(a, b);
+    const dark = Math.min(a, b);
+    return (light + 0.05) / (dark + 0.05);
+}
+
+test.describe("batch 5 regressions", () => {
+    test("all three themes apply coherent surface palettes, contrast, and color-scheme", async ({ page }) => {
+        await page.goto(`${BASE}/?debug=1`, { waitUntil: "domcontentloaded" });
+        await dismissChangelog(page);
+        await page.locator('button.nav-item[data-view="settings"]').click();
+
+        const themeSelect = page.locator("#settingsTheme");
+        const expected = {
+            dark: {
+                bodyBg: "rgb(9, 9, 11)",
+                panel: "rgb(17, 17, 20)",
+                sidebar: "rgb(17, 17, 20)",
+                explorer: "rgb(17, 17, 20)",
+                inputBg: "rgb(24, 24, 27)",
+                footerBorder: "rgb(39, 39, 42)",
+                modal: "rgb(17, 17, 20)",
+                debugBg: "rgba(9, 9, 11, 0.96)",
+                colorScheme: "dark",
+                text: "rgb(228, 228, 231)",
+                muted: "rgb(161, 161, 170)",
+                sceneBackground: "#09090b",
+                gridCenter: "#3f3f46",
+                gridColor: "#27272a"
+            },
+            light: {
+                bodyBg: "rgb(244, 244, 245)",
+                panel: "rgb(255, 255, 255)",
+                sidebar: "rgb(255, 255, 255)",
+                explorer: "rgb(255, 255, 255)",
+                inputBg: "rgb(255, 255, 255)",
+                footerBorder: "rgb(212, 212, 216)",
+                modal: "rgb(255, 255, 255)",
+                debugBg: "rgba(255, 255, 255, 0.97)",
+                colorScheme: "light",
+                text: "rgb(24, 24, 27)",
+                muted: "rgb(82, 82, 91)",
+                sceneBackground: "#0f172a",
+                gridCenter: "#64748b",
+                gridColor: "#334155"
+            },
+            blue: {
+                bodyBg: "rgb(11, 18, 32)",
+                panel: "rgb(16, 26, 46)",
+                sidebar: "rgb(16, 26, 46)",
+                explorer: "rgb(16, 26, 46)",
+                inputBg: "rgb(22, 35, 60)",
+                footerBorder: "rgb(35, 53, 84)",
+                modal: "rgb(16, 26, 46)",
+                debugBg: "rgba(11, 18, 32, 0.97)",
+                colorScheme: "dark",
+                text: "rgb(226, 232, 240)",
+                muted: "rgb(148, 163, 184)",
+                sceneBackground: "#0b1220",
+                gridCenter: "#35527c",
+                gridColor: "#1e3354"
+            }
+        };
+
+        for (const [theme, palette] of Object.entries(expected)) {
+            await themeSelect.selectOption(theme);
+            await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+
+            const styles = await page.evaluate(() => {
+                const css = (selector, prop) => getComputedStyle(document.querySelector(selector))[prop];
+                return {
+                    htmlColorScheme: getComputedStyle(document.documentElement).colorScheme,
+                    bodyBg: css("body", "backgroundColor"),
+                    bodyColor: css("body", "color"),
+                    sidebarBg: css("#sidebar", "backgroundColor"),
+                    sidebarColor: css("#sidebar", "color"),
+                    settingsTileBg: css(".settings-tile", "backgroundColor"),
+                    settingsTileColor: css(".settings-tile .tile-label", "color"),
+                    explorerBg: css("#explorer", "backgroundColor"),
+                    explorerText: css("#explorer .explorer-header", "color"),
+                    inputBg: css("#settingsPreferredFormat", "backgroundColor"),
+                    inputColor: css("#settingsPreferredFormat", "color"),
+                    footerBorder: css("footer", "borderTopColor"),
+                    modalBg: css(".modal-card", "backgroundColor"),
+                    modalText: css(".modal-card h2", "color"),
+                    debugBg: css("#viewerSidebar", "backgroundColor"),
+                    debugText: css("#viewerSidebar .viewer-sidebar-row", "color"),
+                    debugState: window.__AAE_DEBUG__ ? window.__AAE_DEBUG__.state() : null
+                };
+            });
+
+            expect(styles.htmlColorScheme).toBe(palette.colorScheme);
+            expect(styles.bodyBg).toBe(palette.bodyBg);
+            expect(styles.bodyColor).toBe(palette.text);
+            expect(styles.sidebarBg).toBe(palette.sidebar);
+            expect(styles.settingsTileBg).toBe(palette.panel);
+            expect(styles.explorerBg).toBe(palette.explorer);
+            expect(styles.inputBg).toBe(palette.inputBg);
+            expect(styles.footerBorder).toBe(palette.footerBorder);
+            expect(styles.modalBg).toBe(palette.modal);
+            expect(styles.debugBg).toBe(palette.debugBg);
+            expect(styles.debugState.sceneBackground).toBe(palette.sceneBackground);
+            expect(styles.debugState.gridCenter).toBe(palette.gridCenter);
+            expect(styles.debugState.gridColor).toBe(palette.gridColor);
+
+            expect(contrastRatio(styles.bodyColor, styles.bodyBg)).toBeGreaterThanOrEqual(4.5);
+            expect(contrastRatio(styles.settingsTileColor, styles.settingsTileBg)).toBeGreaterThanOrEqual(4.5);
+            expect(contrastRatio(styles.sidebarColor, styles.sidebarBg)).toBeGreaterThanOrEqual(4.5);
+            expect(contrastRatio(styles.explorerText, styles.explorerBg)).toBeGreaterThanOrEqual(4.5);
+            expect(contrastRatio(styles.inputColor, styles.inputBg)).toBeGreaterThanOrEqual(4.5);
+            expect(contrastRatio(styles.modalText, styles.modalBg)).toBeGreaterThanOrEqual(4.5);
+            expect(contrastRatio(styles.debugText, styles.debugBg)).toBeGreaterThanOrEqual(4.5);
+
+            if (theme !== "dark") {
+                const staleNeutral = new Set(["rgb(17, 17, 20)", "rgb(9, 9, 11)", "rgb(24, 24, 27)"]);
+                for (const surface of [
+                    styles.sidebarBg,
+                    styles.settingsTileBg,
+                    styles.explorerBg,
+                    styles.inputBg,
+                    styles.modalBg
+                ]) {
+                    expect(staleNeutral.has(surface)).toBe(false);
+                }
+            }
+        }
+    }, 45000);
+
+    test("accent presets update tokens and controls, persist across reload, and keep CSP clean", async ({ page }) => {
+        await installMockApi(page);
+        await page.addInitScript(() => {
+            window.__cspViolations = [];
+            document.addEventListener("securitypolicyviolation", (event) => {
+                window.__cspViolations.push({
+                    directive: event.violatedDirective,
+                    blockedURI: event.blockedURI
+                });
+            });
+        });
+        const consoleErrors = [];
+        page.on("console", (msg) => {
+            if (msg.type() === "error" && !isApiError(msg.text())) {
+                consoleErrors.push(msg.text());
+            }
+        });
+
+        await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        await dismissChangelog(page);
+        await page.locator('button.nav-item[data-view="settings"]').click();
+
+        const violetButton = page.locator('.accent-swatch[data-accent-choice="violet"]');
+        await expect(violetButton).toHaveAttribute("aria-pressed", "false");
+        await expect(violetButton).toHaveAttribute("aria-label", "Violet");
+        await violetButton.click();
+        await expect(page.locator("html")).toHaveAttribute("data-accent", "violet");
+        await expect(violetButton).toHaveAttribute("aria-pressed", "true");
+
+        const darkState = await page.evaluate(() => {
+            const checkbox = document.querySelector("#settingsAutoRigByDefault");
+            checkbox.checked = true;
+            const rootStyle = getComputedStyle(document.documentElement);
+            const activeNav = document.querySelector(".nav-item.is-active");
+            return {
+                accent: rootStyle.getPropertyValue("--accent").trim(),
+                accentContrast: rootStyle.getPropertyValue("--accent-contrast").trim(),
+                checkboxBg: getComputedStyle(checkbox).backgroundColor,
+                checkboxBorder: getComputedStyle(checkbox).borderColor,
+                activeBorder: getComputedStyle(activeNav).borderColor,
+                activeShadow: getComputedStyle(activeNav).boxShadow,
+                prefs: JSON.parse(localStorage.getItem("aae_prefs") || "{}")
+            };
+        });
+        expect(darkState.accent).toBe("#a78bfa");
+        expect(darkState.accentContrast).toBe("#1a1030");
+        expect(darkState.checkboxBg).toBe("rgb(167, 139, 250)");
+        expect(darkState.checkboxBorder).toBe("rgb(167, 139, 250)");
+        expect(darkState.activeShadow).toContain("rgb(167, 139, 250)");
+        expect(darkState.prefs.accent).toBe("violet");
+
+        // Switching to Daylight automatically selects the darker violet ink.
+        await page.locator("#settingsTheme").selectOption("light");
+        await expect.poll(() => page.evaluate(() =>
+            getComputedStyle(document.documentElement).getPropertyValue("--accent").trim()
+        )).toBe("#7c3aed");
+        expect(await page.evaluate(() =>
+            getComputedStyle(document.querySelector("#settingsAutoRigByDefault")).backgroundColor
+        )).toBe("rgb(124, 58, 237)");
+
+        // Both theme and accent persist across a reload.
+        await page.reload({ waitUntil: "domcontentloaded" });
+        await expect(page.locator("html")).toHaveAttribute("data-accent", "violet");
+        await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+        await expect.poll(() => page.evaluate(() =>
+            getComputedStyle(document.documentElement).getPropertyValue("--accent").trim()
+        )).toBe("#7c3aed");
+        await page.locator('button.nav-item[data-view="settings"]').click();
+        await expect(page.locator('.accent-swatch[data-accent-choice="violet"]')).toHaveAttribute("aria-pressed", "true");
+
+        await page.waitForTimeout(400);
+        expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
+        expect(consoleErrors).toEqual([]);
+    }, 45000);
+});
+
