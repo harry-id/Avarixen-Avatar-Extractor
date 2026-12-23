@@ -62,6 +62,44 @@ function sanitizeGroupName(value) {
     return cleaned || "Avatar";
 }
 
+const LOCKED_FILENAME_EXTENSIONS = [".obj", ".glb", ".gltf", ".fbx", ".zip"];
+
+/**
+ * Sanitize a caller-supplied download filename stem. Strips path separators,
+ * header-unsafe characters, control characters, and trailing locked extensions.
+ * Returns an empty string when nothing usable remains.
+ */
+function sanitizeDownloadStem(value) {
+    const raw = typeof value === "string" ? value.trim() : "";
+    if (!raw) {
+        return "";
+    }
+
+    let cleaned = raw
+        .replace(/[\\/:*?"<>|\r\n\x00-\x1f]/g, "_")
+        .trim()
+        .replace(/[. ]+$/g, "");
+
+    let stripped = true;
+    while (stripped) {
+        stripped = false;
+        for (const ext of LOCKED_FILENAME_EXTENSIONS) {
+            if (cleaned.toLowerCase().endsWith(ext)) {
+                cleaned = cleaned.slice(0, -ext.length).replace(/[. ]+$/g, "");
+                stripped = true;
+                break;
+            }
+        }
+    }
+
+    cleaned = cleaned.slice(0, 100).replace(/[. ]+$/g, "");
+    return cleaned;
+}
+
+function resolveDownloadStem(name, userId) {
+    return sanitizeDownloadStem(name) || String(userId);
+}
+
 function streamZip(res, zip, filename) {
     res.setHeader("Content-Type", "application/zip");
     res.setHeader(
@@ -141,33 +179,35 @@ function getPool(options = {}) {
 }
 
 // Send a worker conversion result using the same response shapes as before.
-async function sendConversionResult(res, result, userId, assetDir, separate) {
+async function sendConversionResult(res, result, userId, assetDir, separate, downloadStem = String(userId)) {
+    const stem = downloadStem || String(userId);
+
     if (result.kind === "glb") {
         res.setHeader("Content-Type", "model/gltf-binary");
-        res.setHeader("Content-Disposition", `attachment; filename="${userId}.glb"`);
+        res.setHeader("Content-Disposition", `attachment; filename="${stem}.glb"`);
         return res.send(Buffer.from(result.data));
     }
 
     if (result.kind === "gltf") {
         res.setHeader("Content-Type", "model/gltf+json");
-        res.setHeader("Content-Disposition", `attachment; filename="${userId}.gltf"`);
+        res.setHeader("Content-Disposition", `attachment; filename="${stem}.gltf"`);
         return res.send(result.text);
     }
 
     if (result.kind === "gltf-separate") {
         const zip = new JSZip();
         for (const file of result.files) {
-            const zipName = file.name === "model.gltf" ? `${userId}.gltf` : file.name;
+            const zipName = file.name === "model.gltf" ? `${stem}.gltf` : file.name;
             zip.file(zipName, Buffer.from(file.data));
         }
-        return streamZip(res, zip, `${userId}.zip`);
+        return streamZip(res, zip, `${stem}.zip`);
     }
 
     // fbx
     const fbx = Buffer.from(result.data);
     if (separate) {
         const zip = new JSZip();
-        zip.file(`${userId}.fbx`, fbx);
+        zip.file(`${stem}.fbx`, fbx);
         const entries = await fs.readdir(assetDir);
         for (const entry of entries) {
             if (!/^texture\d+\.png$/i.test(entry)) {
@@ -175,11 +215,11 @@ async function sendConversionResult(res, result, userId, assetDir, separate) {
             }
             zip.file(entry, await fs.readFile(path.join(assetDir, entry)));
         }
-        return streamZip(res, zip, `${userId}.zip`);
+        return streamZip(res, zip, `${stem}.zip`);
     }
 
     res.setHeader("Content-Type", "application/octet-stream");
-    res.setHeader("Content-Disposition", `attachment; filename="${userId}.fbx"`);
+    res.setHeader("Content-Disposition", `attachment; filename="${stem}.fbx"`);
     return res.send(fbx);
 }
 
@@ -325,6 +365,7 @@ module.exports = function (app, options = {}) {
             (parseBool(req.query.separate) || parseBool(req.query.compat));
         const splitParts = true;
         const groupName = sanitizeGroupName(req.query.name);
+        const downloadStem = resolveDownloadStem(req.query.name, userId);
         const subdivision = Math.max(
             0,
             Math.min(4, Number.parseInt(req.query.subdivision, 10) || 0)
@@ -463,7 +504,7 @@ module.exports = function (app, options = {}) {
                 const result = await profile.run("worker_convert", () =>
                     pool.run(job, { signal: ac.signal })
                 );
-                await sendConversionResult(res, result, userId, assetDir, separate);
+                await sendConversionResult(res, result, userId, assetDir, separate, downloadStem);
             } finally {
                 clearTimeout(deadline);
                 res.off("close", onClose);

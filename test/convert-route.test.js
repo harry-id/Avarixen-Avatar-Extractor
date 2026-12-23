@@ -344,6 +344,92 @@ test("GLB export streams a single embedded binary regardless of separate", async
     }
 });
 
+test("?name= controls sanitized download filenames without duplicating user IDs", async () => {
+    await fs.mkdir(USER_DIR, { recursive: true });
+    await fs.writeFile(path.join(USER_DIR, "avatar.obj"), [
+        "g Torso",
+        "v 0 0 0",
+        "v 1 0 0",
+        "v 0 1 0",
+        "f 1 2 3",
+        ""
+    ].join("\n"));
+    await fs.writeFile(path.join(USER_DIR, "avatar.mtl"), "");
+
+    const requestAndDrain = async (url) => {
+        const res = await fetch(url);
+        const header = res.headers.get("content-disposition");
+        const buffer = Buffer.from(await res.arrayBuffer());
+        return { res, header, buffer };
+    };
+
+    try {
+        await withServer(async (base) => {
+            const baseUrl = `${base}/api/roblox/convert/${USER_ID}`;
+            const duplicateName = `harryk4t_${USER_ID}`;
+
+            let result = await requestAndDrain(
+                `${baseUrl}/fbx?name=${encodeURIComponent(duplicateName)}`
+            );
+            assert.equal(result.res.status, 200);
+            assert.equal(result.header, `attachment; filename="${duplicateName}.fbx"`);
+            assert.equal(result.header.includes(`${USER_ID}_${USER_ID}`), false);
+
+            result = await requestAndDrain(`${baseUrl}/fbx?name=${USER_ID}`);
+            assert.equal(result.res.status, 200);
+            assert.equal(result.header, `attachment; filename="${USER_ID}.fbx"`);
+
+            result = await requestAndDrain(`${baseUrl}/fbx`);
+            assert.equal(result.res.status, 200);
+            assert.equal(result.header, `attachment; filename="${USER_ID}.fbx"`);
+
+            result = await requestAndDrain(`${baseUrl}/fbx?name=`);
+            assert.equal(result.res.status, 200);
+            assert.equal(result.header, `attachment; filename="${USER_ID}.fbx"`);
+
+            result = await requestAndDrain(
+                `${baseUrl}/fbx?name=${encodeURIComponent("harryk4t_2026-12-23")}`
+            );
+            assert.equal(result.res.status, 200);
+            assert.equal(result.header, 'attachment; filename="harryk4t_2026-12-23.fbx"');
+
+            result = await requestAndDrain(`${baseUrl}/fbx?name=myavatar.fbx`);
+            assert.equal(result.res.status, 200);
+            assert.equal(result.header, 'attachment; filename="myavatar.fbx"');
+
+            result = await requestAndDrain(
+                `${baseUrl}/fbx?name=${encodeURIComponent('../../evil"name')}`
+            );
+            assert.equal(result.res.status, 200);
+            assert.equal(result.header, 'attachment; filename=".._.._evil_name.fbx"');
+
+            const separate = await requestAndDrain(
+                `${baseUrl}/fbx?separate=1&name=${encodeURIComponent(duplicateName)}`
+            );
+            assert.equal(separate.res.status, 200);
+            assert.equal(separate.header, `attachment; filename="${duplicateName}.zip"`);
+            const fbxZip = await JSZip.loadAsync(separate.buffer);
+            assert.deepEqual(Object.keys(fbxZip.files), [`${duplicateName}.fbx`]);
+
+            const glb = await requestAndDrain(
+                `${baseUrl}/glb?name=${encodeURIComponent(duplicateName)}`
+            );
+            assert.equal(glb.res.status, 200);
+            assert.equal(glb.header, `attachment; filename="${duplicateName}.glb"`);
+
+            const gltf = await requestAndDrain(
+                `${baseUrl}/gltf?separate=1&name=${encodeURIComponent(duplicateName)}`
+            );
+            assert.equal(gltf.res.status, 200);
+            assert.equal(gltf.header, `attachment; filename="${duplicateName}.zip"`);
+            const gltfZip = await JSZip.loadAsync(gltf.buffer);
+            assert.ok(gltfZip.file(`${duplicateName}.gltf`));
+        });
+    } finally {
+        await fs.rm(USER_DIR, { recursive: true, force: true });
+    }
+});
+
 test("FBX separate export streams a ZIP containing the FBX and textures", async () => {
     await fs.mkdir(USER_DIR, { recursive: true });
     await fs.writeFile(path.join(USER_DIR, "avatar.obj"), [

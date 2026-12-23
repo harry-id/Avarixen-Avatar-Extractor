@@ -512,6 +512,10 @@ app.use("/api/roblox", (req, res, next) => {
     });
 });
 
+// Aggregated public profile lookup. Mounted after the rate limiter and the
+// worker/IP guard above so both cover /api/roblox/profile/:userId automatically.
+require("./user-profile")(app, { fetchWithTimeout });
+
 function getApiKey() {
     const apiKey = process.env.ROBLOX_API_KEY;
     if (!apiKey || apiKey === "your_roblox_api_key_here") {
