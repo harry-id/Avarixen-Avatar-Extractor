@@ -37,16 +37,27 @@ function getFreePort() {
     });
 }
 
-async function waitForHealth(port, timeoutMs = 20000) {
+function sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitForHealth(port, { child, exited, timeoutMs = 20000 } = {}) {
     const t0 = Date.now();
     while (Date.now() - t0 < timeoutMs) {
+        if (!child || child.exitCode !== null || child.signalCode !== null) {
+            return false;
+        }
         try {
             const r = await fetch(`http://127.0.0.1:${port}/api/health`);
             if (r.status === 200) return true;
         } catch {
             // not up yet
         }
-        await new Promise((r) => setTimeout(r, 100));
+        const outcome = await Promise.race([
+            sleep(100).then(() => "tick"),
+            exited ? exited.then(() => "exit") : new Promise(() => {})
+        ]);
+        if (outcome === "exit") return false;
     }
     return false;
 }
@@ -68,17 +79,44 @@ async function withGuardServer(run, envOverrides = {}) {
         stdio: ["ignore", "pipe", "pipe"]
     });
 
+    let stdout = "";
+    let stderr = "";
+    let exitInfo = null;
+    child.stdout.on("data", (chunk) => { stdout += chunk.toString(); });
+    child.stderr.on("data", (chunk) => { stderr += chunk.toString(); });
+    const exited = new Promise((resolve) => {
+        child.once("exit", (code, signal) => {
+            exitInfo = { code, signal, error: null };
+            resolve();
+        });
+        child.once("error", (error) => {
+            exitInfo = { code: null, signal: null, error };
+            resolve();
+        });
+    });
+
     try {
-        assert.ok(
-            await waitForHealth(port),
-            `server did not become healthy`
-        );
+        const healthy = await waitForHealth(port, { child, exited });
+        if (!healthy) {
+            const exitSummary = exitInfo
+                ? `exit code ${exitInfo.code ?? "null"}` +
+                    (exitInfo.signal ? `, signal ${exitInfo.signal}` : "") +
+                    (exitInfo.error ? `, spawn error ${exitInfo.error.message}` : "")
+                : "exit code: none (process still running)";
+            const stderrSnippet = stderr.trim().slice(-800) || "(empty)";
+            const stdoutSnippet = stdout.trim().slice(-400) || "(empty)";
+            assert.fail(
+                `server did not become healthy (${exitSummary}); stderr: ${stderrSnippet}; stdout: ${stdoutSnippet}`
+            );
+        }
         await run(`http://127.0.0.1:${port}`);
     } finally {
-        try {
-            child.kill("SIGTERM");
-        } catch {
-            // already exited
+        if (child.exitCode === null && child.signalCode === null) {
+            try {
+                child.kill("SIGTERM");
+            } catch {
+                // already exited
+            }
         }
         child.unref();
     }

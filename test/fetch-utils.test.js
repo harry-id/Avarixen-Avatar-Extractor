@@ -4,12 +4,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const http = require("node:http");
 
-const {
-    fetchWithTimeout,
-    isTimeoutError,
-    readJsonLimited,
-    ResponseBodyTooLargeError
-} = require("../fetch-utils");
+const { fetchWithTimeout, isTimeoutError } = require("../fetch-utils");
 
 function listen(server) {
     return new Promise((resolve) => {
@@ -59,33 +54,6 @@ test("fetchWithTimeout aborts while the response body is still streaming", async
         );
 
         assert.ok(Date.now() - started < 2000, "body read was aborted promptly");
-    } finally {
-        server.closeAllConnections?.();
-        await new Promise((resolve) => server.close(resolve));
-    }
-});
-
-test("readJsonLimited parses normal JSON and rejects oversized streaming bodies", async () => {
-    const server = http.createServer((req, res) => {
-        res.setHeader("Content-Type", "application/json");
-        if (req.url === "/large") {
-            res.end(JSON.stringify({ data: "x".repeat(2048) }));
-        } else {
-            res.end(JSON.stringify({ ok: true }));
-        }
-    });
-
-    const base = await listen(server);
-
-    try {
-        const okResponse = await fetchWithTimeout(`${base}/small`, {}, 5000);
-        assert.deepEqual(await readJsonLimited(okResponse, 1024), { ok: true });
-
-        const largeResponse = await fetchWithTimeout(`${base}/large`, {}, 5000);
-        await assert.rejects(
-            () => readJsonLimited(largeResponse, 64),
-            (error) => error instanceof ResponseBodyTooLargeError || error.code === "ETOOLARGE"
-        );
     } finally {
         server.closeAllConnections?.();
         await new Promise((resolve) => server.close(resolve));

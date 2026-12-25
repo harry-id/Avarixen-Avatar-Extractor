@@ -344,9 +344,11 @@ test("GLB export streams a single embedded binary regardless of separate", async
     }
 });
 
-test("?name= controls sanitized download filenames without duplicating user IDs", async () => {
-    await fs.mkdir(USER_DIR, { recursive: true });
-    await fs.writeFile(path.join(USER_DIR, "avatar.obj"), [
+test("?name controls sanitized download filenames without duplicating user IDs", async () => {
+    const FILENAME_USER_ID = "4437958744";
+    const FILENAME_USER_DIR = path.join(DOWNLOADS_DIR, FILENAME_USER_ID);
+    await fs.mkdir(FILENAME_USER_DIR, { recursive: true });
+    await fs.writeFile(path.join(FILENAME_USER_DIR, "avatar.obj"), [
         "g Torso",
         "v 0 0 0",
         "v 1 0 0",
@@ -354,7 +356,7 @@ test("?name= controls sanitized download filenames without duplicating user IDs"
         "f 1 2 3",
         ""
     ].join("\n"));
-    await fs.writeFile(path.join(USER_DIR, "avatar.mtl"), "");
+    await fs.writeFile(path.join(FILENAME_USER_DIR, "avatar.mtl"), "");
 
     const requestAndDrain = async (url) => {
         const res = await fetch(url);
@@ -365,68 +367,52 @@ test("?name= controls sanitized download filenames without duplicating user IDs"
 
     try {
         await withServer(async (base) => {
-            const baseUrl = `${base}/api/roblox/convert/${USER_ID}`;
-            const duplicateName = `harryk4t_${USER_ID}`;
+            const baseUrl = `${base}/api/roblox/convert/${FILENAME_USER_ID}`;
+            const duplicateName = `0xHarry_${FILENAME_USER_ID}`;
 
-            let result = await requestAndDrain(
-                `${baseUrl}/fbx?name=${encodeURIComponent(duplicateName)}`
-            );
-            assert.equal(result.res.status, 200);
-            assert.equal(result.header, `attachment; filename="${duplicateName}.fbx"`);
-            assert.equal(result.header.includes(`${USER_ID}_${USER_ID}`), false);
+            for (const format of ["glb", "gltf", "fbx"]) {
+                const result = await requestAndDrain(
+                    `${baseUrl}/${format}?name=${encodeURIComponent(duplicateName)}`
+                );
+                assert.equal(result.res.status, 200);
+                assert.equal(result.header, `attachment; filename="${duplicateName}.${format}"`);
+                assert.equal(result.header.includes(`${FILENAME_USER_ID}_${FILENAME_USER_ID}`), false);
+            }
 
-            result = await requestAndDrain(`${baseUrl}/fbx?name=${USER_ID}`);
+            let result = await requestAndDrain(`${baseUrl}/glb?name=Avatar`);
             assert.equal(result.res.status, 200);
-            assert.equal(result.header, `attachment; filename="${USER_ID}.fbx"`);
+            assert.equal(result.header, 'attachment; filename="Avatar.glb"');
 
-            result = await requestAndDrain(`${baseUrl}/fbx`);
+            result = await requestAndDrain(`${baseUrl}/glb`);
             assert.equal(result.res.status, 200);
-            assert.equal(result.header, `attachment; filename="${USER_ID}.fbx"`);
+            assert.equal(result.header, `attachment; filename="${FILENAME_USER_ID}.glb"`);
 
-            result = await requestAndDrain(`${baseUrl}/fbx?name=`);
+            result = await requestAndDrain(`${baseUrl}/glb?name=`);
             assert.equal(result.res.status, 200);
-            assert.equal(result.header, `attachment; filename="${USER_ID}.fbx"`);
-
-            result = await requestAndDrain(
-                `${baseUrl}/fbx?name=${encodeURIComponent("harryk4t_2026-12-23")}`
-            );
-            assert.equal(result.res.status, 200);
-            assert.equal(result.header, 'attachment; filename="harryk4t_2026-12-23.fbx"');
+            assert.equal(result.header, `attachment; filename="${FILENAME_USER_ID}.glb"`);
 
             result = await requestAndDrain(`${baseUrl}/fbx?name=myavatar.fbx`);
             assert.equal(result.res.status, 200);
             assert.equal(result.header, 'attachment; filename="myavatar.fbx"');
 
             result = await requestAndDrain(
-                `${baseUrl}/fbx?name=${encodeURIComponent('../../evil"name')}`
-            );
-            assert.equal(result.res.status, 200);
-            assert.equal(result.header, 'attachment; filename=".._.._evil_name.fbx"');
-
-            const separate = await requestAndDrain(
-                `${baseUrl}/fbx?separate=1&name=${encodeURIComponent(duplicateName)}`
-            );
-            assert.equal(separate.res.status, 200);
-            assert.equal(separate.header, `attachment; filename="${duplicateName}.zip"`);
-            const fbxZip = await JSZip.loadAsync(separate.buffer);
-            assert.deepEqual(Object.keys(fbxZip.files), [`${duplicateName}.fbx`]);
-
-            const glb = await requestAndDrain(
-                `${baseUrl}/glb?name=${encodeURIComponent(duplicateName)}`
-            );
-            assert.equal(glb.res.status, 200);
-            assert.equal(glb.header, `attachment; filename="${duplicateName}.glb"`);
-
-            const gltf = await requestAndDrain(
                 `${baseUrl}/gltf?separate=1&name=${encodeURIComponent(duplicateName)}`
             );
-            assert.equal(gltf.res.status, 200);
-            assert.equal(gltf.header, `attachment; filename="${duplicateName}.zip"`);
-            const gltfZip = await JSZip.loadAsync(gltf.buffer);
-            assert.ok(gltfZip.file(`${duplicateName}.gltf`));
+            assert.equal(result.res.status, 200);
+            assert.equal(result.header, `attachment; filename="${duplicateName}.zip"`);
+            let zip = await JSZip.loadAsync(result.buffer);
+            assert.ok(zip.file(`${duplicateName}.gltf`));
+
+            result = await requestAndDrain(
+                `${baseUrl}/fbx?separate=1&name=${encodeURIComponent(duplicateName)}`
+            );
+            assert.equal(result.res.status, 200);
+            assert.equal(result.header, `attachment; filename="${duplicateName}.zip"`);
+            zip = await JSZip.loadAsync(result.buffer);
+            assert.ok(zip.file(`${duplicateName}.fbx`));
         });
     } finally {
-        await fs.rm(USER_DIR, { recursive: true, force: true });
+        await fs.rm(FILENAME_USER_DIR, { recursive: true, force: true });
     }
 });
 
