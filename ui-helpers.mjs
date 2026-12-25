@@ -6,6 +6,45 @@
 // Changelog modal version marker kept for compatibility.
 export const APP_CHANGELOG_VERSION = "frontend-redesign-1";
 
+// Theme presets (persisted inside aae_prefs.theme, with a legacy aae_theme
+// fallback read). Anything unknown falls back to Obsidian/dark.
+export const THEME_DEFAULT = "dark";
+export const THEME_PRESETS = ["dark", "light", "blue"];
+
+export function normalizeTheme(value) {
+    const raw = typeof value === "string" ? value.trim().toLowerCase() : "";
+    return THEME_PRESETS.includes(raw) ? raw : THEME_DEFAULT;
+}
+
+export function loadStoredTheme(storage) {
+    const read = (key) => {
+        try {
+            return storage && typeof storage.getItem === "function"
+                ? storage.getItem(key)
+                : null;
+        } catch {
+            return null;
+        }
+    };
+
+    const prefsRaw = read("aae_prefs");
+    if (prefsRaw) {
+        try {
+            const parsed = JSON.parse(prefsRaw);
+            const rawTheme = parsed && typeof parsed.theme === "string"
+                ? parsed.theme.trim().toLowerCase()
+                : "";
+            if (THEME_PRESETS.includes(rawTheme)) {
+                return rawTheme;
+            }
+        } catch {
+            // Malformed prefs fall through to the legacy key.
+        }
+    }
+
+    return normalizeTheme(read("aae_theme"));
+}
+
 // Accent color presets (persisted inside aae_prefs). "neutral" is accepted as
 // an alias for the mono preset; anything unknown falls back to blue.
 export const ACCENT_DEFAULT = "blue";

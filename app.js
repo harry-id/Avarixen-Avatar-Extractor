@@ -15,6 +15,8 @@ import { OBJLoader } from
 
 import { FORMAT_OPTION_SUPPORT } from "./format-support.mjs";
 import {
+    DEFAULT_FILENAME_TEMPLATE,
+    normalizeFilenameTemplate,
     snapshotExportIdentity,
     resolveExportFileStem,
     resolveExportDownloadName,
@@ -27,6 +29,10 @@ import {
     resolveApiBaseUrl,
     normalizeAccent,
     ACCENT_DEFAULT,
+    THEME_DEFAULT,
+    THEME_PRESETS,
+    normalizeTheme,
+    loadStoredTheme,
     cameraPositionForPreset,
     escapeHTML,
     explorerNode,
@@ -2713,8 +2719,8 @@ async function downloadConverted(format) {
     const blob = await response.blob();
     const objUrl = URL.createObjectURL(blob);
 
-    // Download filename uses the resolved template stem: {username}_{user_id}.{ext}
-    // (or the custom export name from Preferences when provided).
+    // Download filename uses the resolved template stem directly:
+    // {username}_{userId}.{ext} (or the custom export name when provided).
     // Separate mode returns a ZIP instead of a bare model file.
     let ext = format;
     if (contentType.includes("zip")) ext = "zip";
@@ -2926,59 +2932,70 @@ updateViewerDiagnostics();
     const bendAllCheckbox = document.getElementById("settingsBendAllByDefault");
     const autoRigCheckbox = document.getElementById("settingsAutoRigByDefault");
     const exportNameInput = document.getElementById("settingsExportName");
+    const filenamePreviewEl = document.getElementById("settingsFilenamePreview");
     const extPill = document.getElementById("settingsExtPill");
     const apiBaseInput = document.getElementById("settingsApiBaseUrl");
     const applyApiBtn = document.getElementById("applyApiBaseUrl");
     const unsetApiBtn = document.getElementById("unsetApiBaseUrl");
 
-    // --- Theme ---
-    const THEME_KEY = "aae_theme";
-    const THEME_DEFAULT = "dark";
-    const THEMES = { dark: "dark", light: "light", blue: "blue" };
-
-    function applyTheme(theme) {
-        const valid = THEMES[theme] || THEME_DEFAULT;
-        document.documentElement.setAttribute("data-theme", valid);
-        try { localStorage.setItem(THEME_KEY, valid); } catch { /* session-only */ }
-        if (themeSelect) themeSelect.value = valid;
-        const themeColorMeta = document.querySelector('meta[name="theme-color"]');
-        if (themeColorMeta) {
-            themeColorMeta.setAttribute("content", readThemeToken("--aae-bg", "#09090b"));
-        }
-        applySceneTheme();
-    }
-
-    try {
-        const storedTheme = localStorage.getItem(THEME_KEY);
-        applyTheme(storedTheme || THEME_DEFAULT);
-    } catch {
-        applyTheme(THEME_DEFAULT);
-    }
-
-    themeSelect?.addEventListener("change", () => {
-        applyTheme(themeSelect.value);
-        showToast("success", t("settingsSaved"));
-    });
-
-    // --- Preferences: persisted defaults applied to exporter controls ---
+    // --- Preferences (theme, accent, and exporter defaults) ---
     const PREF_KEY = "aae_prefs";
     const PREF_DEFAULTS = {
+        theme: THEME_DEFAULT,
         format: "glb",
         subdivision: "0",
         rigVersion: "classic",
         bendAllByDefault: "false",
         autoRigByDefault: "false",
-        exportName: "{username}_{user-id}",
+        exportName: DEFAULT_FILENAME_TEMPLATE,
         accent: ACCENT_DEFAULT
     };
 
     function loadPrefs() {
+        let raw = null;
         try {
-            const raw = localStorage.getItem(PREF_KEY);
-            return raw ? { ...PREF_DEFAULTS, ...JSON.parse(raw) } : { ...PREF_DEFAULTS };
+            raw = localStorage.getItem(PREF_KEY);
         } catch {
-            return { ...PREF_DEFAULTS };
+            // Storage blocked: use defaults for this session only.
         }
+
+        let parsed = null;
+        if (raw) {
+            try {
+                const value = JSON.parse(raw);
+                if (value && typeof value === "object") {
+                    parsed = value;
+                }
+            } catch {
+                // Malformed prefs are replaced with defaults below.
+            }
+        }
+
+        const merged = { ...PREF_DEFAULTS, ...(parsed || {}) };
+        const storedTheme = parsed && typeof parsed.theme === "string"
+            ? parsed.theme.trim().toLowerCase()
+            : "";
+        const hasValidTheme = THEME_PRESETS.includes(storedTheme);
+        merged.theme = hasValidTheme ? storedTheme : loadStoredTheme(localStorage);
+        merged.accent = normalizeAccent(merged.accent);
+
+        const storedExportName = typeof merged.exportName === "string"
+            ? merged.exportName
+            : PREF_DEFAULTS.exportName;
+        const normalizedExportName = normalizeFilenameTemplate(storedExportName);
+        merged.exportName = normalizedExportName;
+        const exportNameMigrated = normalizedExportName !== storedExportName;
+
+        // Migrate legacy aae_theme, theme-less prefs, and {user-id} templates.
+        if ((!hasValidTheme && (raw !== null || merged.theme !== THEME_DEFAULT)) || exportNameMigrated) {
+            try {
+                localStorage.setItem(PREF_KEY, JSON.stringify(merged));
+            } catch {
+                // Storage blocked: keep the resolved values for this session.
+            }
+        }
+
+        return merged;
     }
 
     let prefs = loadPrefs();
@@ -2987,6 +3004,27 @@ updateViewerDiagnostics();
         prefs = nextPrefs;
         try { localStorage.setItem(PREF_KEY, JSON.stringify(prefs)); } catch { /* session-only */ }
     }
+
+    // --- Theme ---
+    function applyTheme(theme) {
+        const valid = normalizeTheme(theme);
+        document.documentElement.setAttribute("data-theme", valid);
+        if (themeSelect) themeSelect.value = valid;
+        const themeColorMeta = document.querySelector('meta[name="theme-color"]');
+        if (themeColorMeta) {
+            themeColorMeta.setAttribute("content", readThemeToken("--aae-bg", "#09090b"));
+        }
+        applySceneTheme();
+        return valid;
+    }
+
+    applyTheme(prefs.theme);
+
+    themeSelect?.addEventListener("change", () => {
+        const theme = applyTheme(themeSelect.value);
+        savePrefs({ ...prefs, theme });
+        showToast("success", t("settingsSaved"));
+    });
 
     // --- Accent color presets ---
     const accentButtons = document.querySelectorAll(".accent-swatch[data-accent-choice]");
@@ -3074,13 +3112,38 @@ updateViewerDiagnostics();
     });
 
     // --- Custom export filename: locked extension + live preview ---
+    const FILENAME_PREVIEW_IDENTITY = snapshotExportIdentity({
+        userId: "4437958744",
+        username: "0xHarry",
+        displayName: "0xHarry",
+        rigType: "R15"
+    });
+
     function updateExtPill() {
         const format = formatSelect ? formatSelect.value : "glb";
         const extMap = { glb: ".glb", obj: ".obj", gltf: ".gltf", fbx: ".fbx" };
         if (extPill) extPill.textContent = extMap[format] || ".glb";
     }
+
+    function updateFilenamePreview() {
+        if (!filenamePreviewEl) {
+            return;
+        }
+        const format = formatSelect ? formatSelect.value : "glb";
+        const extension = format === "obj" ? "zip" : format;
+        const template = exportNameInput ? exportNameInput.value : "";
+        filenamePreviewEl.textContent = resolveExportDownloadName(FILENAME_PREVIEW_IDENTITY, {
+            customExportName: template,
+            extension
+        });
+    }
+
     updateExtPill();
-    formatSelect?.addEventListener("change", updateExtPill);
+    updateFilenamePreview();
+    formatSelect?.addEventListener("change", () => {
+        updateExtPill();
+        updateFilenamePreview();
+    });
 
     exportNameInput?.addEventListener("input", () => {
         savePrefs({ ...prefs, exportName: exportNameInput.value });
@@ -3092,6 +3155,7 @@ updateViewerDiagnostics();
                 break;
             }
         }
+        updateFilenamePreview();
     });
 
     const applyExportNameBtn = document.getElementById("applyExportName");
@@ -3099,6 +3163,7 @@ updateViewerDiagnostics();
         savePrefs({ ...prefs, exportName: exportNameInput.value });
         const exporterExportName = document.getElementById("exportName");
         if (exporterExportName) exporterExportName.value = exportNameInput.value;
+        updateFilenamePreview();
         showToast("success", t("settingsSaved"));
     });
 

@@ -158,7 +158,7 @@ input[type="text"] {
     border: 1px solid var(--aae-border-strong);
     border-radius: 8px;
     background: var(--aae-panel);
-    color: white;
+    color: var(--text);
     font-size: 15px;
     outline: none;
 }
@@ -1172,6 +1172,7 @@ details.advanced[open] > .advanced-body {
    ======================================================================== */
 :root {
     color-scheme: dark;
+    --text: var(--aae-text);
     --aae-bg: #09090b;
     --aae-panel: #111114;
     --aae-elevated: #18181b;
@@ -1862,7 +1863,7 @@ button:not(.nav-item):not(.icon-button):hover { background: var(--aae-button-hov
     cursor: pointer;
 }
 .changelog-btn:hover { color: var(--aae-text); background: var(--aae-hover); }
-/* Keep footer View Changelog button compact next to v1.3.1-beta */
+/* Keep footer View Changelog button compact next to v1.3.1 */
 #footerChangelogBtn.changelog-btn {
     height: auto;
     min-height: 0;
@@ -2196,6 +2197,15 @@ button:not(.nav-item):not(.icon-button):hover { background: var(--aae-button-hov
     white-space: nowrap;
 }
 
+
+.settings-tile .filename-preview {
+    font-size: 12px;
+    color: var(--aae-text);
+    font-family: ui-monospace, Menlo, monospace;
+    margin: 0;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+}
 
 .settings-tile .tip-line {
     font-size: 11px;
