@@ -7,6 +7,10 @@ import {
     ACCENT_PRESETS,
     normalizeAccent,
     loadStoredAccent,
+    THEME_DEFAULT,
+    THEME_PRESETS,
+    normalizeTheme,
+    loadStoredTheme,
     shouldShowChangelog,
     resolveApiBaseUrl,
     cameraPositionForPreset,
@@ -142,4 +146,59 @@ test("loadStoredAccent reads aae_prefs safely and defaults to blue", () => {
         getItem() { throw new Error("storage blocked"); }
     }), "blue");
     assert.equal(loadStoredAccent(null), "blue");
+});
+
+test("theme presets normalize to curated values and default to dark", () => {
+    assert.equal(THEME_DEFAULT, "dark");
+    assert.deepEqual(THEME_PRESETS, ["dark", "light", "blue"]);
+    for (const preset of THEME_PRESETS) {
+        assert.equal(normalizeTheme(preset), preset);
+    }
+    assert.equal(normalizeTheme("  LIGHT "), "light");
+    assert.equal(normalizeTheme("midnight"), "dark");
+    assert.equal(normalizeTheme(""), "dark");
+    assert.equal(normalizeTheme(null), "dark");
+    assert.equal(normalizeTheme(42), "dark");
+});
+
+test("loadStoredTheme reads aae_prefs first and migrates legacy aae_theme fallback", () => {
+    assert.equal(loadStoredTheme({
+        getItem(key) {
+            assert.equal(key, "aae_prefs");
+            return JSON.stringify({ theme: "light" });
+        }
+    }), "light");
+
+    const seen = [];
+    assert.equal(loadStoredTheme({
+        getItem(key) {
+            seen.push(key);
+            if (key === "aae_prefs") return JSON.stringify({ accent: "violet" });
+            if (key === "aae_theme") return "blue";
+            return null;
+        }
+    }), "blue");
+    assert.deepEqual(seen, ["aae_prefs", "aae_theme"]);
+
+    assert.equal(loadStoredTheme({
+        getItem(key) {
+            if (key === "aae_prefs") return "not-json";
+            if (key === "aae_theme") return "light";
+            return null;
+        }
+    }), "light");
+
+    assert.equal(loadStoredTheme({
+        getItem(key) {
+            if (key === "aae_prefs") return JSON.stringify({ theme: "bogus" });
+            if (key === "aae_theme") return "blue";
+            return null;
+        }
+    }), "blue");
+
+    assert.equal(loadStoredTheme({ getItem() { return null; } }), "dark");
+    assert.equal(loadStoredTheme({
+        getItem() { throw new Error("storage blocked"); }
+    }), "dark");
+    assert.equal(loadStoredTheme(null), "dark");
 });

@@ -158,7 +158,7 @@ input[type="text"] {
     border: 1px solid var(--aae-border-strong);
     border-radius: 8px;
     background: var(--aae-panel);
-    color: white;
+    color: var(--text);
     font-size: 15px;
     outline: none;
 }
@@ -1172,6 +1172,7 @@ details.advanced[open] > .advanced-body {
    ======================================================================== */
 :root {
     color-scheme: dark;
+    --text: var(--aae-text);
     --aae-bg: #09090b;
     --aae-panel: #111114;
     --aae-elevated: #18181b;

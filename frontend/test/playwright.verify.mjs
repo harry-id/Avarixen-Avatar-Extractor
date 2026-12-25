@@ -1191,6 +1191,14 @@ test.describe("batch 5 regressions", () => {
                     modalText: css(".modal-card h2", "color"),
                     debugBg: css("#viewerSidebar", "backgroundColor"),
                     debugText: css("#viewerSidebar .viewer-sidebar-row", "color"),
+                    probeInputColor: (() => {
+                        const probe = document.createElement("input");
+                        probe.type = "text";
+                        document.body.appendChild(probe);
+                        const color = getComputedStyle(probe).color;
+                        probe.remove();
+                        return color;
+                    })(),
                     debugState: window.__AAE_DEBUG__ ? window.__AAE_DEBUG__.state() : null
                 };
             });
@@ -1198,6 +1206,7 @@ test.describe("batch 5 regressions", () => {
             expect(styles.htmlColorScheme).toBe(palette.colorScheme);
             expect(styles.bodyBg).toBe(palette.bodyBg);
             expect(styles.bodyColor).toBe(palette.text);
+            expect(styles.probeInputColor).toBe(palette.text);
             expect(styles.sidebarBg).toBe(palette.sidebar);
             expect(styles.settingsTileBg).toBe(palette.panel);
             expect(styles.explorerBg).toBe(palette.explorer);
@@ -1306,6 +1315,56 @@ test.describe("batch 5 regressions", () => {
         expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
         expect(consoleErrors).toEqual([]);
     }, 45000);
+
+    test("theme persists in aae_prefs and migrates legacy aae_theme fallback", async ({ page }) => {
+        await installMockApi(page);
+        await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        await page.evaluate(() => {
+            localStorage.clear();
+            localStorage.setItem("aae_theme", "blue");
+        });
+        await page.reload({ waitUntil: "domcontentloaded" });
+
+        await expect(page.locator("html")).toHaveAttribute("data-theme", "blue");
+        await expect.poll(() => page.evaluate(() =>
+            JSON.parse(localStorage.getItem("aae_prefs") || "{}").theme
+        )).toBe("blue");
+
+        await dismissChangelog(page);
+        await page.locator('button.nav-item[data-view="settings"]').click();
+        await page.locator("#settingsTheme").selectOption("light");
+        let prefs = await page.evaluate(() => JSON.parse(localStorage.getItem("aae_prefs") || "{}"));
+        expect(prefs.theme).toBe("light");
+        expect(prefs.accent).toBe("blue");
+
+        await page.locator('.accent-swatch[data-accent-choice="amber"]').click();
+        prefs = await page.evaluate(() => JSON.parse(localStorage.getItem("aae_prefs") || "{}"));
+        expect(prefs.theme).toBe("light");
+        expect(prefs.accent).toBe("amber");
+
+        await page.reload({ waitUntil: "domcontentloaded" });
+        await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+        await expect(page.locator("html")).toHaveAttribute("data-accent", "amber");
+    }, 30000);
+
+    test("boots with default theme when localStorage is blocked", async ({ page }) => {
+        const pageErrors = [];
+        page.on("pageerror", (err) => pageErrors.push(err.message));
+        await installMockApi(page);
+        await page.addInitScript(() => {
+            const blocked = () => {
+                throw new DOMException("blocked", "SecurityError");
+            };
+            Storage.prototype.getItem = blocked;
+            Storage.prototype.setItem = blocked;
+            Storage.prototype.removeItem = blocked;
+        });
+
+        await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+        await expect(page.locator("html")).toHaveAttribute("data-accent", "blue");
+        expect(pageErrors).toEqual([]);
+    }, 30000);
 });
 
 // ---- Batch 6 regression coverage: preview textures/lights + split button ----

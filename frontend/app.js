@@ -27,6 +27,10 @@ import {
     resolveApiBaseUrl,
     normalizeAccent,
     ACCENT_DEFAULT,
+    THEME_DEFAULT,
+    THEME_PRESETS,
+    normalizeTheme,
+    loadStoredTheme,
     cameraPositionForPreset,
     escapeHTML,
     explorerNode,
@@ -2931,38 +2935,10 @@ updateViewerDiagnostics();
     const applyApiBtn = document.getElementById("applyApiBaseUrl");
     const unsetApiBtn = document.getElementById("unsetApiBaseUrl");
 
-    // --- Theme ---
-    const THEME_KEY = "aae_theme";
-    const THEME_DEFAULT = "dark";
-    const THEMES = { dark: "dark", light: "light", blue: "blue" };
-
-    function applyTheme(theme) {
-        const valid = THEMES[theme] || THEME_DEFAULT;
-        document.documentElement.setAttribute("data-theme", valid);
-        try { localStorage.setItem(THEME_KEY, valid); } catch { /* session-only */ }
-        if (themeSelect) themeSelect.value = valid;
-        const themeColorMeta = document.querySelector('meta[name="theme-color"]');
-        if (themeColorMeta) {
-            themeColorMeta.setAttribute("content", readThemeToken("--aae-bg", "#09090b"));
-        }
-        applySceneTheme();
-    }
-
-    try {
-        const storedTheme = localStorage.getItem(THEME_KEY);
-        applyTheme(storedTheme || THEME_DEFAULT);
-    } catch {
-        applyTheme(THEME_DEFAULT);
-    }
-
-    themeSelect?.addEventListener("change", () => {
-        applyTheme(themeSelect.value);
-        showToast("success", t("settingsSaved"));
-    });
-
-    // --- Preferences: persisted defaults applied to exporter controls ---
+    // --- Preferences (theme, accent, and exporter defaults) ---
     const PREF_KEY = "aae_prefs";
     const PREF_DEFAULTS = {
+        theme: THEME_DEFAULT,
         format: "glb",
         subdivision: "0",
         rigVersion: "classic",
@@ -2973,12 +2949,43 @@ updateViewerDiagnostics();
     };
 
     function loadPrefs() {
+        let raw = null;
         try {
-            const raw = localStorage.getItem(PREF_KEY);
-            return raw ? { ...PREF_DEFAULTS, ...JSON.parse(raw) } : { ...PREF_DEFAULTS };
+            raw = localStorage.getItem(PREF_KEY);
         } catch {
-            return { ...PREF_DEFAULTS };
+            // Storage blocked: use defaults for this session only.
         }
+
+        let parsed = null;
+        if (raw) {
+            try {
+                const value = JSON.parse(raw);
+                if (value && typeof value === "object") {
+                    parsed = value;
+                }
+            } catch {
+                // Malformed prefs are replaced with defaults below.
+            }
+        }
+
+        const merged = { ...PREF_DEFAULTS, ...(parsed || {}) };
+        const storedTheme = parsed && typeof parsed.theme === "string"
+            ? parsed.theme.trim().toLowerCase()
+            : "";
+        const hasValidTheme = THEME_PRESETS.includes(storedTheme);
+        merged.theme = hasValidTheme ? storedTheme : loadStoredTheme(localStorage);
+        merged.accent = normalizeAccent(merged.accent);
+
+        // Migrate a legacy aae_theme value (or theme-less prefs) into aae_prefs.
+        if (!hasValidTheme && (raw !== null || merged.theme !== THEME_DEFAULT)) {
+            try {
+                localStorage.setItem(PREF_KEY, JSON.stringify(merged));
+            } catch {
+                // Storage blocked: keep the resolved theme for this session.
+            }
+        }
+
+        return merged;
     }
 
     let prefs = loadPrefs();
@@ -2987,6 +2994,27 @@ updateViewerDiagnostics();
         prefs = nextPrefs;
         try { localStorage.setItem(PREF_KEY, JSON.stringify(prefs)); } catch { /* session-only */ }
     }
+
+    // --- Theme ---
+    function applyTheme(theme) {
+        const valid = normalizeTheme(theme);
+        document.documentElement.setAttribute("data-theme", valid);
+        if (themeSelect) themeSelect.value = valid;
+        const themeColorMeta = document.querySelector('meta[name="theme-color"]');
+        if (themeColorMeta) {
+            themeColorMeta.setAttribute("content", readThemeToken("--aae-bg", "#09090b"));
+        }
+        applySceneTheme();
+        return valid;
+    }
+
+    applyTheme(prefs.theme);
+
+    themeSelect?.addEventListener("change", () => {
+        const theme = applyTheme(themeSelect.value);
+        savePrefs({ ...prefs, theme });
+        showToast("success", t("settingsSaved"));
+    });
 
     // --- Accent color presets ---
     const accentButtons = document.querySelectorAll(".accent-swatch[data-accent-choice]");
