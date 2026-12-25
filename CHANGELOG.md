@@ -2,13 +2,22 @@
 
 All notable changes to Avarixen Avatar Extractor are documented here.
 
+## [1.3.1] - 2026-12-26
+
+### Changed
+- Promoted the tested `1.3.1-beta` release to stable `1.3.1` across packages, lockfiles, UI version strings, and API documentation.
+- Unified theme persistence in `aae_prefs.theme` alongside accent presets, with a safe fallback migration from the legacy `aae_theme` key for existing users.
+
+### Fixed
+- Replaced the last hardcoded text-input color with the themed `--text` token so unclassed text inputs follow Obsidian, Daylight, and Midnight without bypassing theme tokens.
+
 ## [1.3.1-beta] - 2026-12-22
 
 ### Added
 - Frontend asset split: inline `<style>` extracted to `frontend/styles.css` and inline `<script type="module">` extracted to `frontend/app.js`, both served by `frontend/server.js` with correct MIME types (`text/css; charset=utf-8` and `text/javascript; charset=utf-8`).
 - Debug drawer diamond icons: canvas-corner toggle uses hollow diamond `◇` (closed) / hidden when open; drawer header uses filled diamond `◆` close button in a normal-flow flex row with `DEBUG` heading — zero overlap.
 - Footer pinned to viewport bottom via flex column (`min-height: 100vh`, `flex: 1 0 auto` content, `footer { margin-top: auto }`) — not `position: fixed`.
-- Sidebar: `Community Assets` always visible with `WIP` badge (Developer Mode gating removed); new `About Website` nav item above Settings with themed cards (what it does, project origin/links, supported formats & rigging modes, version `v1.3.0-beta.3`, beta contact `@furehe`, Roblox disclaimer).
+- Sidebar: `Community Assets` always visible with `WIP` badge (Developer Mode gating removed); new `About Website` nav item above Settings with themed cards (what it does, project origin/links, supported formats & rigging modes, version `v1.3.1`, beta contact `@furehe`, Roblox disclaimer).
 - Settings rebuilt as single-row tiles: Theme (Obsidian/Daylight/Midnight, live + `localStorage`), General (placeholder), Preferences (format, mesh quality, rig version, "Bend accessories" default, custom export filename with locked extension + 6-variable tip), Advanced (Custom API base URL with Apply/Unset, no reload).
 - Client-side filename template expansion in `frontend/naming.mjs` (`expandFilenameTemplate`) resolving `{display}`, `{username}`, `{user-id}`, `{date}`, `{timestamp}`, `{is-rigged}`, with unsafe-char stripping, trailing-extension removal, and `{username}_{user-id}` fallback; resolved stem passed to `buildConversionParams({ name })` with zero backend changes.
 - i18n: English + Indonesian keys for themes, Settings sections/preferences/filename tip, About Website, and diamond button aria-label/title.

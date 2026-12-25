@@ -941,7 +941,7 @@ test.describe("batch 4 regressions", () => {
             await route.fulfill({
                 status: 200,
                 contentType: "application/json",
-                body: JSON.stringify({ status: "online", version: "1.3.1-beta" })
+                body: JSON.stringify({ status: "online", version: "1.3.1" })
             });
         });
         await page.addInitScript(() => {
@@ -951,7 +951,7 @@ test.describe("batch 4 regressions", () => {
 
         await page.goto(BASE, { waitUntil: "domcontentloaded" });
         await expect(page.locator("#toasts .toast")).toContainText(
-            "Pemeriksaan API berhasil (v1.3.1-beta).",
+            "Pemeriksaan API berhasil (v1.3.1).",
             { timeout: 15000 }
         );
     }, 30000);

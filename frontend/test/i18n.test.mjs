@@ -14,7 +14,7 @@ test("indonesian translations are preserved for the id language", () => {
     assert.equal(t("statusWaiting"), "Masukkan username Roblox untuk memuat pratinjau 3D.");
     assert.equal(t("appTitle"), "Avarixen");
     assert.equal(t("apiChecking"), "Memeriksa...");
-    assert.equal(t("toastApiHealthOk", { version: "1.3.1-beta" }), "Pemeriksaan API berhasil (v1.3.1-beta).");
+    assert.equal(t("toastApiHealthOk", { version: "1.3.1" }), "Pemeriksaan API berhasil (v1.3.1).");
     assert.equal(t("toastApiHealthFailed"), "Pemeriksaan API gagal.");
     assert.equal(t("settingsAccent"), "Warna aksen");
     assert.equal(t("accentBlue"), "Biru");
@@ -30,7 +30,7 @@ test("indonesian translations are preserved for the id language", () => {
 test("API health toast strings are localized in English", () => {
     setLang("en");
     assert.equal(t("apiChecking"), "Checking...");
-    assert.equal(t("toastApiHealthOk", { version: "1.3.1-beta" }), "API health check succeeded (v1.3.1-beta).");
+    assert.equal(t("toastApiHealthOk", { version: "1.3.1" }), "API health check succeeded (v1.3.1).");
     assert.equal(t("toastApiHealthFailed"), "API health check failed.");
 });
 
