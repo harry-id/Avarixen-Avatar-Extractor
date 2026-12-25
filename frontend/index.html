@@ -425,11 +425,12 @@
                 </div>
                 <div class="filename-row">
                     <div class="filename-input-wrap">
-                        <input type="text" id="settingsExportName" placeholder="{username}_{user-id}" autocomplete="off" data-i18n-placeholder="settingsCustomFilenamePlaceholder">
+                        <input type="text" id="settingsExportName" placeholder="{username}_{userId}" autocomplete="off" data-i18n-placeholder="settingsCustomFilenamePlaceholder">
                         <span class="extension-pill" id="settingsExtPill">.glb</span>
                         <button type="button" id="applyExportName" class="tile-apply-btn" data-i18n="settingsApiBaseApply">Apply</button>
                     </div>
-                    <p class="tip-line" data-i18n="settingsFilenameTip">Variables: {display} {username} {user-id} {date} {timestamp} {is-rigged} — extension is locked and always appended.</p>
+                    <p class="filename-preview" id="settingsFilenamePreview" aria-live="polite">0xHarry_4437958744.glb</p>
+                    <p class="tip-line" data-i18n="settingsFilenameTip">Variables: {display} {username} {userId} {date} {timestamp} {is-rigged} — extension is locked and always appended.</p>
                 </div>
             </div>
         </div>
@@ -489,7 +490,7 @@
             <ul class="changelog-list">
                 <li data-i18n="changelogItemSplit">Frontend assets split out of index.html: styles.css and app.js served with correct MIME types.</li>
                 <li data-i18n="changelogItemSettings">Settings rebuilt as single-row tiles: Theme (Obsidian/Daylight/Midnight), Preferences (format, mesh quality, rig version, bend-all default, custom filename with locked extension), Advanced API base URL Apply/Unset.</li>
-                <li data-i18n="changelogItemTemplate">Client-side filename template expansion for {display} {username} {user-id} {date} {timestamp} {is-rigged}.</li>
+                <li data-i18n="changelogItemTemplate">Client-side filename template expansion for {display} {username} {userId} {date} {timestamp} {is-rigged}.</li>
                 <li data-i18n="changelogItemAbout">About Website page with project origin, supported formats, rigging modes, and version info.</li>
             </ul>
         </div>

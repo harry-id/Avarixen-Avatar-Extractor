@@ -161,7 +161,7 @@ Download the avatar first (files live in `downloads/<userId>/`).
 - GLB/GLTF/FBX are body-centered with feet at Y=0; FBX uses Blender units (`UnitScaleFactor=100`) and imports upright.
 - No format stores a Blender collection — select the imported parts and press **M → New Collection**.
 - OBJ is normalized on download: centered on X/Z, feet at Y=0, `g` groups mirrored as `o` objects, player groups renamed to body parts (`Head`, `Torso`, `LeftArm`, …); `Handle*` kept.
-- Files are named `{safeName}_{userId}.{format}`.
+- Files are named from the resolved export template (default `{username}_{userId}.{format}`), or directly from the sanitized `name` query parameter on `/convert`; no extra `_userId` suffix is appended.
 
 ## Compatibility
 

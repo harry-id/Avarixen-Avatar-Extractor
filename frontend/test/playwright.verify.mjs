@@ -749,6 +749,36 @@ test.describe("batch 2 regressions", () => {
         await expect(page.locator("#exportName")).toHaveValue("saved_export");
     }, 30000);
 
+    test("export filename uses {userId}, migrates legacy {user-id}, and preview avoids duplicate ID", async ({ page }) => {
+        await installMockApi(page);
+        await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        await page.evaluate(() => {
+            localStorage.setItem("aae_prefs", JSON.stringify({ exportName: "{username}_{user-id}" }));
+        });
+        await page.reload({ waitUntil: "domcontentloaded" });
+        await dismissChangelog(page);
+        await page.locator('button.nav-item[data-view="settings"]').click();
+
+        const input = page.locator("#settingsExportName");
+        await expect(input).toHaveValue("{username}_{userId}");
+        await expect(input).toHaveAttribute("placeholder", "{username}_{userId}");
+        await expect(page.locator("#exportName")).toHaveValue("{username}_{userId}");
+        await expect(page.locator('[data-i18n="settingsFilenameTip"]')).toContainText("{userId}");
+        await expect(page.locator('[data-i18n="settingsFilenameTip"]')).not.toContainText("{user-id}");
+        await expect(page.locator("#settingsFilenamePreview")).toHaveText("0xHarry_4437958744.glb");
+        await expect(page.locator("#settingsFilenamePreview")).not.toContainText("4437958744_4437958744");
+        expect(await page.evaluate(() =>
+            JSON.parse(localStorage.getItem("aae_prefs") || "{}").exportName
+        )).toBe("{username}_{userId}");
+
+        await page.locator("#settingsPreferredFormat").selectOption("fbx");
+        await expect(page.locator("#settingsFilenamePreview")).toHaveText("0xHarry_4437958744.fbx");
+        await input.fill("0xHarry_4437958744");
+        await expect(page.locator("#settingsFilenamePreview")).toHaveText("0xHarry_4437958744.fbx");
+        await page.locator("#settingsPreferredFormat").selectOption("obj");
+        await expect(page.locator("#settingsFilenamePreview")).toHaveText("0xHarry_4437958744.zip");
+    }, 30000);
+
     test("Unset switches back to the default API and reloads", async ({ page }) => {
         const healthUrls = [];
         await page.route("**/api/health", async (route) => {

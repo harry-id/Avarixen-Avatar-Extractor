@@ -215,7 +215,7 @@ Convert a cached avatar to a 3D format.
 | `separate` | `1` | ZIP with external `.bin`/textures (GLTF/FBX only; ignored for GLB) |
 | `compat` | `1` | Alias for `separate` |
 | `bendAccessories` | `0`/`1` | Skin multi-part R15 clothing (requires `rig=1`) |
-| `name` | string | Root object name (defaults to `Avatar`) |
+| `name` | string | Download filename stem and root object name. Sanitized, trailing locked extensions stripped, and used directly as the complete filename stem (no `_userId` suffix is appended). Defaults to `<userId>` for filenames and `Avatar` for the root object name. |
 
 **Responses**
 | Format | Success | `separate=1` |
@@ -224,7 +224,7 @@ Convert a cached avatar to a 3D format.
 | `gltf` | `model/gltf+json` (`.gltf`) | `application/zip` (`.gltf` + `.bin` + textures) |
 | `fbx` | `application/octet-stream` (`.fbx`) | `application/zip` (`.fbx` + textures) |
 
-Files are sent with `Content-Disposition: attachment; filename="<userId>.<ext>"`.
+Files are sent with `Content-Disposition: attachment; filename="<name>.<ext>"`, where `<name>` is the sanitized `name` query parameter or `<userId>` when `name` is omitted/empty. For example, `?name=0xHarry_4437958744` produces `0xHarry_4437958744.glb` (not `0xHarry_4437958744_4437958744.glb`). Separate-assets ZIP responses use `<name>.zip` and contain `<name>.gltf` or `<name>.fbx`.
 
 **Errors**
 | Status | Message key |

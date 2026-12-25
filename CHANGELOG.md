@@ -2,6 +2,12 @@
 
 All notable changes to Avarixen Avatar Extractor are documented here.
 
+## [Unreleased]
+
+### Fixed
+- Prevented duplicate user IDs in exported filenames (e.g. `0xHarry_4437958744.glb` instead of `0xHarry_4437958744_4437958744.glb`) across GLB, glTF, FBX, and client-side OBJ ZIP exports; `/convert?name=` now uses the sanitized `name` directly as the complete filename stem.
+- Renamed the filename template token `{user-id}` to `{userId}` and added automatic migration of saved `aae_prefs.exportName` templates using the legacy token.
+
 ## [1.3.1] - 2026-12-26
 
 ### Changed

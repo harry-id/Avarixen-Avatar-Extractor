@@ -41,11 +41,17 @@ export function zipEntryName(safeName, fileName) {
 // Supported filename template tokens:
 //   {display}      — avatar display name
 //   {username}     — Roblox username
-//   {user-id}      — Roblox numeric user ID
+//   {userId}       — Roblox numeric user ID
 //   {date}         — current date as YYYY-MM-DD
 //   {timestamp}    — Unix seconds (UTC)
 //   {is-rigged}    — "rigged" or "unrigged"
-export const FILENAME_TOKENS = ["{display}", "{username}", "{user-id}", "{date}", "{timestamp}", "{is-rigged}"];
+export const DEFAULT_FILENAME_TEMPLATE = "{username}_{userId}";
+export const FILENAME_TOKENS = ["{display}", "{username}", "{userId}", "{date}", "{timestamp}", "{is-rigged}"];
+
+// Migrate templates saved before the token was renamed from {user-id}.
+export function normalizeFilenameTemplate(template) {
+    return String(template || "").replace(/\{user-id\}/g, "{userId}");
+}
 
 // Unsafe filename characters stripped from resolved token values.
 const UNSAFE_NAME_CHARS = /[\\/:*?"<>|]/g;
@@ -68,12 +74,13 @@ export function snapshotExportIdentity({
 }
 
 // Resolve the sanitized export stem from a previously captured identity.
+// The resolved stem is the complete filename stem: no user ID is appended.
 export function resolveExportFileStem(identity, customExportName = "") {
     const snapshot = identity || {};
     const display = snapshot.displayName || "";
     const username = snapshot.username || "";
     const userId = snapshot.userId || "";
-    const template = String(customExportName || "").trim() || display;
+    const template = String(customExportName || "").trim() || DEFAULT_FILENAME_TEMPLATE;
     const fileStem = expandFilenameTemplate(template, {
         display,
         username,
@@ -84,21 +91,17 @@ export function resolveExportFileStem(identity, customExportName = "") {
 }
 
 // Resolve the final download filename from a previously captured identity.
+// Custom templates resolve to the complete stem; an empty template uses the
+// default {username}_{userId} template. No extra _userId suffix is appended.
 export function resolveExportDownloadName(identity, { customExportName = "", extension = "zip" } = {}) {
-    const snapshot = identity || {};
-    const userId = snapshot.userId || "";
-    const custom = String(customExportName || "").trim();
-    if (custom) {
-        const safeName = resolveExportFileStem(snapshot, custom);
-        return `${safeName}_${userId}.${extension}`;
-    }
-    const safeUsername = sanitizeExportName(snapshot.username || snapshot.displayName, "Avarixen");
-    return `${safeUsername}_${userId}.${extension}`;
+    const safeName = resolveExportFileStem(identity || {}, customExportName);
+    return `${safeName}.${extension}`;
 }
 
 // Expand a client-side filename template into a safe filename stem (no
 // extension). Unsafe characters are stripped, trailing extensions are removed,
-// and an empty template falls back to {username}_{user-id}.
+// legacy {user-id} tokens are migrated to {userId}, and an empty template
+// falls back to {username}_{userId}.
 export function expandFilenameTemplate(template, {
     display = "",
     username = "",
@@ -107,7 +110,7 @@ export function expandFilenameTemplate(template, {
     timestamp = null,
     isRigged = false
 } = {}) {
-    const stem = String(template || "").trim() || "{username}_{user-id}";
+    const stem = normalizeFilenameTemplate(template).trim() || DEFAULT_FILENAME_TEMPLATE;
 
     const now = date || new Date();
     const yyyy = String(now.getFullYear()).padStart(4, "0");
@@ -120,7 +123,7 @@ export function expandFilenameTemplate(template, {
     const resolved = stem
         .replace(/\{display\}/g, sanitizeExportName(display || ""))
         .replace(/\{username\}/g, sanitizeExportName(username || ""))
-        .replace(/\{user-id\}/g, String(userId || ""))
+        .replace(/\{userId\}/g, String(userId || ""))
         .replace(/\{date\}/g, dateStr)
         .replace(/\{timestamp\}/g, String(ts))
         .replace(/\{is-rigged\}/g, riggedStr)

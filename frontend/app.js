@@ -15,6 +15,8 @@ import { OBJLoader } from
 
 import { FORMAT_OPTION_SUPPORT } from "./format-support.mjs";
 import {
+    DEFAULT_FILENAME_TEMPLATE,
+    normalizeFilenameTemplate,
     snapshotExportIdentity,
     resolveExportFileStem,
     resolveExportDownloadName,
@@ -2717,8 +2719,8 @@ async function downloadConverted(format) {
     const blob = await response.blob();
     const objUrl = URL.createObjectURL(blob);
 
-    // Download filename uses the resolved template stem: {username}_{user_id}.{ext}
-    // (or the custom export name from Preferences when provided).
+    // Download filename uses the resolved template stem directly:
+    // {username}_{userId}.{ext} (or the custom export name when provided).
     // Separate mode returns a ZIP instead of a bare model file.
     let ext = format;
     if (contentType.includes("zip")) ext = "zip";
@@ -2930,6 +2932,7 @@ updateViewerDiagnostics();
     const bendAllCheckbox = document.getElementById("settingsBendAllByDefault");
     const autoRigCheckbox = document.getElementById("settingsAutoRigByDefault");
     const exportNameInput = document.getElementById("settingsExportName");
+    const filenamePreviewEl = document.getElementById("settingsFilenamePreview");
     const extPill = document.getElementById("settingsExtPill");
     const apiBaseInput = document.getElementById("settingsApiBaseUrl");
     const applyApiBtn = document.getElementById("applyApiBaseUrl");
@@ -2944,7 +2947,7 @@ updateViewerDiagnostics();
         rigVersion: "classic",
         bendAllByDefault: "false",
         autoRigByDefault: "false",
-        exportName: "{username}_{user-id}",
+        exportName: DEFAULT_FILENAME_TEMPLATE,
         accent: ACCENT_DEFAULT
     };
 
@@ -2976,12 +2979,19 @@ updateViewerDiagnostics();
         merged.theme = hasValidTheme ? storedTheme : loadStoredTheme(localStorage);
         merged.accent = normalizeAccent(merged.accent);
 
-        // Migrate a legacy aae_theme value (or theme-less prefs) into aae_prefs.
-        if (!hasValidTheme && (raw !== null || merged.theme !== THEME_DEFAULT)) {
+        const storedExportName = typeof merged.exportName === "string"
+            ? merged.exportName
+            : PREF_DEFAULTS.exportName;
+        const normalizedExportName = normalizeFilenameTemplate(storedExportName);
+        merged.exportName = normalizedExportName;
+        const exportNameMigrated = normalizedExportName !== storedExportName;
+
+        // Migrate legacy aae_theme, theme-less prefs, and {user-id} templates.
+        if ((!hasValidTheme && (raw !== null || merged.theme !== THEME_DEFAULT)) || exportNameMigrated) {
             try {
                 localStorage.setItem(PREF_KEY, JSON.stringify(merged));
             } catch {
-                // Storage blocked: keep the resolved theme for this session.
+                // Storage blocked: keep the resolved values for this session.
             }
         }
 
@@ -3102,13 +3112,38 @@ updateViewerDiagnostics();
     });
 
     // --- Custom export filename: locked extension + live preview ---
+    const FILENAME_PREVIEW_IDENTITY = snapshotExportIdentity({
+        userId: "4437958744",
+        username: "0xHarry",
+        displayName: "0xHarry",
+        rigType: "R15"
+    });
+
     function updateExtPill() {
         const format = formatSelect ? formatSelect.value : "glb";
         const extMap = { glb: ".glb", obj: ".obj", gltf: ".gltf", fbx: ".fbx" };
         if (extPill) extPill.textContent = extMap[format] || ".glb";
     }
+
+    function updateFilenamePreview() {
+        if (!filenamePreviewEl) {
+            return;
+        }
+        const format = formatSelect ? formatSelect.value : "glb";
+        const extension = format === "obj" ? "zip" : format;
+        const template = exportNameInput ? exportNameInput.value : "";
+        filenamePreviewEl.textContent = resolveExportDownloadName(FILENAME_PREVIEW_IDENTITY, {
+            customExportName: template,
+            extension
+        });
+    }
+
     updateExtPill();
-    formatSelect?.addEventListener("change", updateExtPill);
+    updateFilenamePreview();
+    formatSelect?.addEventListener("change", () => {
+        updateExtPill();
+        updateFilenamePreview();
+    });
 
     exportNameInput?.addEventListener("input", () => {
         savePrefs({ ...prefs, exportName: exportNameInput.value });
@@ -3120,6 +3155,7 @@ updateViewerDiagnostics();
                 break;
             }
         }
+        updateFilenamePreview();
     });
 
     const applyExportNameBtn = document.getElementById("applyExportName");
@@ -3127,6 +3163,7 @@ updateViewerDiagnostics();
         savePrefs({ ...prefs, exportName: exportNameInput.value });
         const exporterExportName = document.getElementById("exportName");
         if (exporterExportName) exporterExportName.value = exportNameInput.value;
+        updateFilenamePreview();
         showToast("success", t("settingsSaved"));
     });
 
