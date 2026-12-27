@@ -590,6 +590,13 @@ async function installMockApi(page, {
             body: JSON.stringify({ status: "ok", version: "test" })
         });
     });
+    await page.route("**/api/auth/me", async (route) => {
+        await route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({ success: true, authenticated: false, user: null })
+        });
+    });
     await page.route("**/api/roblox/user", async (route) => {
         let username = "";
         try {
@@ -1787,3 +1794,331 @@ test.describe("batch 6 regressions", () => {
     }, 60000);
 });
 
+
+// ---- v1.4.0-beta.1: account panel route, guest exporter, mocked auth flows ----
+
+function installAuthMocks(page, { users = [], session = { user: null } } = {}) {
+    const accounts = users.map((entry) => ({ ...entry }));
+    const findAccount = (identifier) => {
+        const value = String(identifier || "").trim().toLowerCase();
+        return accounts.find(
+            (account) =>
+                account.username.toLowerCase() === value ||
+                (account.email && account.email.toLowerCase() === value)
+        );
+    };
+
+    const publicUser = (account) => ({
+        publicId: account.publicId,
+        username: account.username,
+        displayName: account.displayName,
+        bio: account.bio || "",
+        robloxUserId: account.robloxUserId ?? null,
+        createdAt: account.createdAt || "2026-01-01T00:00:00.000Z",
+        role: account.role || "user"
+    });
+
+    const selfUser = (account) => ({
+        ...publicUser(account),
+        email: account.email || null,
+        emailVerifiedAt: null,
+        status: account.status || "active",
+        lastLoginAt: account.lastLoginAt || null
+    });
+
+    page.route("**/api/health", async (route) => {
+        await route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({ status: "online", version: "1.4.0-beta.1" })
+        });
+    });
+
+    page.route("**/api/auth/me", async (route) => {
+        await route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+                success: true,
+                authenticated: Boolean(session.user),
+                user: session.user || null
+            })
+        });
+    });
+
+    page.route("**/api/auth/register", async (route) => {
+        const body = route.request().postDataJSON() || {};
+        if (findAccount(body.username)) {
+            await route.fulfill({
+                status: 409,
+                contentType: "application/json",
+                body: JSON.stringify({ success: false, message: "Username is already taken." })
+            });
+            return;
+        }
+        const account = {
+            publicId: `pub${accounts.length + 1}0000000000000`,
+            username: String(body.username || "").toLowerCase(),
+            displayName: body.displayName || body.username,
+            email: body.email,
+            password: body.password,
+            role: "user",
+            status: "active",
+            bio: "",
+            robloxUserId: null,
+            createdAt: "2026-01-01T00:00:00.000Z",
+            lastLoginAt: "2026-01-01T00:00:00.000Z"
+        };
+        accounts.push(account);
+        session.user = selfUser(account);
+        await route.fulfill({
+            status: 201,
+            contentType: "application/json",
+            body: JSON.stringify({
+                success: true,
+                message: "Account created. You are now signed in.",
+                user: session.user
+            })
+        });
+    });
+
+    page.route("**/api/auth/login", async (route) => {
+        const body = route.request().postDataJSON() || {};
+        const account = findAccount(body.identifier);
+        if (!account || account.password !== body.password) {
+            await route.fulfill({
+                status: 401,
+                contentType: "application/json",
+                body: JSON.stringify({ success: false, message: "Incorrect username/email or password." })
+            });
+            return;
+        }
+        if (account.status === "suspended") {
+            await route.fulfill({
+                status: 403,
+                contentType: "application/json",
+                body: JSON.stringify({ success: false, message: "This account is suspended." })
+            });
+            return;
+        }
+        session.user = selfUser(account);
+        await route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+                success: true,
+                message: "Signed in successfully.",
+                user: session.user
+            })
+        });
+    });
+
+    page.route("**/api/auth/logout", async (route) => {
+        session.user = null;
+        await route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({ success: true, message: "Signed out successfully." })
+        });
+    });
+
+    page.route("**/api/users/**", async (route) => {
+        const username = decodeURIComponent(route.request().url().split("/api/users/")[1].split(/[?#]/)[0]);
+        const account = findAccount(username);
+        if (!account) {
+            await route.fulfill({
+                status: 404,
+                contentType: "application/json",
+                body: JSON.stringify({ success: false, message: "User not found." })
+            });
+            return;
+        }
+        await route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({ success: true, user: publicUser(account) })
+        });
+    });
+
+    return { accounts, session };
+}
+
+test.describe("v1.4.0-beta.1 accounts", () => {
+    test("/u/demo SPA route loads cleanly with zero 404/MIME errors and shows public profile", async ({ page }) => {
+        const failedResponses = [];
+        const frontendErrors = [];
+        page.on("response", (res) => {
+            if (res.url().startsWith(BASE) && res.status() >= 400) {
+                failedResponses.push({ url: res.url(), status: res.status() });
+            }
+        });
+        page.on("console", (msg) => {
+            if (msg.type() === "error" && !isApiError(msg.text())) {
+                frontendErrors.push(msg.text());
+            }
+        });
+        page.on("pageerror", (err) => frontendErrors.push(err.message));
+
+        installAuthMocks(page, {
+            users: [{
+                publicId: "pubdemo000000000",
+                username: "demo",
+                displayName: "Demo User",
+                email: "demo@example.com",
+                password: "demo-password",
+                bio: "Public bio text",
+                robloxUserId: 123456,
+                role: "user"
+            }]
+        });
+
+        const res = await page.goto(`${BASE}/u/demo`, { waitUntil: "domcontentloaded" });
+        expect(res.status()).toBe(200);
+
+        await expect(page.locator("#view-account")).toBeVisible();
+        await expect(page.locator("#view-exporter")).toBeHidden();
+        await expect(page.locator("#accountPanel")).toContainText("Demo User");
+        await expect(page.locator("#accountPanel")).toContainText("@demo");
+        await expect(page.locator("#accountPanel")).toContainText("Public Profile");
+        await expect(page.locator("#accountPanel")).toContainText("Public bio text");
+        // Visitor viewing another user sees only the public profile overview.
+        await expect(page.locator("#accountPanel")).not.toContainText("Published Assets");
+        await expect(page.locator("#accountPanel")).not.toContainText("API Keys");
+        await expect(page.locator("#accountPanel")).not.toContainText("Admin");
+        await expect(page.locator("#accountPanel")).not.toContainText("Sign Out");
+        await expect(page.locator("#accountPanel")).not.toContainText("demo@example.com");
+
+        const cssLink = await page.locator('link[rel="stylesheet"]').getAttribute("href");
+        expect(cssLink).toBe("/styles.css");
+        const scriptSrc = await page.locator('script[type="module"]').getAttribute("src");
+        expect(scriptSrc).toBe("/app.js");
+
+        const cssRes = await page.request.get(`${BASE}/styles.css`);
+        expect(cssRes.headers()["content-type"]).toContain("text/css");
+        const jsRes = await page.request.get(`${BASE}/app.js`);
+        expect(jsRes.headers()["content-type"]).toContain("javascript");
+        const mjsRes = await page.request.get(`${BASE}/ui-helpers.mjs`);
+        expect(mjsRes.headers()["content-type"]).toContain("javascript");
+
+        await page.waitForTimeout(500);
+        expect(failedResponses).toEqual([]);
+        expect(frontendErrors).toEqual([]);
+    }, 30000);
+
+    test("guest exporter still works without logging in", async ({ page }) => {
+        await installMockApi(page);
+        await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        await expect(page.locator("#view-exporter")).toBeVisible();
+        await expect(page.locator("#sidebarAccountGuest")).toBeVisible();
+        await expect(page.locator("#openAuthModalBtn")).toBeVisible();
+
+        await searchFor(page, "model");
+        await expect(page.locator("#accountInfo")).toContainText("Model");
+        await expect(page.locator(".split-button")).toHaveClass(/is-ready/);
+        await expect(page.locator("#sidebarAccountGuest")).toBeVisible();
+    }, 30000);
+
+    test("mocked register, owner panel, sign out, login, and admin section flows", async ({ page }) => {
+        const { session } = installAuthMocks(page, {
+            users: [
+                {
+                    publicId: "pubdemo000000000",
+                    username: "demo",
+                    displayName: "Demo User",
+                    email: "demo@example.com",
+                    password: "demo-password",
+                    bio: "Demo bio",
+                    role: "user"
+                },
+                {
+                    publicId: "pubadmin00000000",
+                    username: "admin",
+                    displayName: "Site Admin",
+                    email: "admin@example.com",
+                    password: "admin-password",
+                    role: "admin"
+                }
+            ]
+        });
+        await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        await dismissChangelog(page);
+
+        // Register via modal.
+        await page.locator("#openRegisterModalBtn").click();
+        await expect(page.locator("#authModal")).toBeVisible();
+        await expect(page.locator("#authUsernameField")).toBeVisible();
+        await page.locator("#authDisplayName").fill("New Tester");
+        await page.locator("#authUsername").fill("new_tester");
+        await page.locator("#authEmail").fill("new@example.com");
+        await page.locator("#authPassword").fill("tester-password");
+        await page.locator("#authSubmit").click();
+        await expect(page.locator("#authModal")).toBeHidden();
+        await expect(page.locator("#sidebarAccountUser")).toBeVisible();
+        await expect(page.locator("#sidebarAccountName")).toHaveText("New Tester");
+        await expect(page.locator("#sidebarAccountHandle")).toHaveText("@new_tester");
+        expect(session.user.username).toBe("new_tester");
+
+        // Owner panel via sidebar account link.
+        await page.locator("#sidebarAccountLink").click();
+        await expect(page).toHaveURL(`${BASE}/u/new_tester`);
+        await expect(page.locator("#view-account")).toBeVisible();
+        await expect(page.locator("#accountPanel")).toContainText("This is your account");
+        await expect(page.locator("#accountPanel")).toContainText("General");
+        await expect(page.locator("#accountPanel")).toContainText("Overview");
+        await expect(page.locator("#accountPanel")).toContainText("Published Assets");
+        await expect(page.locator("#accountPanel")).toContainText("API Keys");
+        await expect(page.locator("#accountPanel")).toContainText("new@example.com");
+        await expect(page.locator("#accountPanel")).not.toContainText("Admin");
+        await expect(page.locator("#accountSignOutBtn")).toBeVisible();
+
+        // General section is collapsible.
+        const generalSection = page.locator(".account-section").first();
+        await expect(generalSection).toHaveAttribute("open", "");
+        await generalSection.locator("summary").click();
+        await expect(generalSection).not.toHaveAttribute("open", "");
+        await generalSection.locator("summary").click();
+        await expect(generalSection).toHaveAttribute("open", "");
+
+        // Sign out from owner panel -> public visitor view.
+        await page.locator("#accountSignOutBtn").click();
+        await expect(page.locator("#accountPanel")).toContainText("Public Profile");
+        await expect(page.locator("#accountPanel")).not.toContainText("Sign Out");
+        await expect(page.locator("#accountPanel")).not.toContainText("This is your account");
+        await expect(page.locator("#sidebarAccountGuest")).toBeVisible();
+        expect(session.user).toBeNull();
+
+        // Login via modal with email; wrong password first shows generic error.
+        await page.locator("#openAuthModalBtn").click();
+        await expect(page.locator("#authIdentifierField")).toBeVisible();
+        await page.locator("#authIdentifier").fill("demo@example.com");
+        await page.locator("#authPassword").fill("wrong-password");
+        await page.locator("#authSubmit").click();
+        await expect(page.locator("#authError")).toBeVisible();
+        await expect(page.locator("#authError")).toContainText("Incorrect username/email or password.");
+        await expect(page.locator("#authModal")).toBeVisible();
+
+        await page.locator("#authPassword").fill("demo-password");
+        await page.locator("#authSubmit").click();
+        await expect(page.locator("#authModal")).toBeHidden();
+        await expect(page.locator("#sidebarAccountHandle")).toHaveText("@demo");
+        // We were on /u/new_tester, so it reloads as a visitor profile now.
+        await expect(page.locator("#accountPanel")).toContainText("New Tester");
+        await expect(page.locator("#accountPanel")).toContainText("Public Profile");
+        await expect(page.locator("#accountPanel")).not.toContainText("This is your account");
+
+        // Sign out from sidebar, then login as admin and verify Admin section.
+        await page.locator("#sidebarSignOutBtn").click();
+        await expect(page.locator("#sidebarAccountGuest")).toBeVisible();
+        await page.locator("#openAuthModalBtn").click();
+        await page.locator("#authIdentifier").fill("admin");
+        await page.locator("#authPassword").fill("admin-password");
+        await page.locator("#authSubmit").click();
+        await expect(page.locator("#sidebarAccountHandle")).toHaveText("@admin");
+        await page.locator("#sidebarAccountLink").click();
+        await expect(page).toHaveURL(`${BASE}/u/admin`);
+        await expect(page.locator("#accountPanel")).toContainText("Site Admin");
+        await expect(page.locator("#accountPanel")).toContainText("Admin");
+        await expect(page.locator("#accountPanel")).toContainText("Users");
+        await expect(page.locator(".account-admin")).toBeVisible();
+    }, 45000);
+});

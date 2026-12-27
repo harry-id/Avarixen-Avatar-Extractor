@@ -13,6 +13,8 @@ import {
     loadStoredTheme,
     shouldShowChangelog,
     resolveApiBaseUrl,
+    parseAccountPath,
+    isOwnProfile,
     cameraPositionForPreset,
     treeBranchPrefix,
     escapeHTML,
@@ -201,4 +203,24 @@ test("loadStoredTheme reads aae_prefs first and migrates legacy aae_theme fallba
         getItem() { throw new Error("storage blocked"); }
     }), "dark");
     assert.equal(loadStoredTheme(null), "dark");
+});
+
+test("parseAccountPath extracts decoded usernames from /u/:username routes", () => {
+    assert.equal(parseAccountPath("/u/demo"), "demo");
+    assert.equal(parseAccountPath("/u/demo/"), "demo");
+    assert.equal(parseAccountPath("/u/Demo_User-1"), "Demo_User-1");
+    assert.equal(parseAccountPath("/u/demo%20user"), "demo user");
+    assert.equal(parseAccountPath("/"), null);
+    assert.equal(parseAccountPath("/u/"), null);
+    assert.equal(parseAccountPath("/u/demo/extra"), null);
+    assert.equal(parseAccountPath(""), null);
+    assert.equal(parseAccountPath(null), null);
+});
+
+test("isOwnProfile compares signed-in and viewed usernames case-insensitively", () => {
+    assert.equal(isOwnProfile({ username: "Demo" }, { username: "demo" }), true);
+    assert.equal(isOwnProfile({ username: "demo" }, { username: "other" }), false);
+    assert.equal(isOwnProfile(null, { username: "demo" }), false);
+    assert.equal(isOwnProfile({ username: "demo" }, null), false);
+    assert.equal(isOwnProfile({ username: "" }, { username: "" }), false);
 });

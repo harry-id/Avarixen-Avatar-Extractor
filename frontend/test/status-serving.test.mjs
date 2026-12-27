@@ -112,6 +112,17 @@ test("frontend serving exposes the extracted frontend modules and keeps the UI r
         assert.match(sitemapRes.headers.get("content-type") || "", /xml/);
         assert.match(await sitemapRes.text(), /<urlset/);
 
+        // Nested account route falls back to index.html and references
+        // root-relative assets so /u/:username loads without 404s.
+        const accountRoute = await fetch(`${BASE}/u/demo`);
+        assert.equal(accountRoute.status, 200);
+        assert.match(accountRoute.headers.get("content-type") || "", /text\/html/);
+        const accountHtml = await accountRoute.text();
+        assert.match(accountHtml, /href="\/styles\.css"/);
+        assert.match(accountHtml, /src="\/app\.js"/);
+        assert.doesNotMatch(accountHtml, /href="\.\/styles\.css"/);
+        assert.doesNotMatch(accountHtml, /src="\.\/app\.js"/);
+
         const forbidden = await fetch(`${BASE}/server.js`);
         assert.equal(forbidden.status, 404);
 
