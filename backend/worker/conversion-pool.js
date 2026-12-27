@@ -21,7 +21,7 @@ const WORKER_PATH = path.join(__dirname, "conversion-worker.js");
 // Explicit environment allowlist for conversion workers. Do not forward the
 // full process env: it would expose server secrets such as ROBLOX_API_KEY to
 // worker threads. Only variables read by conversion code and Node itself are
-// forwarded.
+// forwarded. DB_*, SESSION_*, and WEBAUTHN_* are intentionally excluded.
 const WORKER_ENV_ALLOWLIST = Object.freeze([
     "NODE_ENV",
     "TMPDIR",

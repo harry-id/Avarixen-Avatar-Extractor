@@ -43,9 +43,12 @@ const {
     parsePositiveNumber,
     resolveTrustProxy,
     resolveHost,
-    resolveCorsOrigins
+    resolveCorsOrigins,
+    resolveDbConfig,
+    resolveAuthConfig
 } = require("./config");
 const { getClientIp } = require("./client-identity");
+const { createAuthRouter, createPublicUserHandler } = require("./auth");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -97,12 +100,39 @@ if (!corsOrigins.length) {
     );
 }
 
+// Credentialed CORS: echo only exact allowlisted origins (never "*") and set
+// Access-Control-Allow-Credentials for session-cookie auth. In development
+// without CORS_ORIGINS, any requesting origin is echoed (still never "*").
 app.use(
-    cors(
-        corsOrigins.length
-            ? { origin: corsOrigins, methods: ["GET", "POST", "OPTIONS"], maxAge: 86400 }
-            : undefined
-    )
+    cors({
+        origin(origin, callback) {
+            if (!origin) {
+                return callback(null, true);
+            }
+            if (corsOrigins.length) {
+                return callback(null, corsOrigins.includes(origin) ? origin : false);
+            }
+            if (isProduction) {
+                return callback(null, false);
+            }
+            return callback(null, origin);
+        },
+        credentials: true,
+        methods: ["GET", "POST", "OPTIONS"],
+        maxAge: 86400
+    })
+);
+
+const dbConfig = resolveDbConfig(process.env);
+const authConfig = resolveAuthConfig(process.env, {
+    production: isProduction,
+    dbConfig
+});
+
+console.log(
+    `[config] auth: enabled=${authConfig.enabled} available=${authConfig.available} ` +
+    `dbConfigured=${dbConfig.configured} dbPoolSize=${dbConfig.poolSize} ` +
+    `authRate=${authConfig.rateLimitMax}/${authConfig.rateLimitWindowMs}ms`
 );
 app.use((req, res, next) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
@@ -549,6 +579,93 @@ app.get("/api/health", (req, res) => {
     res.json({ status: "online", version: APP_VERSION });
 });
 
+// ---------------------------------------------------------------------------
+// Accounts / auth (MySQL-backed when configured, 503 otherwise).
+//
+// All database access lives in backend/db/* and backend/auth.js. The pool is
+// created lazily at startup (mysql2 does not connect until the first query) and
+// only when auth + DB are both configured, so stateless deployments and tests
+// never touch MySQL.
+// ---------------------------------------------------------------------------
+let authPool = null;
+let authRepository = null;
+if (authConfig.available) {
+    const { createPool } = require("./db/pool");
+    const { createMysqlRepository } = require("./db/repository");
+    authPool = createPool(dbConfig);
+    authRepository = createMysqlRepository(authPool);
+}
+
+const authRateWindowMs = parsePositiveNumber(
+    process.env.AUTH_RATE_LIMIT_WINDOW_MS,
+    authConfig.rateLimitWindowMs
+);
+const authRateMax = parsePositiveNumber(
+    process.env.AUTH_RATE_LIMIT_MAX,
+    authConfig.rateLimitMax
+);
+const authRateBuckets = new Map();
+const authRatePruneTimer = setInterval(() => {
+    const now = Date.now();
+    for (const [ip, bucket] of authRateBuckets) {
+        if (now > bucket.resetAt) {
+            authRateBuckets.delete(ip);
+        }
+    }
+}, authRateWindowMs);
+authRatePruneTimer.unref();
+
+app.use("/api/auth", (req, res, next) => {
+    if (req.method === "OPTIONS" || !authConfig.available) {
+        return next();
+    }
+
+    const lang = getLang(req);
+    const now = Date.now();
+    const ip = getClientIp(req, clientIdentity.mode) || "unknown";
+    const bucket = authRateBuckets.get(ip);
+
+    if (!bucket || now > bucket.resetAt) {
+        authRateBuckets.set(ip, { count: 1, resetAt: now + authRateWindowMs });
+        return next();
+    }
+
+    bucket.count += 1;
+    if (bucket.count > authRateMax) {
+        const retryAfter = Math.max(1, Math.ceil((bucket.resetAt - now) / 1000));
+        res.set("Retry-After", String(retryAfter));
+        return res.status(429).json({
+            success: false,
+            code: "auth_rate_limited",
+            message: t(lang, "auth.rate_limited")
+        });
+    }
+
+    return next();
+});
+
+app.use(
+    "/api/auth",
+    createAuthRouter({
+        repository: authRepository,
+        config: authConfig,
+        corsOrigins,
+        production: isProduction,
+        getClientIp,
+        clientIdentityMode: clientIdentity.mode,
+        log: (...args) => console.error(...args)
+    })
+);
+
+app.get(
+    "/api/users/:username",
+    createPublicUserHandler({
+        repository: authRepository,
+        config: authConfig,
+        log: (...args) => console.error(...args)
+    })
+);
+
 app.post("/api/roblox/user", async (req, res) => {
     const lang = getLang(req);
 
@@ -785,6 +902,14 @@ async function finalizeShutdown() {
         return;
     }
     finalizingShutdown = true;
+
+    if (authPool) {
+        try {
+            await authPool.end();
+        } catch (error) {
+            console.error("Error closing auth database pool:", error && error.message);
+        }
+    }
 
     try {
         await flushLogger();

@@ -183,12 +183,80 @@ function parseBoolean(value, fallback = false) {
     return fallback;
 }
 
+/**
+ * Parse a strictly positive integer (e.g. DB_PORT, DB_POOL_SIZE), falling back
+ * when the value is missing, non-numeric, or < 1.
+ */
+function parsePositiveInteger(value, fallback) {
+    const number = parsePositiveNumber(value, fallback);
+    return Math.max(1, Math.floor(number));
+}
+
+/**
+ * Resolve optional MySQL connection settings. The database is considered
+ * configured only when host, database name, and user are all present; tests
+ * and stateless deployments leave these unset so auth stays disabled.
+ */
+function resolveDbConfig(env = process.env) {
+    const host = String(env.DB_HOST || "").trim();
+    const database = String(env.DB_NAME || "").trim();
+    const user = String(env.DB_USER || "").trim();
+    const password = env.DB_PASSWORD === undefined || env.DB_PASSWORD === null
+        ? ""
+        : String(env.DB_PASSWORD);
+
+    return {
+        configured: Boolean(host && database && user),
+        host,
+        port: parsePositiveInteger(env.DB_PORT, 3306),
+        database,
+        user,
+        password,
+        ssl: parseBoolean(env.DB_SSL, false),
+        poolSize: parsePositiveInteger(env.DB_POOL_SIZE, 5)
+    };
+}
+
+/**
+ * Resolve authentication/session settings.
+ *
+ * AUTH_ENABLED defaults to true only when the database is configured, so
+ * existing tests and stateless deployments keep working without a database.
+ * COOKIE_SECURE defaults to true in production and false otherwise (local
+ * HTTP development on localhost).
+ */
+function resolveAuthConfig(env = process.env, options = {}) {
+    const production = Boolean(options.production);
+    const dbConfig = options.dbConfig || resolveDbConfig(env);
+    const enabled = parseBoolean(env.AUTH_ENABLED, dbConfig.configured);
+
+    const rawCookieName = String(env.SESSION_COOKIE_NAME || "").trim();
+    const sessionCookieName = /^[A-Za-z0-9_-]+$/.test(rawCookieName)
+        ? rawCookieName
+        : "aae_session";
+
+    return {
+        enabled,
+        available: enabled && dbConfig.configured,
+        sessionTtlDays: parsePositiveNumber(env.SESSION_TTL_DAYS, 30),
+        sessionCookieName,
+        cookieSecure: parseBoolean(env.COOKIE_SECURE, production),
+        rateLimitMax: parsePositiveNumber(env.AUTH_RATE_LIMIT_MAX, 10),
+        rateLimitWindowMs: parsePositiveNumber(env.AUTH_RATE_LIMIT_WINDOW_MS, 900000),
+        webauthnRpId: String(env.WEBAUTHN_RP_ID || "").trim() || "rblx.harrycore.web.id",
+        webauthnOrigin: String(env.WEBAUTHN_ORIGIN || "").trim() || "https://rblx.harrycore.web.id"
+    };
+}
+
 module.exports = {
     parsePositiveNumber,
     parseNonNegativeNumber,
+    parsePositiveInteger,
     parseBoolean,
     parseTrustProxy,
     resolveTrustProxy,
     resolveHost,
-    resolveCorsOrigins
+    resolveCorsOrigins,
+    resolveDbConfig,
+    resolveAuthConfig
 };

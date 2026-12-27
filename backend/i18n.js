@@ -40,7 +40,25 @@ const MESSAGES = {
         "error.not_found": "Endpoint tidak ditemukan.",
         "error.internal": "Terjadi kesalahan pada server.",
         "rate_limited": "Terlalu banyak permintaan. Coba lagi nanti.",
-        "guard.blocked": "Permintaan otomatis atau Worker tidak diizinkan."
+        "guard.blocked": "Permintaan otomatis atau Worker tidak diizinkan.",
+        "auth.unavailable": "Fitur akun belum tersedia karena database atau autentikasi dinonaktifkan.",
+        "auth.invalid_username": "Username harus 3–24 karakter dan hanya berisi huruf kecil, angka, garis bawah, atau tanda hubung.",
+        "auth.invalid_email": "Alamat email tidak valid.",
+        "auth.invalid_password": "Kata sandi harus 8–128 karakter.",
+        "auth.invalid_display_name": "Nama tampilan maksimal 48 karakter.",
+        "auth.username_taken": "Username sudah digunakan.",
+        "auth.email_taken": "Email sudah terdaftar.",
+        "auth.account_exists": "Username atau email sudah terdaftar.",
+        "auth.invalid_credentials": "Username/email atau kata sandi salah.",
+        "auth.suspended": "Akun ini sedang ditangguhkan.",
+        "auth.registered": "Akun berhasil dibuat. Anda sudah masuk.",
+        "auth.logged_in": "Berhasil masuk.",
+        "auth.logged_out": "Berhasil keluar.",
+        "auth.rate_limited": "Terlalu banyak percobaan autentikasi. Coba lagi nanti.",
+        "auth.csrf_failed": "Asal permintaan tidak diizinkan.",
+        "auth.user_not_found": "Pengguna tidak ditemukan.",
+        "auth.missing_credentials": "Masukkan username/email dan kata sandi.",
+        "auth.invalid_request": "Permintaan autentikasi tidak valid."
     },
     en: {
         "user.empty": "Username cannot be empty.",
@@ -83,7 +101,25 @@ const MESSAGES = {
         "error.not_found": "Endpoint not found.",
         "error.internal": "An internal server error occurred.",
         "rate_limited": "Too many requests. Try again later.",
-        "guard.blocked": "Automated or Worker requests are not permitted."
+        "guard.blocked": "Automated or Worker requests are not permitted.",
+        "auth.unavailable": "Accounts are not available because the database or authentication is disabled.",
+        "auth.invalid_username": "Username must be 3–24 characters using lowercase letters, numbers, underscores, or hyphens.",
+        "auth.invalid_email": "Invalid email address.",
+        "auth.invalid_password": "Password must be 8–128 characters.",
+        "auth.invalid_display_name": "Display name must be at most 48 characters.",
+        "auth.username_taken": "Username is already taken.",
+        "auth.email_taken": "Email is already registered.",
+        "auth.account_exists": "Username or email is already registered.",
+        "auth.invalid_credentials": "Incorrect username/email or password.",
+        "auth.suspended": "This account is suspended.",
+        "auth.registered": "Account created. You are now signed in.",
+        "auth.logged_in": "Signed in successfully.",
+        "auth.logged_out": "Signed out successfully.",
+        "auth.rate_limited": "Too many authentication attempts. Try again later.",
+        "auth.csrf_failed": "Request origin is not allowed.",
+        "auth.user_not_found": "User not found.",
+        "auth.missing_credentials": "Enter your username/email and password.",
+        "auth.invalid_request": "Invalid authentication request."
     }
 };
 
