@@ -21,7 +21,7 @@
     <meta name="twitter:title" content="Avarixen - Roblox Avatar Downloader &amp; 3D Exporter">
     <meta name="twitter:description" content="Retrieve, preview, inspect, rig, and export Roblox avatars into multiple 3D formats.">
 
-    <link rel="stylesheet" href="./styles.css">
+    <link rel="stylesheet" href="/styles.css">
 
     <script type="importmap">
     {
@@ -68,6 +68,22 @@
                 <option value="id">Indonesia</option>
                 <option value="en">English</option>
             </select>
+        </div>
+        <div id="sidebarAccount" class="sidebar-account" aria-live="polite">
+            <div id="sidebarAccountGuest" class="sidebar-account-guest">
+                <button type="button" id="openAuthModalBtn" class="sidebar-account-signin" data-i18n="authSignIn">Sign In</button>
+                <button type="button" id="openRegisterModalBtn" class="sidebar-account-register" data-i18n="authRegister">Register</button>
+            </div>
+            <div id="sidebarAccountUser" class="sidebar-account-user" hidden>
+                <a id="sidebarAccountLink" class="sidebar-account-link" href="#">
+                    <span id="sidebarAccountAvatar" class="sidebar-account-avatar" aria-hidden="true">?</span>
+                    <span class="sidebar-account-meta">
+                        <strong id="sidebarAccountName"></strong>
+                        <span id="sidebarAccountHandle"></span>
+                    </span>
+                </a>
+                <button type="button" id="sidebarSignOutBtn" class="sidebar-account-signout" data-i18n="authSignOut">Sign Out</button>
+            </div>
         </div>
         <nav class="sidebar-nav sidebar-nav-bottom" aria-label="Bottom">
             <button class="nav-item" data-view="settings">
@@ -294,11 +310,15 @@
         </div>
         <div class="about-card about-version">
             <h2 data-i18n="aboutVersion">Version &amp; feedback</h2>
-            <p><strong data-i18n="aboutVersionLabel">Version:</strong> <span data-i18n="aboutVersionValue">v1.3.1</span></p>
+            <p><strong data-i18n="aboutVersionLabel">Version:</strong> <span data-i18n="aboutVersionValue">v1.4.0-beta.1</span></p>
             <p data-i18n="aboutContact" data-i18n-html>Beta feedback: contact <strong>@furehe</strong> on Discord or open a GitHub Issue in the fork.</p>
             <p data-i18n="footerDisclaimer">Avarixen is not affiliated with Roblox Corporation. Roblox is a trademark of Roblox Corporation.</p>
         </div>
     </div>
+</section>
+
+<section id="view-account" class="app-view" hidden>
+    <div id="accountPanel" class="account-panel" aria-live="polite"></div>
 </section>
 
 <section id="view-settings" class="app-view" hidden>
@@ -516,6 +536,43 @@
     </div>
 </div>
 
+<div id="authModal" class="modal-backdrop" hidden>
+    <div class="modal-card auth-card" role="dialog" aria-modal="true" aria-labelledby="authModalTitle">
+        <div class="auth-modal-header">
+            <div class="auth-tabs" role="tablist">
+                <button type="button" id="authTabLogin" class="auth-tab is-active" role="tab" aria-selected="true" data-i18n="authSignIn">Sign In</button>
+                <button type="button" id="authTabRegister" class="auth-tab" role="tab" aria-selected="false" data-i18n="authRegister">Register</button>
+            </div>
+            <button type="button" id="authModalClose" class="icon-button square" aria-label="Close" title="Close">×</button>
+        </div>
+        <h2 id="authModalTitle" data-i18n="authSignInTitle">Sign in to Avarixen</h2>
+        <form id="authForm" class="auth-form" novalidate>
+            <label class="auth-field" id="authDisplayNameField" hidden>
+                <span data-i18n="authDisplayName">Display name</span>
+                <input type="text" id="authDisplayName" autocomplete="nickname" maxlength="48">
+            </label>
+            <label class="auth-field" id="authUsernameField" hidden>
+                <span data-i18n="authUsername">Username</span>
+                <input type="text" id="authUsername" autocomplete="username" maxlength="24" autocapitalize="none" spellcheck="false">
+            </label>
+            <label class="auth-field" id="authIdentifierField">
+                <span data-i18n="authIdentifier">Username or email</span>
+                <input type="text" id="authIdentifier" autocomplete="username" maxlength="254" autocapitalize="none" spellcheck="false">
+            </label>
+            <label class="auth-field" id="authEmailField" hidden>
+                <span data-i18n="authEmail">Email</span>
+                <input type="email" id="authEmail" autocomplete="email" maxlength="254" autocapitalize="none" spellcheck="false">
+            </label>
+            <label class="auth-field">
+                <span data-i18n="authPassword">Password</span>
+                <input type="password" id="authPassword" autocomplete="current-password" maxlength="128">
+            </label>
+            <p id="authError" class="auth-error" role="alert" hidden></p>
+            <button type="submit" id="authSubmit" class="primary-button" data-i18n="authSignIn">Sign In</button>
+        </form>
+    </div>
+</div>
+
 <div id="toasts" class="toasts" aria-live="polite"></div>
 
 <script>
@@ -548,7 +605,7 @@
 })();
 </script>
 
-<script type="module" src="./app.js"></script>
+<script type="module" src="/app.js"></script>
 
 </body>
 </html>

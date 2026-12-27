@@ -51,6 +51,13 @@ app.get(["/", "/index.html"], (req, res) => {
     res.sendFile(path.join(__dirname, "index.html"));
 });
 
+// SPA fallback for account panel routes (/u/:username). index.html references
+// its assets with root-relative URLs so nested routes load cleanly.
+app.get("/u/:username", (req, res) => {
+    res.setHeader("Cache-Control", "no-cache");
+    res.sendFile(path.join(__dirname, "index.html"));
+});
+
 // Search-engine metadata routes are exposed only when the files exist.
 const ROBOTS_PATH = path.join(__dirname, "robots.txt");
 if (fs.existsSync(ROBOTS_PATH)) {

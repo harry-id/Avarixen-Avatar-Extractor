@@ -2,6 +2,19 @@
 
 All notable changes to Avarixen Avatar Extractor are documented here.
 
+## [1.4.0-beta.1] - 2026-12-27
+
+### Added
+- Account foundation on the backend: optional MySQL (`mysql2/promise`, configurable `DB_POOL_SIZE`) configuration, plain SQL migrations (`backend/migrations/001_init_accounts.sql`) for `users`, `sessions`, and `audit_logs`, and an idempotent migration runner (`npm run migrate`).
+- Email/password auth API: `POST /api/auth/register`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`, and public `GET /api/users/:username` profiles. Passwords use `crypto.scrypt` with per-user random salts and `timingSafeEqual`; sessions store only the SHA-256 hash of an opaque host-only `HttpOnly` cookie.
+- Strict per-IP auth rate limiter, Origin allowlist CSRF guard on state-changing auth routes, credentialed CORS that echoes only exact allowlisted origins, and EN/ID messages. Auth routes return `503` when `AUTH_ENABLED=false` or MySQL is unconfigured, without affecting `/api/health` or `/api/roblox/*`.
+- Frontend account UI: Sign In / Register modal, compact sidebar account status, and a themed `/u/:username` Account Panel (collapsible General section with live Overview + WIP Published Assets/API Keys, admin-only Admin section, owner Sign Out, public-only visitor overview). The Avatar Exporter remains fully usable while signed out.
+- Tests: `backend/test/auth.test.js` (in-memory repository stub + optional `TEST_DB_URL` live MySQL block), migration/config tests, frontend unit tests, and Playwright coverage for `/u/demo`, guest exporter, and mocked auth flows.
+
+### Changed
+- `frontend/index.html` now references root-relative `/styles.css` and `/app.js`, and `frontend/server.js` serves the SPA fallback for `/u/:username` with the existing MIME types and CSP headers.
+- Worker environment allowlist explicitly keeps `DB_*`, `SESSION_*`, and `WEBAUTHN_*` out of conversion worker threads.
+
 ## [Unreleased]
 
 ### Fixed

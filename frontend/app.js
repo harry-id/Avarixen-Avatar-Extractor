@@ -34,6 +34,8 @@ import {
     normalizeTheme,
     loadStoredTheme,
     cameraPositionForPreset,
+    parseAccountPath,
+    isOwnProfile,
     escapeHTML,
     explorerNode,
     disposeMaterialCreator,
@@ -108,6 +110,17 @@ function setLanguage(lang) {
     // The account panel is built dynamically, so it needs an explicit refresh.
     if (typeof renderAccountInfo === "function") {
         renderAccountInfo();
+    }
+
+    // Auth/account UI is dynamic too; keep its labels in sync.
+    if (typeof renderSidebarAccount === "function") {
+        renderSidebarAccount();
+    }
+    if (typeof renderAccountPanel === "function") {
+        renderAccountPanel();
+    }
+    if (typeof updateAuthModalTexts === "function") {
+        updateAuthModalTexts();
     }
 }
 
@@ -2849,6 +2862,8 @@ updateViewerDiagnostics();
 
 // ===== Redesigned shell wiring: sidebar, views, changelog,
 // settings defaults, camera presets, and the debug panel. =====
+let activateViewExternal = null;
+let setSidebarOpenExternal = null;
 {
     const backdropEl = document.getElementById("sidebarBackdrop");
     const reopenEl = document.getElementById("sidebarOpenBtn");
@@ -2917,8 +2932,15 @@ updateViewerDiagnostics();
         }
         window.scrollTo({ top: 0 });
     };
+    activateViewExternal = activateView;
+    setSidebarOpenExternal = setSidebarOpen;
     document.querySelectorAll(".nav-item[data-view]").forEach((item) => {
-        item.addEventListener("click", () => activateView(item.dataset.view));
+        item.addEventListener("click", () => {
+            if (parseAccountPath(location.pathname)) {
+                history.pushState({}, "", "/");
+            }
+            activateView(item.dataset.view);
+        });
     });
     document.querySelectorAll("[data-open-settings]").forEach((el) => {
         el.addEventListener("click", () => activateView("settings"));
@@ -3211,6 +3233,11 @@ updateViewerDiagnostics();
         if (event.key !== "Escape") {
             return;
         }
+        const authModalEl = document.getElementById("authModal");
+        if (authModalEl && !authModalEl.hidden) {
+            closeAuthModal();
+            return;
+        }
         if (changelogModal && !changelogModal.hidden) {
             closeChangelog();
             return;
@@ -3272,6 +3299,610 @@ updateViewerDiagnostics();
         applyBackfaceCulling(event.target.checked);
     });
 }
+
+// ===== Accounts: auth modal, sidebar status, and /u/:username panel =====
+let currentAuthUser = null;
+let authModalMode = "login";
+let authSubmitting = false;
+let accountRequestSeq = 0;
+const accountState = {
+    username: null,
+    loading: false,
+    profile: null,
+    error: null,
+    errorKey: null
+};
+
+function authApiFetch(pathName, options = {}) {
+    const headers = { ...(options.headers || {}) };
+    if (options.body !== undefined && !headers["Content-Type"]) {
+        headers["Content-Type"] = "application/json";
+    }
+    return fetch(`${BACKEND_URL}${pathName}`, {
+        ...options,
+        credentials: "include",
+        headers
+    });
+}
+
+async function readJsonSafe(response) {
+    try {
+        return await response.json();
+    } catch {
+        return null;
+    }
+}
+
+function renderSidebarAccount() {
+    const guestEl = document.getElementById("sidebarAccountGuest");
+    const userEl = document.getElementById("sidebarAccountUser");
+    if (!guestEl || !userEl) {
+        return;
+    }
+
+    const user = currentAuthUser;
+    if (!user) {
+        guestEl.hidden = false;
+        userEl.hidden = true;
+        return;
+    }
+
+    guestEl.hidden = true;
+    userEl.hidden = false;
+
+    const label = user.displayName || user.username || "?";
+    const avatarEl = document.getElementById("sidebarAccountAvatar");
+    const nameEl = document.getElementById("sidebarAccountName");
+    const handleEl = document.getElementById("sidebarAccountHandle");
+    const linkEl = document.getElementById("sidebarAccountLink");
+
+    if (avatarEl) {
+        avatarEl.textContent = label.trim().charAt(0).toUpperCase() || "?";
+    }
+    if (nameEl) {
+        nameEl.textContent = label;
+    }
+    if (handleEl) {
+        handleEl.textContent = `@${user.username}`;
+    }
+    if (linkEl) {
+        linkEl.href = `/u/${encodeURIComponent(user.username)}`;
+        linkEl.title = t("accountPanelTitle");
+    }
+}
+
+async function refreshAuthMe() {
+    try {
+        const response = await authApiFetch("/api/auth/me");
+        const data = await readJsonSafe(response);
+        if (response.ok && data) {
+            currentAuthUser = data.authenticated && data.user ? data.user : null;
+        }
+    } catch {
+        // Keep the last known state on transient network failure; cold boot
+        // stays signed out without console errors.
+    }
+    renderSidebarAccount();
+    return currentAuthUser;
+}
+
+function updateAuthModalTexts() {
+    const isRegister = authModalMode === "register";
+    const titleEl = document.getElementById("authModalTitle");
+    const submitEl = document.getElementById("authSubmit");
+    const closeEl = document.getElementById("authModalClose");
+    const tabLogin = document.getElementById("authTabLogin");
+    const tabRegister = document.getElementById("authTabRegister");
+
+    if (titleEl) {
+        titleEl.textContent = t(isRegister ? "authRegisterTitle" : "authSignInTitle");
+    }
+    if (submitEl) {
+        submitEl.textContent = authSubmitting
+            ? t("authSubmitting")
+            : t(isRegister ? "authRegister" : "authSignIn");
+    }
+    if (closeEl) {
+        closeEl.setAttribute("aria-label", t("authModalClose"));
+        closeEl.title = t("authModalClose");
+    }
+    if (tabLogin) {
+        tabLogin.classList.toggle("is-active", !isRegister);
+        tabLogin.setAttribute("aria-selected", String(!isRegister));
+    }
+    if (tabRegister) {
+        tabRegister.classList.toggle("is-active", isRegister);
+        tabRegister.setAttribute("aria-selected", String(isRegister));
+    }
+}
+
+function hideAuthError() {
+    const errorEl = document.getElementById("authError");
+    if (errorEl) {
+        errorEl.hidden = true;
+        errorEl.textContent = "";
+    }
+}
+
+function showAuthError(message) {
+    const errorEl = document.getElementById("authError");
+    if (errorEl) {
+        errorEl.textContent = message;
+        errorEl.hidden = false;
+    }
+}
+
+function setAuthModalMode(mode) {
+    authModalMode = mode === "register" ? "register" : "login";
+    const isRegister = authModalMode === "register";
+
+    const displayNameField = document.getElementById("authDisplayNameField");
+    const usernameField = document.getElementById("authUsernameField");
+    const identifierField = document.getElementById("authIdentifierField");
+    const emailField = document.getElementById("authEmailField");
+    const passwordInput = document.getElementById("authPassword");
+
+    if (displayNameField) displayNameField.hidden = !isRegister;
+    if (usernameField) usernameField.hidden = !isRegister;
+    if (identifierField) identifierField.hidden = isRegister;
+    if (emailField) emailField.hidden = !isRegister;
+    if (passwordInput) {
+        passwordInput.autocomplete = isRegister ? "new-password" : "current-password";
+    }
+
+    hideAuthError();
+    updateAuthModalTexts();
+}
+
+function openAuthModal(mode = "login") {
+    const modalEl = document.getElementById("authModal");
+    if (!modalEl) {
+        return;
+    }
+    setAuthModalMode(mode);
+    modalEl.hidden = false;
+    const focusTarget = document.getElementById(
+        authModalMode === "register" ? "authUsername" : "authIdentifier"
+    );
+    if (focusTarget) {
+        setTimeout(() => focusTarget.focus(), 0);
+    }
+}
+
+function closeAuthModal() {
+    const modalEl = document.getElementById("authModal");
+    if (modalEl) {
+        modalEl.hidden = true;
+    }
+    hideAuthError();
+}
+
+async function signOutCurrentUser() {
+    try {
+        const response = await authApiFetch("/api/auth/logout", {
+            method: "POST",
+            body: "{}"
+        });
+        const data = await readJsonSafe(response);
+        if (!response.ok) {
+            showToast("error", (data && data.message) || t("authGenericError"));
+            return;
+        }
+    } catch {
+        showToast("error", t("authOffline"));
+        return;
+    }
+
+    currentAuthUser = null;
+    renderSidebarAccount();
+    showToast("success", t("authSignedOutToast"));
+    if (accountState.username) {
+        await loadAccountProfile(accountState.username);
+    }
+}
+
+function formatAccountDate(value) {
+    if (!value) {
+        return "—";
+    }
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) {
+        return "—";
+    }
+    try {
+        return new Intl.DateTimeFormat(getCurrentLang() === "id" ? "id-ID" : "en-US", {
+            year: "numeric",
+            month: "short",
+            day: "numeric"
+        }).format(date);
+    } catch {
+        return date.toISOString().slice(0, 10);
+    }
+}
+
+function accountFact(label, value, { mono = false } = {}) {
+    const valueHtml = value === null || value === undefined || value === ""
+        ? "—"
+        : escapeHTML(String(value));
+    return (
+        `<div class="account-fact">` +
+        `<dt>${escapeHTML(label)}</dt>` +
+        `<dd${mono ? ' class="account-mono"' : ""}>${valueHtml}</dd>` +
+        `</div>`
+    );
+}
+
+function showAccountPanelView() {
+    document.querySelectorAll(".app-view").forEach((section) => {
+        section.hidden = section.id !== "view-account";
+    });
+    document.querySelectorAll(".nav-item[data-view]").forEach((item) => {
+        item.classList.remove("is-active");
+    });
+    if (window.innerWidth < 960 && typeof setSidebarOpenExternal === "function") {
+        setSidebarOpenExternal(false);
+    }
+    window.scrollTo({ top: 0 });
+}
+
+function navigateToAccount(username) {
+    const target = `/u/${encodeURIComponent(username)}`;
+    if (location.pathname !== target) {
+        history.pushState({}, "", target);
+    }
+    loadAccountProfile(username);
+}
+
+async function loadAccountProfile(username) {
+    const seq = ++accountRequestSeq;
+    accountState.username = username;
+    accountState.loading = true;
+    accountState.profile = null;
+    accountState.error = null;
+    accountState.errorKey = null;
+
+    showAccountPanelView();
+    renderAccountPanel();
+
+    try {
+        const [profileResponse, meResult] = await Promise.all([
+            authApiFetch(`/api/users/${encodeURIComponent(username)}`),
+            (async () => {
+                try {
+                    const response = await authApiFetch("/api/auth/me");
+                    const data = await readJsonSafe(response);
+                    return { ok: response.ok, data };
+                } catch {
+                    return { ok: false, data: null };
+                }
+            })()
+        ]);
+
+        if (seq !== accountRequestSeq) {
+            return;
+        }
+
+        if (meResult.ok && meResult.data) {
+            currentAuthUser = meResult.data.authenticated && meResult.data.user
+                ? meResult.data.user
+                : null;
+            renderSidebarAccount();
+        }
+
+        const profileData = await readJsonSafe(profileResponse);
+        if (!profileResponse.ok || !profileData || !profileData.success) {
+            accountState.loading = false;
+            accountState.error = (profileData && profileData.message) || null;
+            accountState.errorKey = profileResponse.status === 404
+                ? "accountNotFound"
+                : "accountUnavailable";
+            renderAccountPanel();
+            return;
+        }
+
+        accountState.loading = false;
+        accountState.profile = profileData.user;
+        renderAccountPanel();
+    } catch {
+        if (seq !== accountRequestSeq) {
+            return;
+        }
+        accountState.loading = false;
+        accountState.errorKey = "accountUnavailable";
+        renderAccountPanel();
+    }
+}
+
+function renderAccountPanel() {
+    const container = document.getElementById("accountPanel");
+    if (!container) {
+        return;
+    }
+
+    if (!accountState.username) {
+        container.innerHTML = "";
+        return;
+    }
+
+    if (accountState.loading) {
+        container.innerHTML =
+            `<div class="account-shell"><div class="placeholder-card account-message">` +
+            `<p>${escapeHTML(t("accountLoading"))}</p></div></div>`;
+        return;
+    }
+
+    if (accountState.errorKey) {
+        const isNotFound = accountState.errorKey === "accountNotFound";
+        const title = t(isNotFound ? "accountNotFoundTitle" : "accountUnavailable");
+        const body = accountState.error ||
+            t(isNotFound ? "accountNotFoundBody" : "accountUnavailable");
+        container.innerHTML =
+            `<div class="account-shell"><div class="placeholder-card account-message">` +
+            `<h2>${escapeHTML(title)}</h2><p>${escapeHTML(body)}</p>` +
+            `<button type="button" class="primary-button" data-account-action="back">` +
+            `${escapeHTML(t("accountBackToExporter"))}</button></div></div>`;
+        return;
+    }
+
+    const profile = accountState.profile;
+    if (!profile) {
+        return;
+    }
+
+    const owner = isOwnProfile(currentAuthUser, profile);
+    const isAdmin = Boolean(currentAuthUser && currentAuthUser.role === "admin");
+    const roleLabel = profile.role === "admin"
+        ? t("accountRoleAdmin")
+        : t("accountRoleUser");
+    const initial = (profile.displayName || profile.username || "?")
+        .trim()
+        .charAt(0)
+        .toUpperCase() || "?";
+    const bioHtml = profile.bio
+        ? escapeHTML(profile.bio)
+        : `<span class="account-muted">${escapeHTML(t("accountBioEmpty"))}</span>`;
+
+    const publicFacts = [
+        accountFact(t("accountUsernameLabel"), profile.username, { mono: true }),
+        accountFact(t("accountDisplayNameLabel"), profile.displayName || profile.username),
+        accountFact(t("accountPublicIdLabel"), profile.publicId, { mono: true }),
+        accountFact(t("accountRobloxIdLabel"), profile.robloxUserId, { mono: true }),
+        accountFact(t("accountRoleLabel"), roleLabel),
+        accountFact(t("accountJoinedLabel"), formatAccountDate(profile.createdAt))
+    ].join("");
+
+    let sectionsHtml = "";
+    if (owner) {
+        const selfEmail = (currentAuthUser && currentAuthUser.email) || "—";
+        const statusKey = profile.status === "suspended" || (currentAuthUser && currentAuthUser.status === "suspended")
+            ? "accountStatusSuspended"
+            : "accountStatusActive";
+        const ownerFacts = [
+            accountFact(t("accountEmailLabel"), selfEmail, { mono: true }),
+            accountFact(t("accountRoleLabel"), roleLabel),
+            accountFact(t("accountStatusLabel"), t(statusKey)),
+            accountFact(t("accountJoinedLabel"), formatAccountDate(profile.createdAt)),
+            accountFact(
+                t("accountLastLoginLabel"),
+                formatAccountDate(currentAuthUser && currentAuthUser.lastLoginAt)
+            ),
+            accountFact(t("accountPublicIdLabel"), profile.publicId, { mono: true }),
+            accountFact(t("accountRobloxIdLabel"), profile.robloxUserId, { mono: true })
+        ].join("");
+
+        sectionsHtml +=
+            `<details class="account-section" open>` +
+            `<summary>${escapeHTML(t("accountGeneral"))}</summary>` +
+            `<div class="account-subnav" role="tablist" aria-label="${escapeHTML(t("accountGeneral"))}">` +
+            `<button type="button" class="account-subnav-item is-active" role="tab" aria-selected="true" data-account-tab="overview">${escapeHTML(t("accountOverview"))}</button>` +
+            `<button type="button" class="account-subnav-item is-wip" role="tab" aria-selected="false" disabled>${escapeHTML(t("accountPublishedAssets"))} <span class="nav-badge">${escapeHTML(t("wipBadge"))}</span></button>` +
+            `<button type="button" class="account-subnav-item is-wip" role="tab" aria-selected="false" disabled>${escapeHTML(t("accountApiKeys"))} <span class="nav-badge">${escapeHTML(t("wipBadge"))}</span></button>` +
+            `</div>` +
+            `<div class="account-overview" role="tabpanel">` +
+            `<p class="account-hint">${escapeHTML(t("accountWipHint"))}</p>` +
+            `<dl class="account-facts">${ownerFacts}</dl>` +
+            `</div>` +
+            `</details>`;
+    } else {
+        sectionsHtml +=
+            `<details class="account-section" open>` +
+            `<summary>${escapeHTML(t("accountPublicProfile"))}</summary>` +
+            `<div class="account-overview">` +
+            `<p class="account-hint">${escapeHTML(t("accountVisitorNote"))}</p>` +
+            `<dl class="account-facts">${publicFacts}</dl>` +
+            `</div>` +
+            `</details>`;
+    }
+
+    if (isAdmin) {
+        sectionsHtml +=
+            `<details class="account-section account-admin" open>` +
+            `<summary>${escapeHTML(t("accountAdmin"))}</summary>` +
+            `<div class="account-subnav" role="tablist" aria-label="${escapeHTML(t("accountAdmin"))}">` +
+            `<button type="button" class="account-subnav-item is-wip" role="tab" aria-selected="false" disabled>${escapeHTML(t("accountUsers"))} <span class="nav-badge">${escapeHTML(t("wipBadge"))}</span></button>` +
+            `</div>` +
+            `<div class="account-overview">` +
+            `<p class="account-hint">${escapeHTML(t("accountAdminPlaceholder"))}</p>` +
+            `</div>` +
+            `</details>`;
+    }
+
+    container.innerHTML =
+        `<div class="account-shell">` +
+        `<div class="account-header-card">` +
+        `<div class="account-avatar-large" aria-hidden="true">${escapeHTML(initial)}</div>` +
+        `<div class="account-identity">` +
+        `<div class="account-title-row">` +
+        `<h2>${escapeHTML(profile.displayName || profile.username)}</h2>` +
+        (profile.role === "admin"
+            ? `<span class="nav-badge">${escapeHTML(roleLabel)}</span>`
+            : "") +
+        (owner
+            ? `<span class="account-owner-badge">${escapeHTML(t("accountOwner"))}</span>`
+            : "") +
+        `</div>` +
+        `<p class="account-handle">@${escapeHTML(profile.username)}</p>` +
+        `<p class="account-bio">${bioHtml}</p>` +
+        `</div>` +
+        `<div class="account-header-actions">` +
+        `<button type="button" class="account-back-btn" data-account-action="back">${escapeHTML(t("accountBackToExporter"))}</button>` +
+        (owner
+            ? `<button type="button" id="accountSignOutBtn" class="account-signout-btn" data-account-action="signout">${escapeHTML(t("authSignOut"))}</button>`
+            : "") +
+        `</div>` +
+        `</div>` +
+        sectionsHtml +
+        `</div>`;
+}
+
+function initAuthAndAccount() {
+    const modalEl = document.getElementById("authModal");
+    const formEl = document.getElementById("authForm");
+    const accountPanelEl = document.getElementById("accountPanel");
+
+    document.getElementById("openAuthModalBtn")?.addEventListener("click", () => {
+        openAuthModal("login");
+    });
+    document.getElementById("openRegisterModalBtn")?.addEventListener("click", () => {
+        openAuthModal("register");
+    });
+    document.getElementById("authTabLogin")?.addEventListener("click", () => {
+        setAuthModalMode("login");
+    });
+    document.getElementById("authTabRegister")?.addEventListener("click", () => {
+        setAuthModalMode("register");
+    });
+    document.getElementById("authModalClose")?.addEventListener("click", closeAuthModal);
+    modalEl?.addEventListener("click", (event) => {
+        if (event.target === modalEl) {
+            closeAuthModal();
+        }
+    });
+
+    formEl?.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        if (authSubmitting) {
+            return;
+        }
+
+        const mode = authModalMode;
+        let payload;
+        if (mode === "register") {
+            const username = (document.getElementById("authUsername")?.value || "")
+                .trim()
+                .toLowerCase();
+            const email = (document.getElementById("authEmail")?.value || "").trim();
+            const password = document.getElementById("authPassword")?.value || "";
+            const displayName = (document.getElementById("authDisplayName")?.value || "").trim();
+            if (!username || !email || !password) {
+                showAuthError(t("authGenericError"));
+                return;
+            }
+            payload = { username, email, password };
+            if (displayName) {
+                payload.displayName = displayName;
+            }
+        } else {
+            const identifier = (document.getElementById("authIdentifier")?.value || "").trim();
+            const password = document.getElementById("authPassword")?.value || "";
+            if (!identifier || !password) {
+                showAuthError(t("authGenericError"));
+                return;
+            }
+            payload = { identifier, password };
+        }
+
+        authSubmitting = true;
+        hideAuthError();
+        updateAuthModalTexts();
+        const submitEl = document.getElementById("authSubmit");
+        if (submitEl) submitEl.disabled = true;
+
+        try {
+            const response = await authApiFetch(
+                mode === "register" ? "/api/auth/register" : "/api/auth/login",
+                {
+                    method: "POST",
+                    body: JSON.stringify(payload)
+                }
+            );
+            const data = await readJsonSafe(response);
+
+            if (!response.ok || !data || !data.success) {
+                showAuthError((data && data.message) || t("authGenericError"));
+                return;
+            }
+
+            currentAuthUser = data.user || currentAuthUser;
+            formEl.reset();
+            closeAuthModal();
+            renderSidebarAccount();
+            const username = (currentAuthUser && currentAuthUser.username) || "";
+            showToast(
+                "success",
+                mode === "register"
+                    ? t("authRegisteredToast", { username })
+                    : t("authWelcome", { username })
+            );
+            if (accountState.username) {
+                await loadAccountProfile(accountState.username);
+            }
+        } catch {
+            showAuthError(t("authOffline"));
+        } finally {
+            authSubmitting = false;
+            if (submitEl) submitEl.disabled = false;
+            updateAuthModalTexts();
+        }
+    });
+
+    document.getElementById("sidebarAccountLink")?.addEventListener("click", (event) => {
+        if (!currentAuthUser) {
+            return;
+        }
+        event.preventDefault();
+        navigateToAccount(currentAuthUser.username);
+    });
+    document.getElementById("sidebarSignOutBtn")?.addEventListener("click", () => {
+        signOutCurrentUser();
+    });
+
+    accountPanelEl?.addEventListener("click", (event) => {
+        const actionEl = event.target.closest("[data-account-action]");
+        if (!actionEl) {
+            return;
+        }
+        const action = actionEl.dataset.accountAction;
+        if (action === "signout") {
+            signOutCurrentUser();
+        } else if (action === "back") {
+            if (parseAccountPath(location.pathname)) {
+                history.pushState({}, "", "/");
+            }
+            if (typeof activateViewExternal === "function") {
+                activateViewExternal("exporter");
+            }
+        }
+    });
+
+    window.addEventListener("popstate", () => {
+        const routeUsername = parseAccountPath(location.pathname);
+        if (routeUsername) {
+            loadAccountProfile(routeUsername);
+        } else if (typeof activateViewExternal === "function") {
+            activateViewExternal("exporter");
+        }
+    });
+
+    const initialRouteUsername = parseAccountPath(location.pathname);
+    if (initialRouteUsername) {
+        loadAccountProfile(initialRouteUsername);
+    } else {
+        refreshAuthMe();
+    }
+}
+
+initAuthAndAccount();
 
 setLanguage(getCurrentLang());
 

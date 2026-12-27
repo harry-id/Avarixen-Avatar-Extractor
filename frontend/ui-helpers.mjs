@@ -119,6 +119,35 @@ export function treeBranchPrefix(depth, isLast = false) {
     return isLast ? "└─" : "├─";
 }
 
+// Parse the account panel SPA route (/u/:username). Returns the decoded
+// username or null for any other path. Kept pure for unit tests.
+export function parseAccountPath(pathname) {
+    const raw = typeof pathname === "string" ? pathname : "";
+    const match = /^\/u\/([^/]+)\/?$/.exec(raw);
+    if (!match) {
+        return null;
+    }
+    try {
+        return decodeURIComponent(match[1]);
+    } catch {
+        return null;
+    }
+}
+
+// True when the signed-in user is viewing their own account panel.
+export function isOwnProfile(currentUser, profile) {
+    if (!currentUser || !profile) {
+        return false;
+    }
+    const current = typeof currentUser.username === "string"
+        ? currentUser.username.trim().toLowerCase()
+        : "";
+    const viewed = typeof profile.username === "string"
+        ? profile.username.trim().toLowerCase()
+        : "";
+    return Boolean(current && viewed && current === viewed);
+}
+
 export function escapeHTML(value) {
     return String(value).replace(
         /[&<>"']/g,
