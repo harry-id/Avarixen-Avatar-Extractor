@@ -13,6 +13,7 @@ const {
     verifyPassword,
     hashSessionToken,
     createAuthRouter,
+    createAccountRouter,
     createPublicUserHandler
 } = require("../auth");
 const { buildWorkerEnv, WORKER_ENV_ALLOWLIST } = require("../worker/conversion-pool");
@@ -78,6 +79,33 @@ function createMemoryRepository() {
                 user.lastLoginAt = when;
             }
         },
+        async updateUserProfile(userId, profile, when) {
+            const user = users.get(userId);
+            if (!user) {
+                return null;
+            }
+            user.displayName = profile.displayName;
+            user.bio = profile.bio || "";
+            user.robloxUserId = profile.robloxUserId ?? null;
+            user.updatedAt = when || new Date();
+            return { ...user };
+        },
+        async updatePasswordHash(userId, passwordHash, when) {
+            const user = users.get(userId);
+            if (user) {
+                user.passwordHash = passwordHash;
+                user.updatedAt = when || new Date();
+            }
+        },
+        async updatePrefsJson(userId, prefsJson, when) {
+            const user = users.get(userId);
+            if (!user) {
+                return null;
+            }
+            user.prefsJson = prefsJson === undefined ? null : JSON.parse(JSON.stringify(prefsJson));
+            user.updatedAt = when || new Date();
+            return { ...user };
+        },
         async createSession(session) {
             sessions.set(session.id, { ...session });
             return session;
@@ -102,8 +130,38 @@ function createMemoryRepository() {
         async deleteSession(sessionId) {
             sessions.delete(sessionId);
         },
+        async listSessionsByUserId(userId, now) {
+            const threshold = new Date(now || new Date()).getTime();
+            return [...sessions.values()]
+                .filter((session) => session.userId === userId)
+                .filter((session) => new Date(session.expiresAt).getTime() > threshold)
+                .map((session) => ({ ...session }));
+        },
+        async deleteSessionForUser(sessionId, userId) {
+            const session = sessions.get(sessionId);
+            if (!session || session.userId !== userId) {
+                return false;
+            }
+            sessions.delete(sessionId);
+            return true;
+        },
+        async deleteOtherSessions(userId, keepSessionId) {
+            let revoked = 0;
+            for (const [id, session] of [...sessions.entries()]) {
+                if (session.userId === userId && id !== keepSessionId) {
+                    sessions.delete(id);
+                    revoked += 1;
+                }
+            }
+            return revoked;
+        },
         async createAuditLog(entry) {
             auditLogs.push({ ...entry });
+        },
+        async findAuditLogsByActor(actorUserId) {
+            return auditLogs
+                .filter((entry) => entry.actorUserId === actorUserId)
+                .map((entry) => ({ ...entry }));
         }
     };
 }
@@ -141,6 +199,16 @@ async function startTestServer(options = {}) {
             production,
             getClientIp: () => "203.0.113.42",
             clientIdentityMode: "none"
+        })
+    );
+    app.use(
+        "/api/account",
+        createAccountRouter({
+            repository: repo,
+            config,
+            corsOrigins,
+            production,
+            now: options.now
         })
     );
     app.get(
@@ -717,12 +785,39 @@ test(
             ssl: url.searchParams.get("ssl") === "true",
             poolSize: 2
         });
-        t.after(() => pool.end());
+
+        let createdUserId = null;
+        let createdPublicId = null;
+
+        // Single cleanup hook: always delete synthetic rows before closing the
+        // pool, regardless of where the test fails.
+        t.after(async () => {
+            try {
+                if (createdUserId) {
+                    await pool.execute(
+                        "DELETE FROM audit_logs WHERE actor_user_id = ? OR target_id = ?",
+                        [createdUserId, createdPublicId]
+                    );
+                    await pool.execute("DELETE FROM users WHERE id = ?", [createdUserId]);
+                }
+            } finally {
+                await pool.end().catch(() => {});
+            }
+        });
 
         const first = await runMigrations(pool);
         const second = await runMigrations(pool);
-        assert.ok(first.newlyApplied.includes("001_init_accounts.sql"));
-        assert.deepEqual(second.newlyApplied, []);
+        assert.deepEqual(second.newlyApplied, [], "second migration run is idempotent");
+        assert.ok(
+            first.newlyApplied.every((name) => /^\d+_.+\.sql$/i.test(name)),
+            "first run only reports valid migration filenames"
+        );
+
+        const [tables] = await pool.query("SHOW TABLES");
+        const tableNames = tables.map((row) => Object.values(row)[0]);
+        for (const table of ["schema_migrations", "users", "sessions", "audit_logs"]) {
+            assert.ok(tableNames.includes(table), `expected table ${table}`);
+        }
 
         const repo = createMysqlRepository(pool);
         const username = `test_${Date.now().toString(36)}`;
@@ -738,17 +833,17 @@ test(
             status: "active",
             robloxUserId: null,
             bio: "",
-            prefsJson: null,
+            prefsJson: { theme: "dark", accent: "blue" },
             createdAt: new Date(),
             updatedAt: new Date(),
             lastLoginAt: null
         });
-        t.after(async () => {
-            await pool.execute("DELETE FROM users WHERE username = ?", [username]);
-        });
+        createdUserId = user.id;
+        createdPublicId = user.publicId;
 
         const foundByUsername = await repo.findUserByUsername(username);
         assert.equal(foundByUsername.publicId, user.publicId);
+        assert.deepEqual(foundByUsername.prefsJson, { theme: "dark", accent: "blue" });
         const foundByEmail = await repo.findUserByEmail(email);
         assert.equal(foundByEmail.id, user.id);
 
@@ -773,5 +868,412 @@ test(
             metadata: { ok: true },
             createdAt: new Date()
         });
+        const logs = await repo.findAuditLogsByActor(user.id);
+        assert.equal(logs.length, 1);
+        assert.deepEqual(logs[0].metadata, { ok: true });
     }
 );
+
+// ---------------------------------------------------------------------------
+// Account profile, security, sessions, and preferences endpoints
+// ---------------------------------------------------------------------------
+
+async function registerAndCookie(base, overrides = {}) {
+    const res = await postJson(base, "/api/auth/register", {
+        username: "account_user",
+        email: "account@example.com",
+        password: "correct-horse-battery",
+        displayName: "Account User",
+        ...overrides
+    });
+    assert.equal(res.status, 201);
+    return sessionCookieFrom(res);
+}
+
+async function sendJson(base, method, pathName, body, { cookie, origin = ALLOWED_ORIGIN, headers = {} } = {}) {
+    const requestHeaders = {
+        "content-type": "application/json",
+        ...headers
+    };
+    if (cookie) requestHeaders.cookie = cookie;
+    if (origin !== undefined) requestHeaders.origin = origin;
+    return fetch(`${base}${pathName}`, {
+        method,
+        headers: requestHeaders,
+        body: body === undefined ? undefined : JSON.stringify(body)
+    });
+}
+
+test("account routes require a valid session and JSON content-type on mutations", async (t) => {
+    const srv = await startTestServer();
+    t.after(() => srv.close());
+
+    const unauth = await fetch(`${srv.base}/api/account/prefs`);
+    assert.equal(unauth.status, 401);
+    assert.equal((await unauth.json()).code, "auth_required");
+
+    const cookie = await registerAndCookie(srv.base);
+
+    const noType = await fetch(`${srv.base}/api/account/profile`, {
+        method: "PATCH",
+        headers: { cookie: cookie.pair, origin: ALLOWED_ORIGIN }
+    });
+    assert.equal(noType.status, 415);
+    assert.equal((await noType.json()).code, "unsupported_media_type");
+
+    const textType = await fetch(`${srv.base}/api/account/profile`, {
+        method: "PATCH",
+        headers: {
+            cookie: cookie.pair,
+            origin: ALLOWED_ORIGIN,
+            "content-type": "text/plain"
+        },
+        body: "{}"
+    });
+    assert.equal(textType.status, 415);
+
+    const arrayBody = await sendJson(srv.base, "PATCH", "/api/account/profile", [], { cookie: cookie.pair });
+    assert.equal(arrayBody.status, 400);
+
+    const badOrigin = await sendJson(
+        srv.base,
+        "PATCH",
+        "/api/account/profile",
+        { displayName: "Nope" },
+        { cookie: cookie.pair, origin: "https://evil.example" }
+    );
+    assert.equal(badOrigin.status, 403);
+    assert.equal((await badOrigin.json()).code, "csrf_failed");
+});
+
+test("PATCH /api/account/profile validates fields, updates user, and writes audit log", async (t) => {
+    const srv = await startTestServer();
+    t.after(() => srv.close());
+
+    const cookie = await registerAndCookie(srv.base);
+
+    const invalidCases = [
+        { displayName: "" },
+        { displayName: "   " },
+        { displayName: "x".repeat(49) },
+        { bio: "x".repeat(281) },
+        { robloxUserId: "abc" },
+        { robloxUserId: "-123" },
+        { robloxUserId: "18446744073709551616" },
+        { robloxUserId: 1.5 },
+        {}
+    ];
+    for (const body of invalidCases) {
+        const res = await sendJson(srv.base, "PATCH", "/api/account/profile", body, { cookie: cookie.pair });
+        assert.equal(res.status, 400, `expected 400 for ${JSON.stringify(body)}`);
+    }
+
+    const res = await sendJson(srv.base, "PATCH", "/api/account/profile", {
+        displayName: "  New Display  ",
+        bio: "  New bio text  ",
+        robloxUserId: "4437958744"
+    }, { cookie: cookie.pair });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.success, true);
+    assert.equal(body.user.displayName, "New Display");
+    assert.equal(body.user.bio, "New bio text");
+    assert.equal(body.user.robloxUserId, "4437958744");
+    assert.equal(body.user.passwordHash, undefined);
+
+    const stored = [...srv.repo.users.values()][0];
+    assert.equal(stored.displayName, "New Display");
+    assert.equal(stored.bio, "New bio text");
+    assert.equal(stored.robloxUserId, "4437958744");
+
+    const audit = srv.repo.auditLogs.filter((entry) => entry.action === "profile_updated");
+    assert.equal(audit.length, 1);
+    assert.deepEqual(audit[0].metadata.fields.sort(), ["bio", "displayName", "robloxUserId"]);
+
+    const cleared = await sendJson(srv.base, "PATCH", "/api/account/profile", {
+        robloxUserId: null
+    }, { cookie: cookie.pair });
+    assert.equal(cleared.status, 200);
+    assert.equal((await cleared.json()).user.robloxUserId, null);
+
+    // snake_case request aliases are accepted too.
+    const snake = await sendJson(srv.base, "PATCH", "/api/account/profile", {
+        display_name: "Snake Name",
+        roblox_user_id: "12345"
+    }, { cookie: cookie.pair });
+    assert.equal(snake.status, 200);
+    const snakeBody = await snake.json();
+    assert.equal(snakeBody.user.displayName, "Snake Name");
+    assert.equal(snakeBody.user.robloxUserId, "12345");
+});
+
+test("POST /api/account/password rejects wrong current password and revokes only other sessions", async (t) => {
+    const srv = await startTestServer();
+    t.after(() => srv.close());
+
+    const firstCookie = await registerAndCookie(srv.base);
+    const login = await postJson(srv.base, "/api/auth/login", {
+        identifier: "account_user",
+        password: "correct-horse-battery"
+    });
+    assert.equal(login.status, 200);
+    const secondCookie = sessionCookieFrom(login);
+    assert.equal(srv.repo.sessions.size, 2);
+
+    const wrong = await sendJson(srv.base, "POST", "/api/account/password", {
+        currentPassword: "wrong-password",
+        newPassword: "new-horse-battery"
+    }, { cookie: firstCookie.pair });
+    assert.equal(wrong.status, 401);
+    assert.equal((await wrong.json()).code, "invalid_current_password");
+
+    const short = await sendJson(srv.base, "POST", "/api/account/password", {
+        currentPassword: "correct-horse-battery",
+        newPassword: "short"
+    }, { cookie: firstCookie.pair });
+    assert.equal(short.status, 400);
+
+    const ok = await sendJson(srv.base, "POST", "/api/account/password", {
+        currentPassword: "correct-horse-battery",
+        newPassword: "new-horse-battery"
+    }, { cookie: firstCookie.pair });
+    assert.equal(ok.status, 200);
+    const okBody = await ok.json();
+    assert.equal(okBody.success, true);
+    assert.equal(okBody.revokedSessions, 1);
+
+    assert.equal(srv.repo.sessions.size, 1, "only the current session remains");
+    assert.ok(srv.repo.sessions.has(hashSessionToken(firstCookie.value)));
+
+    const meCurrent = await fetch(`${srv.base}/api/auth/me`, {
+        headers: { cookie: firstCookie.pair }
+    });
+    assert.equal((await meCurrent.json()).authenticated, true);
+
+    const meOther = await fetch(`${srv.base}/api/auth/me`, {
+        headers: { cookie: secondCookie.pair }
+    });
+    assert.equal((await meOther.json()).authenticated, false);
+
+    const oldLogin = await postJson(srv.base, "/api/auth/login", {
+        identifier: "account_user",
+        password: "correct-horse-battery"
+    });
+    assert.equal(oldLogin.status, 401);
+
+    const newLogin = await postJson(srv.base, "/api/auth/login", {
+        identifier: "account_user",
+        password: "new-horse-battery"
+    });
+    assert.equal(newLogin.status, 200);
+
+    const audit = srv.repo.auditLogs.filter((entry) => entry.action === "password_changed");
+    assert.equal(audit.length, 1);
+});
+
+test("GET/DELETE/revoke-others account sessions hide IDs, enforce ownership, and keep current", async (t) => {
+    const srv = await startTestServer();
+    t.after(() => srv.close());
+
+    const firstCookie = await registerAndCookie(srv.base);
+    const login = await fetch(`${srv.base}/api/auth/login`, {
+        method: "POST",
+        headers: {
+            "content-type": "application/json",
+            "user-agent": "second-device-agent"
+        },
+        body: JSON.stringify({
+            identifier: "account_user",
+            password: "correct-horse-battery"
+        })
+    });
+    assert.equal(login.status, 200);
+    const secondCookie = sessionCookieFrom(login);
+
+    const listRes = await fetch(`${srv.base}/api/account/sessions`, {
+        headers: { cookie: firstCookie.pair }
+    });
+    assert.equal(listRes.status, 200);
+    const listBody = await listRes.json();
+    assert.equal(listBody.success, true);
+    assert.equal(listBody.sessions.length, 2);
+
+    for (const session of listBody.sessions) {
+        assert.deepEqual(
+            Object.keys(session).sort(),
+            ["createdAt", "expiresAt", "ipPrefix", "isCurrent", "lastUsedAt", "ref", "userAgent"].sort()
+        );
+        assert.match(session.ref, /^[a-f0-9]{16}$/);
+        assert.equal(session.id, undefined);
+    }
+    const current = listBody.sessions.find((session) => session.isCurrent);
+    const other = listBody.sessions.find((session) => !session.isCurrent);
+    assert.ok(current);
+    assert.ok(other);
+    assert.equal(other.userAgent, "second-device-agent");
+
+    const rawList = JSON.stringify(listBody);
+    for (const sessionId of srv.repo.sessions.keys()) {
+        assert.ok(!rawList.includes(sessionId), "full session hash must not be exposed");
+    }
+    assert.ok(!rawList.includes(firstCookie.value));
+    assert.ok(!rawList.includes(secondCookie.value));
+
+    // Another user cannot revoke a session ref they do not own.
+    const otherUserCookie = await registerAndCookie(srv.base, {
+        username: "other_account",
+        email: "other@example.com"
+    });
+    const otherList = await (await fetch(`${srv.base}/api/account/sessions`, {
+        headers: { cookie: otherUserCookie.pair }
+    })).json();
+    const crossRes = await fetch(`${srv.base}/api/account/sessions/${otherList.sessions[0].ref}`, {
+        method: "DELETE",
+        headers: { cookie: firstCookie.pair, origin: ALLOWED_ORIGIN }
+    });
+    assert.equal(crossRes.status, 404);
+    const otherMe = await fetch(`${srv.base}/api/auth/me`, {
+        headers: { cookie: otherUserCookie.pair }
+    });
+    assert.equal((await otherMe.json()).authenticated, true);
+
+    // Revoke all other sessions: current stays alive, the other dies.
+    const revokeOthers = await sendJson(
+        srv.base,
+        "POST",
+        "/api/account/sessions/revoke-others",
+        {},
+        { cookie: firstCookie.pair }
+    );
+    assert.equal(revokeOthers.status, 200);
+    assert.equal((await revokeOthers.json()).revoked, 1);
+
+    const meCurrent = await fetch(`${srv.base}/api/auth/me`, {
+        headers: { cookie: firstCookie.pair }
+    });
+    assert.equal((await meCurrent.json()).authenticated, true);
+    const meOther = await fetch(`${srv.base}/api/auth/me`, {
+        headers: { cookie: secondCookie.pair }
+    });
+    assert.equal((await meOther.json()).authenticated, false);
+
+    // Individual revoke of a newly-created session.
+    const login3 = await postJson(srv.base, "/api/auth/login", {
+        identifier: "account_user",
+        password: "correct-horse-battery"
+    });
+    assert.equal(login3.status, 200);
+    const thirdCookie = sessionCookieFrom(login3);
+    const list3 = await (await fetch(`${srv.base}/api/account/sessions`, {
+        headers: { cookie: firstCookie.pair }
+    })).json();
+    const thirdSession = list3.sessions.find((session) => !session.isCurrent);
+    assert.ok(thirdSession);
+
+    const deleteRes = await fetch(`${srv.base}/api/account/sessions/${thirdSession.ref}`, {
+        method: "DELETE",
+        headers: { cookie: firstCookie.pair, origin: ALLOWED_ORIGIN }
+    });
+    assert.equal(deleteRes.status, 200);
+    const meThird = await fetch(`${srv.base}/api/auth/me`, {
+        headers: { cookie: thirdCookie.pair }
+    });
+    assert.equal((await meThird.json()).authenticated, false);
+
+    const unknownDelete = await fetch(`${srv.base}/api/account/sessions/0123456789abcdef`, {
+        method: "DELETE",
+        headers: { cookie: firstCookie.pair, origin: ALLOWED_ORIGIN }
+    });
+    assert.equal(unknownDelete.status, 404);
+});
+
+test("GET/PUT /api/account/prefs whitelists keys, validates bounds, and strips/rejects unknown keys", async (t) => {
+    const srv = await startTestServer();
+    t.after(() => srv.close());
+
+    const cookie = await registerAndCookie(srv.base);
+
+    const initial = await fetch(`${srv.base}/api/account/prefs`, {
+        headers: { cookie: cookie.pair }
+    });
+    assert.equal(initial.status, 200);
+    assert.deepEqual((await initial.json()).prefs, {});
+
+    const full = {
+        theme: "light",
+        accent: "violet",
+        format: "fbx",
+        subdivision: "2",
+        rigVersion: "standard",
+        bendAllByDefault: true,
+        autoRigDefault: false,
+        exportName: "{username}_{userId}"
+    };
+    const putRes = await sendJson(srv.base, "PUT", "/api/account/prefs", full, {
+        cookie: cookie.pair
+    });
+    assert.equal(putRes.status, 200);
+    const putBody = await putRes.json();
+    assert.equal(putBody.success, true);
+    assert.deepEqual(putBody.prefs, full);
+
+    const stored = [...srv.repo.users.values()][0];
+    assert.deepEqual(stored.prefsJson, full);
+
+    const partial = await sendJson(srv.base, "PUT", "/api/account/prefs", {
+        prefs: {
+            theme: "dark",
+            subdivision: 3,
+            bendAllByDefault: "true",
+            autoRigDefault: "false"
+        }
+    }, { cookie: cookie.pair });
+    assert.equal(partial.status, 200);
+    const partialBody = await partial.json();
+    assert.equal(partialBody.prefs.theme, "dark");
+    assert.equal(partialBody.prefs.accent, "violet", "existing valid prefs are preserved");
+    assert.equal(partialBody.prefs.subdivision, "3");
+    assert.equal(partialBody.prefs.bendAllByDefault, true);
+    assert.equal(partialBody.prefs.autoRigDefault, false);
+
+    const unknown = await sendJson(srv.base, "PUT", "/api/account/prefs", {
+        theme: "light",
+        customApiUrl: "https://evil.example"
+    }, { cookie: cookie.pair });
+    assert.equal(unknown.status, 400);
+    assert.equal((await unknown.json()).code, "unknown_pref");
+
+    const localOnly = await sendJson(srv.base, "PUT", "/api/account/prefs", {
+        aae_api_base_url: "https://evil.example"
+    }, { cookie: cookie.pair });
+    assert.equal(localOnly.status, 400);
+
+    const invalidTheme = await sendJson(srv.base, "PUT", "/api/account/prefs", {
+        theme: "neon"
+    }, { cookie: cookie.pair });
+    assert.equal(invalidTheme.status, 400);
+    assert.equal((await invalidTheme.json()).code, "invalid_pref");
+
+    const longName = await sendJson(srv.base, "PUT", "/api/account/prefs", {
+        exportName: "x".repeat(129)
+    }, { cookie: cookie.pair });
+    assert.equal(longName.status, 400);
+
+    const noType = await fetch(`${srv.base}/api/account/prefs`, {
+        method: "PUT",
+        headers: { cookie: cookie.pair, origin: ALLOWED_ORIGIN }
+    });
+    assert.equal(noType.status, 415);
+
+    // Unknown keys were never persisted.
+    const after = await fetch(`${srv.base}/api/account/prefs`, {
+        headers: { cookie: cookie.pair }
+    });
+    const afterBody = await after.json();
+    assert.equal(afterBody.prefs.theme, "dark");
+    assert.equal(afterBody.prefs.customApiUrl, undefined);
+    assert.equal(afterBody.prefs.aae_api_base_url, undefined);
+
+    const audit = srv.repo.auditLogs.filter((entry) => entry.action === "prefs_updated");
+    assert.ok(audit.length >= 2);
+});

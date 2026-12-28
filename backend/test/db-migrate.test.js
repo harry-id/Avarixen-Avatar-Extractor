@@ -7,10 +7,12 @@ const path = require("path");
 
 const {
     MIGRATIONS_DIR,
+    resolveMigrationsDir,
     listMigrationFiles,
     splitSqlStatements,
     runMigrations
 } = require("../db/migrate");
+const { parseJsonColumn, mapUser, mapAuditLog } = require("../db/repository");
 const { resolveDbConfig, resolveAuthConfig } = require("../config");
 
 test("001_init_accounts.sql defines users, sessions, and audit_logs", () => {
@@ -75,12 +77,80 @@ test("runMigrations applies each file once and records it in schema_migrations",
     assert.equal(executed.length, countAfterFirst + 2, "only schema check + select on rerun");
 });
 
+test("migrations directory resolves relative to migrate.js and supports flattened layout", () => {
+    assert.equal(
+        MIGRATIONS_DIR,
+        path.resolve(__dirname, "..", "migrations"),
+        "backend/db/migrate.js resolves backend/migrations regardless of cwd"
+    );
+
+    const tmpRoot = fs.mkdtempSync(path.join(require("os").tmpdir(), "aae-migrate-layout-"));
+    try {
+        fs.mkdirSync(path.join(tmpRoot, "migrations"));
+        // Flattened layout: <root>/migrate.js with sibling <root>/migrations.
+        assert.equal(
+            resolveMigrationsDir(tmpRoot),
+            path.join(tmpRoot, "migrations")
+        );
+        // Nested layout: <root>/db/migrate.js with <root>/migrations.
+        fs.mkdirSync(path.join(tmpRoot, "db"));
+        assert.equal(
+            resolveMigrationsDir(path.join(tmpRoot, "db")),
+            path.join(tmpRoot, "migrations")
+        );
+    } finally {
+        fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+});
+
+test("parseJsonColumn handles parsed objects, JSON strings, buffers, null, and invalid values", () => {
+    const objectValue = { theme: "dark", nested: { a: 1 } };
+    assert.equal(parseJsonColumn(objectValue), objectValue);
+    assert.deepEqual(parseJsonColumn(JSON.stringify(objectValue)), objectValue);
+    assert.deepEqual(parseJsonColumn(Buffer.from(JSON.stringify(objectValue))), objectValue);
+    assert.equal(parseJsonColumn(null), null);
+    assert.equal(parseJsonColumn(undefined), null);
+    assert.equal(parseJsonColumn(""), null);
+    assert.equal(parseJsonColumn("not-json"), null);
+
+    const user = mapUser({
+        id: 1,
+        public_id: "pub",
+        username: "demo",
+        display_name: "Demo",
+        email: null,
+        email_verified_at: null,
+        password_hash: null,
+        role: "user",
+        status: "active",
+        roblox_user_id: null,
+        bio: "",
+        prefs_json: JSON.stringify({ theme: "light" }),
+        created_at: null,
+        updated_at: null,
+        last_login_at: null
+    });
+    assert.deepEqual(user.prefsJson, { theme: "light" });
+
+    const audit = mapAuditLog({
+        id: 2,
+        actor_user_id: 1,
+        target_type: "user",
+        target_id: "pub",
+        action: "test",
+        metadata: JSON.stringify({ ok: true }),
+        created_at: null
+    });
+    assert.deepEqual(audit.metadata, { ok: true });
+});
+
 test("resolveDbConfig requires host/name/user and applies defaults", () => {
     const unconfigured = resolveDbConfig({});
     assert.equal(unconfigured.configured, false);
     assert.equal(unconfigured.port, 3306);
     assert.equal(unconfigured.ssl, false);
     assert.equal(unconfigured.poolSize, 5);
+    assert.equal(unconfigured.autoMigrate, false, "DB_AUTO_MIGRATE defaults to false");
 
     const configured = resolveDbConfig({
         DB_HOST: "db.internal",
@@ -89,12 +159,14 @@ test("resolveDbConfig requires host/name/user and applies defaults", () => {
         DB_USER: "aae",
         DB_PASSWORD: "secret",
         DB_SSL: "true",
-        DB_POOL_SIZE: "9"
+        DB_POOL_SIZE: "9",
+        DB_AUTO_MIGRATE: "true"
     });
     assert.equal(configured.configured, true);
     assert.equal(configured.port, 3307);
     assert.equal(configured.ssl, true);
     assert.equal(configured.poolSize, 9);
+    assert.equal(configured.autoMigrate, true);
 });
 
 test("resolveAuthConfig defaults AUTH_ENABLED from DB configuration and cookie security from production", () => {
