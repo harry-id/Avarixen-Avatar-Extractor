@@ -1863,7 +1863,7 @@ button:not(.nav-item):not(.icon-button):hover { background: var(--aae-button-hov
     cursor: pointer;
 }
 .changelog-btn:hover { color: var(--aae-text); background: var(--aae-hover); }
-/* Keep footer View Changelog button compact next to v1.4.0-beta.1 */
+/* Keep footer View Changelog button compact next to v1.4.0-beta.2 */
 #footerChangelogBtn.changelog-btn {
     height: auto;
     min-height: 0;
@@ -3094,5 +3094,174 @@ a:focus-visible,
         width: 48px;
         height: 48px;
         font-size: 20px;
+    }
+}
+
+/* ========================================================================
+   v1.4.0-beta.2: profile editing, Security, and Preferences account tabs
+   ======================================================================== */
+
+.auth-field textarea {
+    min-height: 84px;
+    padding: 8px 10px;
+    background: var(--aae-input-bg);
+    border: 1px solid var(--aae-border);
+    border-radius: 6px;
+    color: var(--aae-text);
+    font-size: 14px;
+    font-family: inherit;
+    resize: vertical;
+    width: 100%;
+    box-sizing: border-box;
+}
+
+.auth-field textarea:focus {
+    border-color: var(--accent);
+    outline: 2px solid var(--accent-soft);
+}
+
+.account-form {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 14px;
+    background: var(--aae-elevated);
+    border: 1px solid var(--aae-border);
+    border-radius: 8px;
+}
+
+.account-form h3,
+.account-sessions h3,
+.account-subheading {
+    margin: 0;
+    font-size: 14px;
+    color: var(--aae-text);
+}
+
+.account-form-actions {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.account-form .primary-button {
+    height: 36px;
+    padding: 0 14px;
+    background: var(--accent) !important;
+    border: 1px solid var(--accent) !important;
+    color: var(--accent-contrast) !important;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: 13px;
+}
+
+.account-form .primary-button:hover:not(:disabled) {
+    background: var(--accent-hover) !important;
+    border-color: var(--accent-hover) !important;
+}
+
+.account-form .primary-button:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+.account-danger-btn {
+    height: 32px !important;
+    padding: 0 12px;
+    font-size: 12px;
+    border-radius: 6px;
+    border: 1px solid var(--aae-danger-border) !important;
+    background: var(--aae-danger-soft) !important;
+    color: var(--aae-danger-text) !important;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.account-danger-btn:hover {
+    filter: brightness(1.12);
+}
+
+.account-sessions {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px;
+    background: var(--aae-elevated);
+    border: 1px solid var(--aae-border);
+    border-radius: 8px;
+}
+
+.account-sessions-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.account-session-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.account-session-item {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 10px 12px;
+    background: var(--aae-panel);
+    border: 1px solid var(--aae-border);
+    border-radius: 6px;
+}
+
+.account-session-main {
+    min-width: 0;
+    flex: 1 1 220px;
+}
+
+.account-session-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--aae-text);
+    overflow-wrap: anywhere;
+}
+
+.account-session-meta {
+    margin-top: 4px;
+    font-size: 11px;
+    color: var(--aae-muted);
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    overflow-wrap: anywhere;
+}
+
+.account-current-badge {
+    font-size: 10px;
+    font-family: ui-monospace, "SF Mono", Menlo, monospace;
+    color: var(--aae-success-text);
+    border: 1px solid var(--aae-success-border);
+    border-radius: 999px;
+    padding: 1px 8px;
+    background: var(--aae-success-soft);
+    white-space: nowrap;
+}
+
+@media (max-width: 639px) {
+    .account-form,
+    .account-sessions {
+        padding: 12px;
+    }
+
+    .account-session-item {
+        align-items: flex-start;
     }
 }

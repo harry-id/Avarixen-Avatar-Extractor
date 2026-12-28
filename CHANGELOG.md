@@ -17,7 +17,19 @@ All notable changes to Avarixen Avatar Extractor are documented here.
 
 ## [Unreleased]
 
+### Added
+- Account profile editing (`PATCH /api/account/profile`), password change with other-session revocation (`POST /api/account/password`), active session listing/revocation (`GET /api/account/sessions`, `DELETE /api/account/sessions/:sessionRef`, `POST /api/account/sessions/revoke-others`), and whitelisted cross-device preferences sync (`GET`/`PUT /api/account/prefs`).
+- `/u/:username` Account Panel owner tabs: Overview inline profile form, Security (password change + active sessions with Current badge and revoke controls), and Preferences (synced preference summary). Security/Preferences remain hidden from public visitors.
+- Signed-in `aae_prefs` hydration and debounced sync (500 ms) for whitelisted keys only; Custom API base URL stays local-only in `localStorage`.
+- Optional `DB_AUTO_MIGRATE` startup migrations (default `false`).
+
+### Changed
+- `backend/db/repository.js` adds defensive `parseJsonColumn()` normalization for `prefs_json`/`metadata` (parsed objects or raw JSON strings), plus new profile/password/session/prefs repository methods.
+- `backend/db/migrate.js` resolves migrations relative to `__dirname` (supports nested and flattened layouts).
+- Bumped active version strings to `1.4.0-beta.2`; documented account endpoints in `docs/API.md`.
+
 ### Fixed
+- Live MySQL test cleanup hook ordering (`Pool is closed.`): row/audit cleanup and `pool.end()` now run in a single `t.after()` with `try/finally`; migration assertions tolerate empty or pre-migrated databases without dropping tables.
 - Prevented duplicate user IDs in exported filenames (e.g. `0xHarry_4437958744.glb` instead of `0xHarry_4437958744_4437958744.glb`) across GLB, glTF, FBX, and client-side OBJ ZIP exports; `/convert?name=` now uses the sanitized `name` directly as the complete filename stem.
 - Renamed the filename template token `{user-id}` to `{userId}` and added automatic migration of saved `aae_prefs.exportName` templates using the legacy token.
 

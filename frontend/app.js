@@ -36,6 +36,8 @@ import {
     cameraPositionForPreset,
     parseAccountPath,
     isOwnProfile,
+    toRemotePrefsPayload,
+    mergeRemotePrefs,
     escapeHTML,
     explorerNode,
     disposeMaterialCreator,
@@ -2864,6 +2866,9 @@ updateViewerDiagnostics();
 // settings defaults, camera presets, and the debug panel. =====
 let activateViewExternal = null;
 let setSidebarOpenExternal = null;
+let applyRemoteAccountPrefs = null;
+let getCurrentPrefsSnapshot = null;
+let onLocalPrefsChanged = null;
 {
     const backdropEl = document.getElementById("sidebarBackdrop");
     const reopenEl = document.getElementById("sidebarOpenBtn");
@@ -3021,10 +3026,14 @@ let setSidebarOpenExternal = null;
     }
 
     let prefs = loadPrefs();
+    let hydratingPrefs = false;
 
     function savePrefs(nextPrefs) {
         prefs = nextPrefs;
         try { localStorage.setItem(PREF_KEY, JSON.stringify(prefs)); } catch { /* session-only */ }
+        if (!hydratingPrefs && typeof onLocalPrefsChanged === "function") {
+            onLocalPrefsChanged({ ...prefs });
+        }
     }
 
     // --- Theme ---
@@ -3159,6 +3168,49 @@ let setSidebarOpenExternal = null;
             extension
         });
     }
+
+    // Apply a whitelisted account prefs payload (GET /api/account/prefs) to
+    // the local aae_prefs and the live Settings/exporter controls. Local-only
+    // values (Custom API base URL) are stored separately and never touched.
+    function applyRemotePrefsToLocal(remotePrefs) {
+        if (!remotePrefs || typeof remotePrefs !== "object" || Array.isArray(remotePrefs)) {
+            return false;
+        }
+        const merged = mergeRemotePrefs(prefs, remotePrefs);
+        if (!merged.touched) {
+            return false;
+        }
+        const next = merged.prefs;
+        next.exportName = normalizeFilenameTemplate(next.exportName);
+
+        hydratingPrefs = true;
+        try {
+            applyTheme(next.theme);
+            applyAccent(next.accent);
+            if (formatSelect) formatSelect.value = next.format;
+            if (subdivisionSelect) subdivisionSelect.value = next.subdivision;
+            if (rigVersionSelect) rigVersionSelect.value = next.rigVersion;
+            if (bendAllCheckbox) bendAllCheckbox.checked = next.bendAllByDefault === "true";
+            if (autoRigCheckbox) autoRigCheckbox.checked = next.autoRigByDefault === "true";
+            if (exportNameInput) exportNameInput.value = next.exportName;
+            if (exporterExportNameInput) exporterExportNameInput.value = next.exportName;
+            if (meshQualityEl) meshQualityEl.value = next.subdivision;
+            if (rigVersionEl) rigVersionEl.value = next.rigVersion;
+            if (autoRigEl) autoRigEl.checked = next.autoRigByDefault === "true";
+            if (bendAccessoriesEl) bendAccessoriesEl.checked = next.bendAllByDefault === "true";
+            if (typeof setSelectedFormat === "function") setSelectedFormat(next.format);
+            updateOptionVisibility();
+            updateExtPill();
+            updateFilenamePreview();
+            prefs = next;
+            try { localStorage.setItem(PREF_KEY, JSON.stringify(prefs)); } catch { /* session-only */ }
+        } finally {
+            hydratingPrefs = false;
+        }
+        return true;
+    }
+    applyRemoteAccountPrefs = applyRemotePrefsToLocal;
+    getCurrentPrefsSnapshot = () => ({ ...prefs });
 
     updateExtPill();
     updateFilenamePreview();
@@ -3310,8 +3362,14 @@ const accountState = {
     loading: false,
     profile: null,
     error: null,
-    errorKey: null
+    errorKey: null,
+    activeTab: "overview",
+    sessions: [],
+    sessionsLoading: false,
+    sessionsError: null
 };
+let prefsSyncTimer = null;
+let prefsHydratedUserKey = null;
 
 function authApiFetch(pathName, options = {}) {
     const headers = { ...(options.headers || {}) };
@@ -3331,6 +3389,92 @@ async function readJsonSafe(response) {
     } catch {
         return null;
     }
+}
+
+// --- Cross-device aae_prefs sync (whitelisted keys only) ---
+function toRemotePrefs(prefs) {
+    return toRemotePrefsPayload(prefs);
+}
+
+function cancelAccountPrefsSync() {
+    if (prefsSyncTimer) {
+        clearTimeout(prefsSyncTimer);
+        prefsSyncTimer = null;
+    }
+}
+
+async function saveAccountPrefsNow() {
+    if (!currentAuthUser) {
+        return false;
+    }
+    const snapshot = typeof getCurrentPrefsSnapshot === "function"
+        ? getCurrentPrefsSnapshot()
+        : null;
+    if (!snapshot) {
+        return false;
+    }
+    try {
+        const response = await authApiFetch("/api/account/prefs", {
+            method: "PUT",
+            body: JSON.stringify({ prefs: toRemotePrefs(snapshot) })
+        });
+        const data = await readJsonSafe(response);
+        return Boolean(response.ok && data && data.success);
+    } catch {
+        return false;
+    }
+}
+
+function scheduleAccountPrefsSync() {
+    if (!currentAuthUser) {
+        return;
+    }
+    if (prefsSyncTimer) {
+        clearTimeout(prefsSyncTimer);
+    }
+    prefsSyncTimer = setTimeout(() => {
+        prefsSyncTimer = null;
+        saveAccountPrefsNow();
+    }, 500);
+}
+
+onLocalPrefsChanged = () => {
+    if (currentAuthUser) {
+        scheduleAccountPrefsSync();
+    }
+};
+
+async function hydrateAccountPrefs(force = false) {
+    if (!currentAuthUser) {
+        prefsHydratedUserKey = null;
+        cancelAccountPrefsSync();
+        return false;
+    }
+    const key = currentAuthUser.publicId || currentAuthUser.username;
+    if (!force && prefsHydratedUserKey === key) {
+        return false;
+    }
+    prefsHydratedUserKey = key;
+    try {
+        const response = await authApiFetch("/api/account/prefs");
+        const data = await readJsonSafe(response);
+        if (
+            response.ok &&
+            data &&
+            data.success &&
+            data.prefs &&
+            typeof applyRemoteAccountPrefs === "function"
+        ) {
+            const applied = applyRemoteAccountPrefs(data.prefs);
+            if (accountState.username && !accountState.loading) {
+                renderAccountPanel();
+            }
+            return applied;
+        }
+    } catch {
+        // Preferences sync is best-effort; local prefs keep working offline.
+    }
+    return false;
 }
 
 function renderSidebarAccount() {
@@ -3382,7 +3526,14 @@ async function refreshAuthMe() {
         // Keep the last known state on transient network failure; cold boot
         // stays signed out without console errors.
     }
+    if (!currentAuthUser) {
+        prefsHydratedUserKey = null;
+        cancelAccountPrefsSync();
+    }
     renderSidebarAccount();
+    if (currentAuthUser) {
+        await hydrateAccountPrefs();
+    }
     return currentAuthUser;
 }
 
@@ -3494,6 +3645,11 @@ async function signOutCurrentUser() {
     }
 
     currentAuthUser = null;
+    prefsHydratedUserKey = null;
+    cancelAccountPrefsSync();
+    accountState.activeTab = "overview";
+    accountState.sessions = [];
+    accountState.sessionsError = null;
     renderSidebarAccount();
     showToast("success", t("authSignedOutToast"));
     if (accountState.username) {
@@ -3555,6 +3711,12 @@ function navigateToAccount(username) {
 
 async function loadAccountProfile(username) {
     const seq = ++accountRequestSeq;
+    if (accountState.username !== username) {
+        accountState.activeTab = "overview";
+        accountState.sessions = [];
+        accountState.sessionsError = null;
+        accountState.sessionsLoading = false;
+    }
     accountState.username = username;
     accountState.loading = true;
     accountState.profile = null;
@@ -3586,7 +3748,17 @@ async function loadAccountProfile(username) {
             currentAuthUser = meResult.data.authenticated && meResult.data.user
                 ? meResult.data.user
                 : null;
+            if (!currentAuthUser) {
+                prefsHydratedUserKey = null;
+                cancelAccountPrefsSync();
+            }
             renderSidebarAccount();
+            if (currentAuthUser) {
+                await hydrateAccountPrefs();
+            }
+            if (seq !== accountRequestSeq) {
+                return;
+            }
         }
 
         const profileData = await readJsonSafe(profileResponse);
@@ -3611,6 +3783,142 @@ async function loadAccountProfile(username) {
         accountState.errorKey = "accountUnavailable";
         renderAccountPanel();
     }
+}
+
+function renderAccountSessionsList() {
+    if (accountState.sessionsLoading) {
+        return `<p class="account-hint">${escapeHTML(t("accountLoadingSessions"))}</p>`;
+    }
+    if (accountState.sessionsError) {
+        return `<p class="auth-error" role="alert">${escapeHTML(accountState.sessionsError)}</p>`;
+    }
+    if (!accountState.sessions.length) {
+        return `<p class="account-hint">${escapeHTML(t("accountNoSessions"))}</p>`;
+    }
+
+    const items = accountState.sessions.map((session) => {
+        const title = session.userAgent || t("accountUnknownDevice");
+        const meta = [
+            `${t("accountSessionIp")}: ${session.ipPrefix || "—"}`,
+            `${t("accountSessionCreated")}: ${formatAccountDate(session.createdAt)}`,
+            `${t("accountSessionLastUsed")}: ${formatAccountDate(session.lastUsedAt)}`,
+            `${t("accountSessionExpires")}: ${formatAccountDate(session.expiresAt)}`
+        ].join(" · ");
+        return (
+            `<li class="account-session-item">` +
+            `<div class="account-session-main">` +
+            `<div class="account-session-title">${escapeHTML(title)}` +
+            (session.isCurrent
+                ? ` <span class="account-current-badge">${escapeHTML(t("accountCurrent"))}</span>`
+                : "") +
+            `</div>` +
+            `<div class="account-session-meta">${escapeHTML(meta)}</div>` +
+            `</div>` +
+            (session.isCurrent
+                ? ""
+                : `<button type="button" class="account-danger-btn" data-session-revoke="${escapeHTML(session.ref)}">${escapeHTML(t("accountRevoke"))}</button>`) +
+            `</li>`
+        );
+    }).join("");
+    return `<ul class="account-session-list">${items}</ul>`;
+}
+
+function renderOwnerOverviewContent(profile, ownerFacts) {
+    const robloxValue = profile.robloxUserId === null || profile.robloxUserId === undefined
+        ? ""
+        : String(profile.robloxUserId);
+    return (
+        `<div class="account-overview" role="tabpanel">` +
+        `<dl class="account-facts">${ownerFacts}</dl>` +
+        `<form id="accountProfileForm" class="account-form" novalidate>` +
+        `<h3>${escapeHTML(t("accountEditProfile"))}</h3>` +
+        `<label class="auth-field"><span>${escapeHTML(t("accountDisplayNameLabel"))}</span>` +
+        `<input type="text" id="accountDisplayName" maxlength="48" value="${escapeHTML(profile.displayName || "")}"></label>` +
+        `<label class="auth-field"><span>${escapeHTML(t("accountBioLabel"))}</span>` +
+        `<textarea id="accountBio" rows="3" maxlength="280">${escapeHTML(profile.bio || "")}</textarea></label>` +
+        `<label class="auth-field"><span>${escapeHTML(t("accountRobloxIdLabel"))}</span>` +
+        `<input type="text" id="accountRobloxUserId" inputmode="numeric" maxlength="20" value="${escapeHTML(robloxValue)}"></label>` +
+        `<p id="accountProfileError" class="auth-error" role="alert" hidden></p>` +
+        `<div class="account-form-actions"><button type="submit" id="accountProfileSave" class="primary-button">${escapeHTML(t("accountSaveProfile"))}</button></div>` +
+        `</form>` +
+        `</div>`
+    );
+}
+
+function renderOwnerSecurityContent() {
+    return (
+        `<div class="account-overview" role="tabpanel">` +
+        `<form id="accountPasswordForm" class="account-form" novalidate>` +
+        `<h3>${escapeHTML(t("accountChangePassword"))}</h3>` +
+        `<label class="auth-field"><span>${escapeHTML(t("accountCurrentPassword"))}</span>` +
+        `<input type="password" id="accountCurrentPassword" autocomplete="current-password" maxlength="128"></label>` +
+        `<label class="auth-field"><span>${escapeHTML(t("accountNewPassword"))}</span>` +
+        `<input type="password" id="accountNewPassword" autocomplete="new-password" maxlength="128"></label>` +
+        `<label class="auth-field"><span>${escapeHTML(t("accountConfirmPassword"))}</span>` +
+        `<input type="password" id="accountConfirmPassword" autocomplete="new-password" maxlength="128"></label>` +
+        `<p id="accountPasswordError" class="auth-error" role="alert" hidden></p>` +
+        `<div class="account-form-actions"><button type="submit" id="accountPasswordSave" class="primary-button">${escapeHTML(t("accountUpdatePassword"))}</button></div>` +
+        `</form>` +
+        `<div class="account-sessions">` +
+        `<div class="account-sessions-header">` +
+        `<h3>${escapeHTML(t("accountActiveSessions"))}</h3>` +
+        `<button type="button" class="account-danger-btn" data-account-action="revoke-others">${escapeHTML(t("accountRevokeOthers"))}</button>` +
+        `</div>` +
+        `<div id="accountSessionsList">${renderAccountSessionsList()}</div>` +
+        `</div>` +
+        `</div>`
+    );
+}
+
+function renderOwnerPreferencesContent() {
+    const prefs = typeof getCurrentPrefsSnapshot === "function"
+        ? getCurrentPrefsSnapshot()
+        : {};
+    const themeKeyMap = { dark: "themeObsidian", light: "themeDaylight", blue: "themeMidnight" };
+    const accentKeyMap = {
+        blue: "accentBlue",
+        violet: "accentViolet",
+        cyan: "accentCyan",
+        emerald: "accentEmerald",
+        amber: "accentAmber",
+        rose: "accentRose",
+        mono: "accentMono"
+    };
+    const formatKeyMap = { glb: "formatGlb", obj: "formatObj", gltf: "formatGltf", fbx: "formatFbx" };
+    const qualityKeys = [
+        "meshQualityDefault",
+        "meshQualityLow",
+        "meshQualityMedium",
+        "meshQualityHigh",
+        "meshQualityExtreme"
+    ];
+    const subdivisionIndex = Math.min(4, Math.max(0, Number(prefs.subdivision) || 0));
+    const boolLabel = (value) =>
+        value === true || value === "true" ? t("accountEnabled") : t("accountDisabled");
+    const facts = [
+        accountFact(t("settingsTheme"), t(themeKeyMap[prefs.theme] || "themeObsidian")),
+        accountFact(t("settingsAccent"), t(accentKeyMap[prefs.accent] || "accentBlue")),
+        accountFact(t("settingsPreferredFormat"), t(formatKeyMap[prefs.format] || "formatGlb")),
+        accountFact(t("settingsPreferredMeshQuality"), t(qualityKeys[subdivisionIndex])),
+        accountFact(
+            t("settingsPreferredRigVersion"),
+            t(prefs.rigVersion === "standard" ? "rigVersionStandard" : "rigVersionClassic")
+        ),
+        accountFact(t("settingsBendAllByDefault"), boolLabel(prefs.bendAllByDefault)),
+        accountFact(t("settingsAutoRigByDefault"), boolLabel(prefs.autoRigByDefault)),
+        accountFact(t("settingsCustomFilename"), prefs.exportName || "")
+    ].join("");
+
+    return (
+        `<div class="account-overview" role="tabpanel">` +
+        `<p class="account-hint">${escapeHTML(t("accountPrefsSyncHint"))}</p>` +
+        `<h3 class="account-subheading">${escapeHTML(t("accountSyncedPrefs"))}</h3>` +
+        `<dl class="account-facts" id="accountPreferencesFacts">${facts}</dl>` +
+        `<div class="account-form-actions">` +
+        `<button type="button" class="account-back-btn" data-account-action="sync-prefs">${escapeHTML(t("accountSyncNow"))}</button>` +
+        `</div>` +
+        `</div>`
+    );
 }
 
 function renderAccountPanel() {
@@ -3690,18 +3998,30 @@ function renderAccountPanel() {
             accountFact(t("accountRobloxIdLabel"), profile.robloxUserId, { mono: true })
         ].join("");
 
+        const activeTab = accountState.activeTab;
+        const tabButton = (tab, labelKey) =>
+            `<button type="button" class="account-subnav-item${activeTab === tab ? " is-active" : ""}" role="tab" aria-selected="${activeTab === tab}" data-account-tab="${tab}">${escapeHTML(t(labelKey))}</button>`;
+
+        let tabContent;
+        if (activeTab === "security") {
+            tabContent = renderOwnerSecurityContent();
+        } else if (activeTab === "preferences") {
+            tabContent = renderOwnerPreferencesContent();
+        } else {
+            tabContent = renderOwnerOverviewContent(profile, ownerFacts);
+        }
+
         sectionsHtml +=
             `<details class="account-section" open>` +
             `<summary>${escapeHTML(t("accountGeneral"))}</summary>` +
             `<div class="account-subnav" role="tablist" aria-label="${escapeHTML(t("accountGeneral"))}">` +
-            `<button type="button" class="account-subnav-item is-active" role="tab" aria-selected="true" data-account-tab="overview">${escapeHTML(t("accountOverview"))}</button>` +
+            tabButton("overview", "accountOverview") +
+            tabButton("security", "accountSecurity") +
+            tabButton("preferences", "accountPreferences") +
             `<button type="button" class="account-subnav-item is-wip" role="tab" aria-selected="false" disabled>${escapeHTML(t("accountPublishedAssets"))} <span class="nav-badge">${escapeHTML(t("wipBadge"))}</span></button>` +
             `<button type="button" class="account-subnav-item is-wip" role="tab" aria-selected="false" disabled>${escapeHTML(t("accountApiKeys"))} <span class="nav-badge">${escapeHTML(t("wipBadge"))}</span></button>` +
             `</div>` +
-            `<div class="account-overview" role="tabpanel">` +
-            `<p class="account-hint">${escapeHTML(t("accountWipHint"))}</p>` +
-            `<dl class="account-facts">${ownerFacts}</dl>` +
-            `</div>` +
+            tabContent +
             `</details>`;
     } else {
         sectionsHtml +=
@@ -3753,6 +4073,197 @@ function renderAccountPanel() {
         `</div>` +
         sectionsHtml +
         `</div>`;
+}
+
+function setAccountFormMessage(elementId, message) {
+    const el = document.getElementById(elementId);
+    if (!el) {
+        return;
+    }
+    el.textContent = message || "";
+    el.hidden = !message;
+}
+
+async function loadAccountSessions() {
+    accountState.sessionsLoading = true;
+    accountState.sessionsError = null;
+    renderAccountPanel();
+    try {
+        const response = await authApiFetch("/api/account/sessions");
+        const data = await readJsonSafe(response);
+        if (!response.ok || !data || !data.success) {
+            accountState.sessions = [];
+            accountState.sessionsError = (data && data.message) || t("accountSessionsUnavailable");
+        } else {
+            accountState.sessions = Array.isArray(data.sessions) ? data.sessions : [];
+        }
+    } catch {
+        accountState.sessions = [];
+        accountState.sessionsError = t("authOffline");
+    } finally {
+        accountState.sessionsLoading = false;
+        renderAccountPanel();
+    }
+}
+
+async function setAccountTab(tab) {
+    if (!["overview", "security", "preferences"].includes(tab)) {
+        return;
+    }
+    accountState.activeTab = tab;
+    if (tab === "security") {
+        await loadAccountSessions();
+    } else {
+        renderAccountPanel();
+    }
+}
+
+async function handleProfileSave(form) {
+    const displayName = (document.getElementById("accountDisplayName")?.value || "").trim();
+    const bio = (document.getElementById("accountBio")?.value || "").trim();
+    const robloxRaw = (document.getElementById("accountRobloxUserId")?.value || "").trim();
+
+    if (displayName.length < 1 || displayName.length > 48) {
+        setAccountFormMessage("accountProfileError", t("accountInvalidDisplayName"));
+        return;
+    }
+    if (bio.length > 280) {
+        setAccountFormMessage("accountProfileError", t("accountInvalidBio"));
+        return;
+    }
+    if (robloxRaw) {
+        let validRoblox = /^\d{1,20}$/.test(robloxRaw);
+        if (validRoblox) {
+            try {
+                validRoblox = BigInt(robloxRaw) <= 18446744073709551615n;
+            } catch {
+                validRoblox = false;
+            }
+        }
+        if (!validRoblox) {
+            setAccountFormMessage("accountProfileError", t("accountInvalidRobloxId"));
+            return;
+        }
+    }
+
+    setAccountFormMessage("accountProfileError", "");
+    const submitBtn = form.querySelector('button[type="submit"]');
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+        const response = await authApiFetch("/api/account/profile", {
+            method: "PATCH",
+            body: JSON.stringify({
+                displayName,
+                bio,
+                robloxUserId: robloxRaw || null
+            })
+        });
+        const data = await readJsonSafe(response);
+        if (!response.ok || !data || !data.success) {
+            setAccountFormMessage("accountProfileError", (data && data.message) || t("authGenericError"));
+            return;
+        }
+        if (data.user) {
+            currentAuthUser = { ...(currentAuthUser || {}), ...data.user };
+            accountState.profile = { ...(accountState.profile || {}), ...data.user };
+        }
+        renderSidebarAccount();
+        renderAccountPanel();
+        showToast("success", data.message || t("accountProfileSaved"));
+    } catch {
+        setAccountFormMessage("accountProfileError", t("authOffline"));
+    } finally {
+        if (submitBtn && submitBtn.isConnected) submitBtn.disabled = false;
+    }
+}
+
+async function handlePasswordChange(form) {
+    const currentPassword = document.getElementById("accountCurrentPassword")?.value || "";
+    const newPassword = document.getElementById("accountNewPassword")?.value || "";
+    const confirmPassword = document.getElementById("accountConfirmPassword")?.value || "";
+
+    if (!currentPassword) {
+        setAccountFormMessage("accountPasswordError", t("accountCurrentPasswordRequired"));
+        return;
+    }
+    if (newPassword.length < 8 || newPassword.length > 128) {
+        setAccountFormMessage("accountPasswordError", t("accountInvalidPassword"));
+        return;
+    }
+    if (newPassword !== confirmPassword) {
+        setAccountFormMessage("accountPasswordError", t("accountPasswordMismatch"));
+        return;
+    }
+
+    setAccountFormMessage("accountPasswordError", "");
+    const submitBtn = form.querySelector('button[type="submit"]');
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+        const response = await authApiFetch("/api/account/password", {
+            method: "POST",
+            body: JSON.stringify({ currentPassword, newPassword })
+        });
+        const data = await readJsonSafe(response);
+        if (!response.ok || !data || !data.success) {
+            setAccountFormMessage("accountPasswordError", (data && data.message) || t("authGenericError"));
+            return;
+        }
+        form.reset();
+        showToast("success", data.message || t("accountPasswordChanged"));
+        await loadAccountSessions();
+    } catch {
+        setAccountFormMessage("accountPasswordError", t("authOffline"));
+    } finally {
+        if (submitBtn && submitBtn.isConnected) submitBtn.disabled = false;
+    }
+}
+
+async function revokeAccountSession(ref) {
+    if (!ref) {
+        return;
+    }
+    try {
+        const response = await authApiFetch(`/api/account/sessions/${encodeURIComponent(ref)}`, {
+            method: "DELETE"
+        });
+        const data = await readJsonSafe(response);
+        if (!response.ok || !data || !data.success) {
+            showToast("error", (data && data.message) || t("authGenericError"));
+            await loadAccountSessions();
+            return;
+        }
+        showToast("success", data.message || t("accountSessionRevoked"));
+        await loadAccountSessions();
+    } catch {
+        showToast("error", t("authOffline"));
+    }
+}
+
+async function revokeOtherAccountSessions() {
+    try {
+        const response = await authApiFetch("/api/account/sessions/revoke-others", {
+            method: "POST",
+            body: "{}"
+        });
+        const data = await readJsonSafe(response);
+        if (!response.ok || !data || !data.success) {
+            showToast("error", (data && data.message) || t("authGenericError"));
+            return;
+        }
+        showToast("success", data.message || t("accountSessionsRevokedOthers"));
+        await loadAccountSessions();
+    } catch {
+        showToast("error", t("authOffline"));
+    }
+}
+
+async function syncAccountPrefsNow() {
+    const ok = await saveAccountPrefsNow();
+    showToast(
+        ok ? "success" : "error",
+        ok ? t("accountPrefsSynced") : t("accountPrefsSyncFailed")
+    );
+    renderAccountPanel();
 }
 
 function initAuthAndAccount() {
@@ -3837,6 +4348,7 @@ function initAuthAndAccount() {
             formEl.reset();
             closeAuthModal();
             renderSidebarAccount();
+            await hydrateAccountPrefs(true);
             const username = (currentAuthUser && currentAuthUser.username) || "";
             showToast(
                 "success",
@@ -3868,6 +4380,20 @@ function initAuthAndAccount() {
     });
 
     accountPanelEl?.addEventListener("click", (event) => {
+        const tabEl = event.target.closest("[data-account-tab]");
+        if (tabEl) {
+            event.preventDefault();
+            setAccountTab(tabEl.dataset.accountTab);
+            return;
+        }
+
+        const revokeEl = event.target.closest("[data-session-revoke]");
+        if (revokeEl) {
+            event.preventDefault();
+            revokeAccountSession(revokeEl.dataset.sessionRevoke);
+            return;
+        }
+
         const actionEl = event.target.closest("[data-account-action]");
         if (!actionEl) {
             return;
@@ -3882,6 +4408,24 @@ function initAuthAndAccount() {
             if (typeof activateViewExternal === "function") {
                 activateViewExternal("exporter");
             }
+        } else if (action === "revoke-others") {
+            revokeOtherAccountSessions();
+        } else if (action === "sync-prefs") {
+            syncAccountPrefsNow();
+        }
+    });
+
+    accountPanelEl?.addEventListener("submit", (event) => {
+        const form = event.target;
+        if (!form || !form.id) {
+            return;
+        }
+        if (form.id === "accountProfileForm") {
+            event.preventDefault();
+            handleProfileSave(form);
+        } else if (form.id === "accountPasswordForm") {
+            event.preventDefault();
+            handlePasswordChange(form);
         }
     });
 

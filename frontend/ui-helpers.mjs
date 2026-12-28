@@ -119,6 +119,94 @@ export function treeBranchPrefix(depth, isLast = false) {
     return isLast ? "└─" : "├─";
 }
 
+// Whitelisted cross-device preference keys (must match backend validation).
+// Local-only settings such as the Custom API base URL are never included.
+export const REMOTE_PREF_KEYS = Object.freeze([
+    "theme",
+    "accent",
+    "format",
+    "subdivision",
+    "rigVersion",
+    "bendAllByDefault",
+    "autoRigDefault",
+    "exportName"
+]);
+
+// Convert local aae_prefs into the backend PUT /api/account/prefs payload.
+// Local key `autoRigByDefault` maps to backend `autoRigDefault`; boolean-ish
+// strings become real booleans; unknown/local-only keys are dropped.
+export function toRemotePrefsPayload(prefs = {}) {
+    const source = prefs && typeof prefs === "object" ? prefs : {};
+    const payload = {};
+    if (source.theme !== undefined) payload.theme = normalizeTheme(source.theme);
+    if (source.accent !== undefined) payload.accent = normalizeAccent(source.accent);
+    if (["glb", "obj", "gltf", "fbx"].includes(source.format)) payload.format = source.format;
+    if (["0", "1", "2", "3", "4"].includes(String(source.subdivision))) {
+        payload.subdivision = String(source.subdivision);
+    }
+    if (source.rigVersion === "classic" || source.rigVersion === "standard") {
+        payload.rigVersion = source.rigVersion;
+    }
+    if (source.bendAllByDefault !== undefined) {
+        payload.bendAllByDefault = source.bendAllByDefault === true || source.bendAllByDefault === "true";
+    }
+    if (source.autoRigByDefault !== undefined) {
+        payload.autoRigDefault = source.autoRigByDefault === true || source.autoRigByDefault === "true";
+    }
+    if (typeof source.exportName === "string" && source.exportName.length <= 128) {
+        payload.exportName = source.exportName;
+    }
+    return payload;
+}
+
+// Merge a whitelisted account prefs payload (GET /api/account/prefs) into
+// local aae_prefs. Returns { prefs, touched } so callers can skip UI work when
+// the account has no valid values. Unknown/local-only remote keys are ignored.
+export function mergeRemotePrefs(localPrefs = {}, remotePrefs = {}) {
+    const base = localPrefs && typeof localPrefs === "object" ? { ...localPrefs } : {};
+    const remote = remotePrefs && typeof remotePrefs === "object" ? remotePrefs : {};
+    let touched = false;
+
+    if (typeof remote.theme === "string") {
+        base.theme = normalizeTheme(remote.theme);
+        touched = true;
+    }
+    if (typeof remote.accent === "string") {
+        base.accent = normalizeAccent(remote.accent);
+        touched = true;
+    }
+    if (["glb", "obj", "gltf", "fbx"].includes(remote.format)) {
+        base.format = remote.format;
+        touched = true;
+    }
+    if (["0", "1", "2", "3", "4"].includes(String(remote.subdivision))) {
+        base.subdivision = String(remote.subdivision);
+        touched = true;
+    }
+    if (remote.rigVersion === "classic" || remote.rigVersion === "standard") {
+        base.rigVersion = remote.rigVersion;
+        touched = true;
+    }
+    if (remote.bendAllByDefault !== undefined) {
+        base.bendAllByDefault = String(
+            remote.bendAllByDefault === true || remote.bendAllByDefault === "true"
+        );
+        touched = true;
+    }
+    if (remote.autoRigDefault !== undefined) {
+        base.autoRigByDefault = String(
+            remote.autoRigDefault === true || remote.autoRigDefault === "true"
+        );
+        touched = true;
+    }
+    if (typeof remote.exportName === "string" && remote.exportName.length <= 128) {
+        base.exportName = remote.exportName;
+        touched = true;
+    }
+
+    return { prefs: base, touched };
+}
+
 // Parse the account panel SPA route (/u/:username). Returns the decoded
 // username or null for any other path. Kept pure for unit tests.
 export function parseAccountPath(pathname) {

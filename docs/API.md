@@ -39,9 +39,14 @@ All JSON endpoints return:
 | Code | Meaning |
 |---|---|
 | `200` | OK |
-| `400` | Bad request (invalid ID, empty username, unsupported format) |
-| `404` | Not found (unknown user, OBJ not cached) |
+| `201` | Created (account registration) |
+| `400` | Bad request (invalid ID, empty username, unsupported format, invalid account fields/prefs) |
+| `401` | Authentication required or invalid credentials/current password |
+| `403` | CSRF origin rejected or suspended account |
+| `404` | Not found (unknown user, OBJ not cached, unknown session ref) |
+| `409` | Username or email already registered |
 | `413` | Input or asset exceeds a configured size limit |
+| `415` | Mutation sent without `Content-Type: application/json` |
 | `422` | Conversion failed (e.g. auto-rig failed) |
 | `429` | Rate limited (`Retry-After` header) |
 | `500` | Server/config error (missing API key, write failure) |
@@ -57,7 +62,7 @@ All JSON endpoints return:
 Downloads are admitted by `MAX_CONCURRENT_DOWNLOADS` / `MAX_DOWNLOAD_QUEUE` and bounded by `MAX_ASSET_BYTES`, `MAX_AVATAR_BYTES`, and `DOWNLOAD_TIMEOUT_MS`. Conversion and explorer parsing are admitted by `MAX_CONCURRENT_CONVERSIONS` / `MAX_CONVERSION_QUEUE` and `MAX_CONCURRENT_PARTS` / `MAX_PARTS_QUEUE`. OBJ inputs are limited by `MAX_OBJ_BYTES`, `MAX_OBJ_VERTICES`, and `MAX_OBJ_FACES`. Oversized inputs return `413`; exhausted queues return `503`.
 
 ### CORS
-Controlled by `CORS_ORIGINS` (comma-separated). If unset in development, CORS is permissive with a warning. Production requires explicit origins.
+Controlled by `CORS_ORIGINS` (comma-separated). Credentialed requests echo only exact allowlisted origins (never `*`) and set `Access-Control-Allow-Credentials: true`. If unset in development, CORS is permissive with a warning. Production requires explicit origins.
 
 ---
 
@@ -68,7 +73,7 @@ Service info.
 
 **200**
 ```json
-{ "status": "online", "name": "Avarixen Avatar Extractor", "version": "1.4.0-beta.1" }
+{ "status": "online", "name": "Avarixen Avatar Extractor", "version": "1.4.0-beta.2" }
 ```
 
 ---
@@ -78,7 +83,51 @@ Lightweight health probe.
 
 **200**
 ```json
-{ "status": "online", "version": "1.4.0-beta.1" }
+{ "status": "online", "version": "1.4.0-beta.2" }
+```
+
+---
+
+## Accounts, sessions, and preferences
+
+Accounts are optional: when `AUTH_ENABLED=false` or MySQL (`DB_*`) is not configured, `/api/auth/*`, `/api/account/*`, and `/api/users/:username` return `503` with `code: "auth_unavailable"` while `/api/health` and `/api/roblox/*` keep working. Session cookies are host-only (`Path=/; HttpOnly; SameSite=Lax`; `Secure` when `COOKIE_SECURE=true`). Mutating endpoints require a valid session cookie, JSON content type, and — when an `Origin` header is present — an exact match in `CORS_ORIGINS`.
+
+### Auth endpoints
+| Method | Path | Description |
+|---|---|---|
+| `POST` | `/api/auth/register` | Create account (`username`, `email`, `password`, optional `displayName`), start session, set cookie. `409` on duplicate username/email. |
+| `POST` | `/api/auth/login` | Sign in with `identifier` (username or email) + `password`. Generic `401` on failure; `403` for suspended accounts. |
+| `POST` | `/api/auth/logout` | Delete current session row and clear cookie. |
+| `GET` | `/api/auth/me` | Returns `{ authenticated: true, user }` or `{ authenticated: false, user: null }` (`200`, no console-spamming `401`). |
+| `GET` | `/api/users/:username` | Public profile: `publicId`, `username`, `displayName`, `bio`, `robloxUserId`, `createdAt`, `role` only. |
+
+### Account endpoints (session required)
+| Method | Path | Description |
+|---|---|---|
+| `PATCH` | `/api/account/profile` | Update `displayName` (1–48 chars), `bio` (0–280), optional `robloxUserId` (digits or `null`). Snake_case aliases accepted. Audit-logged as `profile_updated`. |
+| `POST` | `/api/account/password` | Requires `currentPassword` + `newPassword` (8–128). Wrong current password → `401`; revokes all other sessions and audit-logs `password_changed`. |
+| `GET` | `/api/account/sessions` | Active sessions with `ref` (16-char hash prefix; never raw tokens/full hashes), `userAgent`, `ipPrefix`, `createdAt`, `lastUsedAt`, `expiresAt`, `isCurrent`. |
+| `DELETE` | `/api/account/sessions/:sessionRef` | Revoke one session owned by the current user (`404` for unknown/cross-user refs). |
+| `POST` | `/api/account/sessions/revoke-others` | Revoke every session except the current one. |
+| `GET` | `/api/account/prefs` | Return whitelisted synced prefs (or `{}`). |
+| `PUT` | `/api/account/prefs` | Save whitelisted prefs: `theme`, `accent`, `format`, `subdivision`, `rigVersion`, `bendAllByDefault`, `autoRigDefault`, `exportName`. Unknown/local-only keys (e.g. custom API URL) are rejected with `400`. |
+
+### Example — profile and preferences
+```bash
+# Sign in (cookie jar)
+curl -s -c cookies.txt -X POST https://api.harrycore.web.id/api/auth/login \
+  -H 'Content-Type: application/json' -H 'Origin: https://rblx.harrycore.web.id' \
+  -d '{"identifier":"demo","password":"correct-horse-battery"}'
+
+# Update profile
+curl -s -b cookies.txt -X PATCH https://api.harrycore.web.id/api/account/profile \
+  -H 'Content-Type: application/json' -H 'Origin: https://rblx.harrycore.web.id' \
+  -d '{"displayName":"Demo","bio":"Hello","robloxUserId":"4437958744"}'
+
+# Save synced preferences (custom API base URL is local-only and rejected here)
+curl -s -b cookies.txt -X PUT https://api.harrycore.web.id/api/account/prefs \
+  -H 'Content-Type: application/json' -H 'Origin: https://rblx.harrycore.web.id' \
+  -d '{"prefs":{"theme":"dark","accent":"blue","format":"glb","subdivision":"0","rigVersion":"classic","bendAllByDefault":false,"autoRigDefault":false,"exportName":"{username}_{userId}"}}'
 ```
 
 ---
