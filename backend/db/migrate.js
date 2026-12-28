@@ -14,7 +14,24 @@
 const fs = require("fs");
 const path = require("path");
 
-const MIGRATIONS_DIR = path.join(__dirname, "..", "migrations");
+// Resolve migrations relative to this file (never process.cwd()) so the runner
+// works from any launch directory and in a flattened deploy/backend layout:
+// - backend/db/migrate.js -> backend/migrations/
+// - <root>/migrate.js (flattened) -> <root>/migrations/
+function resolveMigrationsDir(baseDir = __dirname) {
+    const candidates = [
+        path.join(baseDir, "..", "migrations"),
+        path.join(baseDir, "migrations")
+    ];
+    for (const candidate of candidates) {
+        if (fs.existsSync(candidate)) {
+            return candidate;
+        }
+    }
+    return candidates[0];
+}
+
+const MIGRATIONS_DIR = resolveMigrationsDir();
 
 function listMigrationFiles(dir = MIGRATIONS_DIR) {
     if (!fs.existsSync(dir)) {
@@ -142,6 +159,7 @@ if (require.main === module) {
 
 module.exports = {
     MIGRATIONS_DIR,
+    resolveMigrationsDir,
     SCHEMA_MIGRATIONS_SQL,
     listMigrationFiles,
     splitSqlStatements,

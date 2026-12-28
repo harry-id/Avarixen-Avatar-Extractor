@@ -213,7 +213,8 @@ function resolveDbConfig(env = process.env) {
         user,
         password,
         ssl: parseBoolean(env.DB_SSL, false),
-        poolSize: parsePositiveInteger(env.DB_POOL_SIZE, 5)
+        poolSize: parsePositiveInteger(env.DB_POOL_SIZE, 5),
+        autoMigrate: parseBoolean(env.DB_AUTO_MIGRATE, false)
     };
 }
 

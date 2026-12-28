@@ -4,6 +4,37 @@
 // auth lives behind this interface so auth routes can be unit tested with an
 // in-memory stub and no live MySQL server.
 
+// Normalize JSON columns across drivers/servers: MySQL 8 / mysql2 v3.27+
+// often return parsed objects, while older or differently configured MariaDB
+// servers can return raw JSON strings. Always expose a JS value (or null).
+function parseJsonColumn(value) {
+    if (value === null || value === undefined) {
+        return null;
+    }
+    if (typeof value === "string") {
+        const trimmed = value.trim();
+        if (!trimmed) {
+            return null;
+        }
+        try {
+            return JSON.parse(trimmed);
+        } catch {
+            return null;
+        }
+    }
+    if (typeof Buffer !== "undefined" && Buffer.isBuffer(value)) {
+        try {
+            return parseJsonColumn(value.toString("utf8"));
+        } catch {
+            return null;
+        }
+    }
+    if (typeof value === "object") {
+        return value;
+    }
+    return null;
+}
+
 function mapUser(row) {
     if (!row) {
         return null;
@@ -21,10 +52,25 @@ function mapUser(row) {
         status: row.status,
         robloxUserId: row.roblox_user_id,
         bio: row.bio,
-        prefsJson: row.prefs_json,
+        prefsJson: parseJsonColumn(row.prefs_json),
         createdAt: row.created_at,
         updatedAt: row.updated_at,
         lastLoginAt: row.last_login_at
+    };
+}
+
+function mapAuditLog(row) {
+    if (!row) {
+        return null;
+    }
+    return {
+        id: row.id,
+        actorUserId: row.actor_user_id,
+        targetType: row.target_type,
+        targetId: row.target_id,
+        action: row.action,
+        metadata: parseJsonColumn(row.metadata),
+        createdAt: row.created_at
     };
 }
 
@@ -114,6 +160,43 @@ function createMysqlRepository(pool) {
             );
         },
 
+        async updateUserProfile(userId, profile, when) {
+            await pool.execute(
+                `UPDATE users
+                 SET display_name = ?, bio = ?, roblox_user_id = ?, updated_at = ?
+                 WHERE id = ?`,
+                [
+                    profile.displayName,
+                    profile.bio || "",
+                    profile.robloxUserId ?? null,
+                    when || new Date(),
+                    userId
+                ]
+            );
+            return repository.findUserById(userId);
+        },
+
+        async updatePasswordHash(userId, passwordHash, when) {
+            await pool.execute(
+                "UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?",
+                [passwordHash, when || new Date(), userId]
+            );
+        },
+
+        async updatePrefsJson(userId, prefsJson, when) {
+            await pool.execute(
+                "UPDATE users SET prefs_json = ?, updated_at = ? WHERE id = ?",
+                [
+                    prefsJson === undefined || prefsJson === null
+                        ? null
+                        : JSON.stringify(parseJsonColumn(prefsJson) ?? prefsJson),
+                    when || new Date(),
+                    userId
+                ]
+            );
+            return repository.findUserById(userId);
+        },
+
         async createSession(session) {
             await pool.execute(
                 `INSERT INTO sessions
@@ -169,6 +252,33 @@ function createMysqlRepository(pool) {
             await pool.execute("DELETE FROM sessions WHERE id = ?", [sessionId]);
         },
 
+        async listSessionsByUserId(userId, now) {
+            const [rows] = await pool.execute(
+                `SELECT id, user_id, user_agent, ip_prefix, expires_at, last_used_at, created_at
+                 FROM sessions
+                 WHERE user_id = ? AND expires_at > ?
+                 ORDER BY last_used_at DESC, created_at DESC`,
+                [userId, now || new Date()]
+            );
+            return rows.map((row) => mapSession(row, ""));
+        },
+
+        async deleteSessionForUser(sessionId, userId) {
+            const [result] = await pool.execute(
+                "DELETE FROM sessions WHERE id = ? AND user_id = ?",
+                [sessionId, userId]
+            );
+            return Boolean(result && result.affectedRows > 0);
+        },
+
+        async deleteOtherSessions(userId, keepSessionId) {
+            const [result] = await pool.execute(
+                "DELETE FROM sessions WHERE user_id = ? AND id <> ?",
+                [userId, keepSessionId]
+            );
+            return result && result.affectedRows ? result.affectedRows : 0;
+        },
+
         async createAuditLog(entry) {
             await pool.execute(
                 `INSERT INTO audit_logs
@@ -185,10 +295,27 @@ function createMysqlRepository(pool) {
                     entry.createdAt || new Date()
                 ]
             );
+        },
+
+        async findAuditLogsByActor(actorUserId) {
+            const [rows] = await pool.execute(
+                `SELECT id, actor_user_id, target_type, target_id, action, metadata, created_at
+                 FROM audit_logs
+                 WHERE actor_user_id = ?
+                 ORDER BY id DESC`,
+                [actorUserId]
+            );
+            return rows.map(mapAuditLog);
         }
     };
 
     return repository;
 }
 
-module.exports = { createMysqlRepository, mapUser, mapSession };
+module.exports = {
+    createMysqlRepository,
+    parseJsonColumn,
+    mapUser,
+    mapSession,
+    mapAuditLog
+};

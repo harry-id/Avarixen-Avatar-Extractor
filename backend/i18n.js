@@ -58,7 +58,23 @@ const MESSAGES = {
         "auth.csrf_failed": "Asal permintaan tidak diizinkan.",
         "auth.user_not_found": "Pengguna tidak ditemukan.",
         "auth.missing_credentials": "Masukkan username/email dan kata sandi.",
-        "auth.invalid_request": "Permintaan autentikasi tidak valid."
+        "auth.invalid_request": "Permintaan autentikasi tidak valid.",
+        "auth.required": "Anda harus masuk terlebih dahulu.",
+        "account.invalid_content_type": "Content-Type harus application/json.",
+        "account.invalid_display_name": "Nama tampilan harus 1–48 karakter.",
+        "account.invalid_bio": "Bio maksimal 280 karakter.",
+        "account.invalid_roblox_user_id": "ID Pengguna Roblox harus berupa angka atau kosong.",
+        "account.no_changes": "Tidak ada perubahan untuk disimpan.",
+        "account.profile_updated": "Profil berhasil diperbarui.",
+        "account.current_password_required": "Kata sandi saat ini wajib diisi.",
+        "account.invalid_current_password": "Kata sandi saat ini salah.",
+        "account.password_changed": "Kata sandi berhasil diubah. Sesi lain telah dicabut.",
+        "account.session_not_found": "Sesi tidak ditemukan.",
+        "account.session_revoked": "Sesi berhasil dicabut.",
+        "account.sessions_revoked_others": "Semua sesi lain berhasil dicabut.",
+        "account.unknown_prefs": "Preferensi tidak dikenal: {{key}}.",
+        "account.invalid_prefs": "Preferensi tidak valid: {{key}}.",
+        "account.prefs_updated": "Preferensi berhasil disimpan."
     },
     en: {
         "user.empty": "Username cannot be empty.",
@@ -119,7 +135,23 @@ const MESSAGES = {
         "auth.csrf_failed": "Request origin is not allowed.",
         "auth.user_not_found": "User not found.",
         "auth.missing_credentials": "Enter your username/email and password.",
-        "auth.invalid_request": "Invalid authentication request."
+        "auth.invalid_request": "Invalid authentication request.",
+        "auth.required": "You must be signed in.",
+        "account.invalid_content_type": "Content-Type must be application/json.",
+        "account.invalid_display_name": "Display name must be 1–48 characters.",
+        "account.invalid_bio": "Bio must be at most 280 characters.",
+        "account.invalid_roblox_user_id": "Roblox User ID must be digits only or empty.",
+        "account.no_changes": "No changes to save.",
+        "account.profile_updated": "Profile updated successfully.",
+        "account.current_password_required": "Current password is required.",
+        "account.invalid_current_password": "Current password is incorrect.",
+        "account.password_changed": "Password changed. Other sessions were revoked.",
+        "account.session_not_found": "Session not found.",
+        "account.session_revoked": "Session revoked.",
+        "account.sessions_revoked_others": "All other sessions were revoked.",
+        "account.unknown_prefs": "Unknown preference: {{key}}.",
+        "account.invalid_prefs": "Invalid preference: {{key}}.",
+        "account.prefs_updated": "Preferences saved."
     }
 };
 

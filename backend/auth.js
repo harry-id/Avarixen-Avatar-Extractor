@@ -26,6 +26,28 @@ const MIN_PASSWORD_LENGTH = 8;
 const MAX_PASSWORD_LENGTH = 128;
 
 const SESSION_TTL_DAYS_DEFAULT = 30;
+const SESSION_REF_LENGTH = 16;
+const MAX_ROBLOX_USER_ID = 18446744073709551615n;
+
+const PREF_KEYS = Object.freeze([
+    "theme",
+    "accent",
+    "format",
+    "subdivision",
+    "rigVersion",
+    "bendAllByDefault",
+    "autoRigDefault",
+    "exportName"
+]);
+const PREF_ENUMS = Object.freeze({
+    theme: ["dark", "light", "blue"],
+    accent: ["blue", "violet", "cyan", "emerald", "amber", "rose", "mono"],
+    format: ["glb", "obj", "gltf", "fbx"],
+    rigVersion: ["classic", "standard"]
+});
+const PREF_BOOL_KEYS = Object.freeze(["bendAllByDefault", "autoRigDefault"]);
+const PREF_SUBDIVISION_VALUES = Object.freeze(["0", "1", "2", "3", "4"]);
+const MAX_EXPORT_NAME_LENGTH = 128;
 
 function scryptAsync(password, salt, keylen, options) {
     return new Promise((resolve, reject) => {
@@ -280,6 +302,88 @@ function toPublicUser(user) {
         createdAt: user.createdAt ?? null,
         role: user.role || "user"
     };
+}
+
+function validatePrefValue(key, value) {
+    if (Object.prototype.hasOwnProperty.call(PREF_ENUMS, key)) {
+        return typeof value === "string" && PREF_ENUMS[key].includes(value)
+            ? { ok: true, value }
+            : { ok: false };
+    }
+    if (key === "subdivision") {
+        if (typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 4) {
+            return { ok: true, value: String(value) };
+        }
+        if (typeof value === "string" && PREF_SUBDIVISION_VALUES.includes(value)) {
+            return { ok: true, value };
+        }
+        return { ok: false };
+    }
+    if (PREF_BOOL_KEYS.includes(key)) {
+        if (typeof value === "boolean") {
+            return { ok: true, value };
+        }
+        if (value === "true") {
+            return { ok: true, value: true };
+        }
+        if (value === "false") {
+            return { ok: true, value: false };
+        }
+        return { ok: false };
+    }
+    if (key === "exportName") {
+        if (typeof value === "string" && value.length <= MAX_EXPORT_NAME_LENGTH) {
+            return { ok: true, value };
+        }
+        return { ok: false };
+    }
+    return { ok: false };
+}
+
+function validatePrefsInput(input, { dropInvalid = false } = {}) {
+    if (!input || typeof input !== "object" || Array.isArray(input)) {
+        return { ok: false, error: "invalid", key: null, prefs: {} };
+    }
+
+    const prefs = {};
+    for (const [key, value] of Object.entries(input)) {
+        if (!PREF_KEYS.includes(key)) {
+            if (dropInvalid) {
+                continue;
+            }
+            return { ok: false, error: "unknown", key, prefs };
+        }
+        const validated = validatePrefValue(key, value);
+        if (!validated.ok) {
+            if (dropInvalid) {
+                continue;
+            }
+            return { ok: false, error: "invalid", key, prefs };
+        }
+        prefs[key] = validated.value;
+    }
+    return { ok: true, prefs };
+}
+
+function sanitizeStoredPrefs(raw) {
+    let value = raw;
+    if (typeof value === "string") {
+        try {
+            value = JSON.parse(value);
+        } catch {
+            value = null;
+        }
+    }
+    if (!value || typeof value !== "object" || Array.isArray(value)) {
+        return {};
+    }
+    return validatePrefsInput(value, { dropInvalid: true }).prefs;
+}
+
+function getSessionRef(sessionId) {
+    // Short opaque handle derived from the SHA-256 session id prefix; never
+    // expose the raw token or the full session hash.
+    return String(sessionId || "").slice(0, SESSION_REF_LENGTH);
 }
 
 function isAllowedOrigin(origin, corsOrigins = [], { production = false } = {}) {
@@ -689,6 +793,542 @@ function createAuthRouter(options = {}) {
     return router;
 }
 
+function isPlainObject(value) {
+    return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function normalizeRobloxUserId(raw) {
+    if (raw === null || raw === "") {
+        return { ok: true, value: null };
+    }
+    let text;
+    if (typeof raw === "number") {
+        if (!Number.isInteger(raw) || raw < 0 || !Number.isSafeInteger(raw)) {
+            return { ok: false };
+        }
+        text = String(raw);
+    } else if (typeof raw === "string") {
+        text = raw.trim();
+    } else {
+        return { ok: false };
+    }
+    if (!/^\d{1,20}$/.test(text)) {
+        return { ok: false };
+    }
+    try {
+        if (BigInt(text) > MAX_ROBLOX_USER_ID) {
+            return { ok: false };
+        }
+    } catch {
+        return { ok: false };
+    }
+    return { ok: true, value: text };
+}
+
+function createAccountRouter(options = {}) {
+    const {
+        repository,
+        config = {},
+        corsOrigins = [],
+        production = false,
+        now = () => new Date(),
+        log = () => {}
+    } = options;
+
+    const router = express.Router();
+
+    // Availability gate: 503 when AUTH_ENABLED=false or DB is unconfigured.
+    router.use((req, res, next) => {
+        if (!config.available) {
+            return unavailableResponse(res, getLang(req));
+        }
+        return next();
+    });
+
+    // CSRF guard for state-changing account routes (when Origin is present).
+    router.use((req, res, next) => {
+        if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") {
+            return next();
+        }
+        const origin = req.get("origin");
+        if (origin && !isAllowedOrigin(origin, corsOrigins, { production })) {
+            return res.status(403).json({
+                success: false,
+                code: "csrf_failed",
+                message: t(getLang(req), "auth.csrf_failed")
+            });
+        }
+        return next();
+    });
+
+    // JSON body/content-type validation on mutations. DELETE may omit a body;
+    // if it sends one, it must be JSON.
+    router.use((req, res, next) => {
+        if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") {
+            return next();
+        }
+        const lang = getLang(req);
+        const hasBodyHeader = Boolean(
+            req.headers["content-type"] ||
+            req.headers["content-length"] ||
+            req.headers["transfer-encoding"]
+        );
+        if (req.method === "DELETE" && !hasBodyHeader) {
+            return next();
+        }
+        if (!req.is("application/json")) {
+            return res.status(415).json({
+                success: false,
+                code: "unsupported_media_type",
+                message: t(lang, "account.invalid_content_type")
+            });
+        }
+        if (req.body !== undefined && !isPlainObject(req.body)) {
+            return res.status(400).json({
+                success: false,
+                message: t(lang, "auth.invalid_request")
+            });
+        }
+        return next();
+    });
+
+    // Require a valid, active session cookie.
+    router.use(async (req, res, next) => {
+        const lang = getLang(req);
+        try {
+            const cookies = parseCookies(req.headers.cookie);
+            const rawToken = cookies[config.sessionCookieName];
+            if (!rawToken) {
+                return res.status(401).json({
+                    success: false,
+                    code: "auth_required",
+                    message: t(lang, "auth.required")
+                });
+            }
+
+            const sessionId = hashSessionToken(rawToken);
+            const found = await repository.findSessionWithUser(sessionId);
+            const nowDate = now();
+
+            if (!found || !found.session || !found.user) {
+                if (found) {
+                    await repository.deleteSession(sessionId).catch(() => {});
+                }
+                clearSessionCookieOnResponse(res, config);
+                return res.status(401).json({
+                    success: false,
+                    code: "auth_required",
+                    message: t(lang, "auth.required")
+                });
+            }
+
+            const expiresAt = new Date(found.session.expiresAt).getTime();
+            if (!Number.isFinite(expiresAt) || expiresAt <= nowDate.getTime()) {
+                await repository.deleteSession(sessionId).catch(() => {});
+                clearSessionCookieOnResponse(res, config);
+                return res.status(401).json({
+                    success: false,
+                    code: "auth_required",
+                    message: t(lang, "auth.required")
+                });
+            }
+
+            if (found.user.status !== "active") {
+                await repository.deleteSession(sessionId).catch(() => {});
+                clearSessionCookieOnResponse(res, config);
+                return res.status(401).json({
+                    success: false,
+                    code: "auth_required",
+                    message: t(lang, "auth.required")
+                });
+            }
+
+            await repository.touchSession(sessionId, nowDate).catch(() => {});
+            req.auth = {
+                user: found.user,
+                session: found.session,
+                sessionId,
+                nowDate
+            };
+            return next();
+        } catch (error) {
+            log("[account] session lookup failed:", error && error.message);
+            return res.status(500).json({
+                success: false,
+                message: t(lang, "error.internal")
+            });
+        }
+    });
+
+    router.patch("/profile", async (req, res) => {
+        const lang = getLang(req);
+        const body = isPlainObject(req.body) ? req.body : {};
+        const hasOwn = (key) => Object.prototype.hasOwnProperty.call(body, key);
+
+        const hasDisplayName = hasOwn("displayName") || hasOwn("display_name");
+        const hasBio = hasOwn("bio");
+        const hasRoblox = hasOwn("robloxUserId") || hasOwn("roblox_user_id");
+
+        if (!hasDisplayName && !hasBio && !hasRoblox) {
+            return res.status(400).json({
+                success: false,
+                message: t(lang, "account.no_changes")
+            });
+        }
+
+        const current = req.auth.user;
+        let nextDisplayName = current.displayName || current.username;
+        let nextBio = current.bio || "";
+        let nextRobloxUserId = current.robloxUserId ?? null;
+        const changedFields = [];
+
+        if (hasDisplayName) {
+            const raw = hasOwn("displayName") ? body.displayName : body.display_name;
+            if (typeof raw !== "string") {
+                return res.status(400).json({
+                    success: false,
+                    message: t(lang, "account.invalid_display_name")
+                });
+            }
+            const trimmed = raw.trim();
+            if (trimmed.length < 1 || trimmed.length > 48) {
+                return res.status(400).json({
+                    success: false,
+                    message: t(lang, "account.invalid_display_name")
+                });
+            }
+            nextDisplayName = trimmed;
+            changedFields.push("displayName");
+        }
+
+        if (hasBio) {
+            if (typeof body.bio !== "string") {
+                return res.status(400).json({
+                    success: false,
+                    message: t(lang, "account.invalid_bio")
+                });
+            }
+            const trimmed = body.bio.trim();
+            if (trimmed.length > 280) {
+                return res.status(400).json({
+                    success: false,
+                    message: t(lang, "account.invalid_bio")
+                });
+            }
+            nextBio = trimmed;
+            changedFields.push("bio");
+        }
+
+        if (hasRoblox) {
+            const raw = hasOwn("robloxUserId") ? body.robloxUserId : body.roblox_user_id;
+            const normalized = normalizeRobloxUserId(raw);
+            if (!normalized.ok) {
+                return res.status(400).json({
+                    success: false,
+                    message: t(lang, "account.invalid_roblox_user_id")
+                });
+            }
+            nextRobloxUserId = normalized.value;
+            changedFields.push("robloxUserId");
+        }
+
+        try {
+            const nowDate = now();
+            const updated = await repository.updateUserProfile(
+                current.id,
+                {
+                    displayName: nextDisplayName,
+                    bio: nextBio,
+                    robloxUserId: nextRobloxUserId
+                },
+                nowDate
+            );
+            await safeAudit(repository, {
+                actorUserId: current.id,
+                targetType: "user",
+                targetId: current.publicId,
+                action: "profile_updated",
+                metadata: { fields: changedFields },
+                createdAt: nowDate
+            }, log);
+            return res.json({
+                success: true,
+                message: t(lang, "account.profile_updated"),
+                user: toSelfUser(updated || { ...current, displayName: nextDisplayName, bio: nextBio, robloxUserId: nextRobloxUserId })
+            });
+        } catch (error) {
+            log("[account] profile update failed:", error && error.message);
+            return res.status(500).json({
+                success: false,
+                message: t(lang, "error.internal")
+            });
+        }
+    });
+
+    router.post("/password", async (req, res) => {
+        const lang = getLang(req);
+        const body = isPlainObject(req.body) ? req.body : {};
+        const currentPassword = typeof body.currentPassword === "string"
+            ? body.currentPassword
+            : "";
+        const newPassword = typeof body.newPassword === "string"
+            ? body.newPassword
+            : "";
+
+        if (!currentPassword) {
+            return res.status(400).json({
+                success: false,
+                message: t(lang, "account.current_password_required")
+            });
+        }
+        if (
+            newPassword.length < MIN_PASSWORD_LENGTH ||
+            newPassword.length > MAX_PASSWORD_LENGTH
+        ) {
+            return res.status(400).json({
+                success: false,
+                message: t(lang, "auth.invalid_password")
+            });
+        }
+
+        const user = req.auth.user;
+        try {
+            const valid = user.passwordHash
+                ? await verifyPassword(currentPassword, user.passwordHash)
+                : false;
+            if (!valid) {
+                return res.status(401).json({
+                    success: false,
+                    code: "invalid_current_password",
+                    message: t(lang, "account.invalid_current_password")
+                });
+            }
+
+            const nowDate = now();
+            const passwordHash = await hashPassword(newPassword);
+            await repository.updatePasswordHash(user.id, passwordHash, nowDate);
+            const revokedSessions = await repository.deleteOtherSessions(
+                user.id,
+                req.auth.sessionId
+            );
+            await safeAudit(repository, {
+                actorUserId: user.id,
+                targetType: "user",
+                targetId: user.publicId,
+                action: "password_changed",
+                metadata: { revokedSessions },
+                createdAt: nowDate
+            }, log);
+            return res.json({
+                success: true,
+                message: t(lang, "account.password_changed"),
+                revokedSessions
+            });
+        } catch (error) {
+            log("[account] password change failed:", error && error.message);
+            return res.status(500).json({
+                success: false,
+                message: t(lang, "error.internal")
+            });
+        }
+    });
+
+    router.get("/sessions", async (req, res) => {
+        const lang = getLang(req);
+        try {
+            const nowDate = now();
+            const sessions = await repository.listSessionsByUserId(
+                req.auth.user.id,
+                nowDate
+            );
+            const active = (sessions || [])
+                .filter((session) => {
+                    const expires = new Date(session.expiresAt).getTime();
+                    return Number.isFinite(expires) && expires > nowDate.getTime();
+                })
+                .map((session) => ({
+                    ref: getSessionRef(session.id),
+                    userAgent: session.userAgent || "",
+                    ipPrefix: session.ipPrefix || "",
+                    createdAt: session.createdAt,
+                    lastUsedAt: session.lastUsedAt,
+                    expiresAt: session.expiresAt,
+                    isCurrent: session.id === req.auth.sessionId
+                }));
+            return res.json({
+                success: true,
+                sessions: active
+            });
+        } catch (error) {
+            log("[account] session list failed:", error && error.message);
+            return res.status(500).json({
+                success: false,
+                message: t(lang, "error.internal")
+            });
+        }
+    });
+
+    router.delete("/sessions/:sessionRef", async (req, res) => {
+        const lang = getLang(req);
+        const ref = typeof req.params.sessionRef === "string"
+            ? req.params.sessionRef.trim().toLowerCase()
+            : "";
+        if (!/^[a-f0-9]{16}$/.test(ref)) {
+            return res.status(404).json({
+                success: false,
+                message: t(lang, "account.session_not_found")
+            });
+        }
+
+        try {
+            const nowDate = now();
+            const sessions = await repository.listSessionsByUserId(
+                req.auth.user.id,
+                nowDate
+            );
+            const target = (sessions || []).find(
+                (session) => getSessionRef(session.id) === ref
+            );
+            if (!target) {
+                return res.status(404).json({
+                    success: false,
+                    message: t(lang, "account.session_not_found")
+                });
+            }
+
+            const deleted = await repository.deleteSessionForUser(
+                target.id,
+                req.auth.user.id
+            );
+            if (!deleted) {
+                return res.status(404).json({
+                    success: false,
+                    message: t(lang, "account.session_not_found")
+                });
+            }
+
+            const isCurrent = target.id === req.auth.sessionId;
+            if (isCurrent) {
+                clearSessionCookieOnResponse(res, config);
+            }
+            await safeAudit(repository, {
+                actorUserId: req.auth.user.id,
+                targetType: "session",
+                targetId: ref,
+                action: "session_revoked",
+                metadata: { current: isCurrent },
+                createdAt: nowDate
+            }, log);
+            return res.json({
+                success: true,
+                message: t(lang, "account.session_revoked")
+            });
+        } catch (error) {
+            log("[account] session revoke failed:", error && error.message);
+            return res.status(500).json({
+                success: false,
+                message: t(lang, "error.internal")
+            });
+        }
+    });
+
+    router.post("/sessions/revoke-others", async (req, res) => {
+        const lang = getLang(req);
+        try {
+            const nowDate = now();
+            const revoked = await repository.deleteOtherSessions(
+                req.auth.user.id,
+                req.auth.sessionId
+            );
+            await safeAudit(repository, {
+                actorUserId: req.auth.user.id,
+                targetType: "user",
+                targetId: req.auth.user.publicId,
+                action: "sessions_revoked_others",
+                metadata: { revoked },
+                createdAt: nowDate
+            }, log);
+            return res.json({
+                success: true,
+                message: t(lang, "account.sessions_revoked_others"),
+                revoked
+            });
+        } catch (error) {
+            log("[account] revoke-others failed:", error && error.message);
+            return res.status(500).json({
+                success: false,
+                message: t(lang, "error.internal")
+            });
+        }
+    });
+
+    router.get("/prefs", (req, res) => {
+        return res.json({
+            success: true,
+            prefs: sanitizeStoredPrefs(req.auth.user.prefsJson)
+        });
+    });
+
+    router.put("/prefs", async (req, res) => {
+        const lang = getLang(req);
+        const body = isPlainObject(req.body) ? req.body : {};
+        const input = body.prefs !== undefined ? body.prefs : body;
+        if (!isPlainObject(input)) {
+            return res.status(400).json({
+                success: false,
+                message: t(lang, "account.invalid_prefs", { key: "" })
+            });
+        }
+
+        const validation = validatePrefsInput(input);
+        if (!validation.ok) {
+            const key = validation.key || "";
+            const isUnknown = validation.error === "unknown";
+            return res.status(400).json({
+                success: false,
+                code: isUnknown ? "unknown_pref" : "invalid_pref",
+                message: t(
+                    lang,
+                    isUnknown ? "account.unknown_prefs" : "account.invalid_prefs",
+                    { key }
+                )
+            });
+        }
+
+        try {
+            const nowDate = now();
+            const existing = sanitizeStoredPrefs(req.auth.user.prefsJson);
+            const nextPrefs = { ...existing, ...validation.prefs };
+            const updated = await repository.updatePrefsJson(
+                req.auth.user.id,
+                nextPrefs,
+                nowDate
+            );
+            await safeAudit(repository, {
+                actorUserId: req.auth.user.id,
+                targetType: "user",
+                targetId: req.auth.user.publicId,
+                action: "prefs_updated",
+                metadata: { keys: Object.keys(validation.prefs) },
+                createdAt: nowDate
+            }, log);
+            return res.json({
+                success: true,
+                message: t(lang, "account.prefs_updated"),
+                prefs: sanitizeStoredPrefs(updated ? updated.prefsJson : nextPrefs)
+            });
+        } catch (error) {
+            log("[account] prefs update failed:", error && error.message);
+            return res.status(500).json({
+                success: false,
+                message: t(lang, "error.internal")
+            });
+        }
+    });
+
+    return router;
+}
+
 function createPublicUserHandler(options = {}) {
     const {
         repository,
@@ -755,6 +1395,10 @@ module.exports = {
     toSelfUser,
     toPublicUser,
     isAllowedOrigin,
+    validatePrefsInput,
+    sanitizeStoredPrefs,
+    getSessionRef,
     createAuthRouter,
+    createAccountRouter,
     createPublicUserHandler
 };

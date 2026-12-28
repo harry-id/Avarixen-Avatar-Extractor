@@ -48,7 +48,7 @@ const {
     resolveAuthConfig
 } = require("./config");
 const { getClientIp } = require("./client-identity");
-const { createAuthRouter, createPublicUserHandler } = require("./auth");
+const { createAuthRouter, createAccountRouter, createPublicUserHandler } = require("./auth");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -589,11 +589,13 @@ app.get("/api/health", (req, res) => {
 // ---------------------------------------------------------------------------
 let authPool = null;
 let authRepository = null;
-if (authConfig.available) {
+if (authConfig.available || (dbConfig.configured && dbConfig.autoMigrate)) {
     const { createPool } = require("./db/pool");
-    const { createMysqlRepository } = require("./db/repository");
     authPool = createPool(dbConfig);
-    authRepository = createMysqlRepository(authPool);
+    if (authConfig.available) {
+        const { createMysqlRepository } = require("./db/repository");
+        authRepository = createMysqlRepository(authPool);
+    }
 }
 
 const authRateWindowMs = parsePositiveNumber(
@@ -615,7 +617,7 @@ const authRatePruneTimer = setInterval(() => {
 }, authRateWindowMs);
 authRatePruneTimer.unref();
 
-app.use("/api/auth", (req, res, next) => {
+app.use(["/api/auth", "/api/account"], (req, res, next) => {
     if (req.method === "OPTIONS" || !authConfig.available) {
         return next();
     }
@@ -653,6 +655,17 @@ app.use(
         production: isProduction,
         getClientIp,
         clientIdentityMode: clientIdentity.mode,
+        log: (...args) => console.error(...args)
+    })
+);
+
+app.use(
+    "/api/account",
+    createAccountRouter({
+        repository: authRepository,
+        config: authConfig,
+        corsOrigins,
+        production: isProduction,
         log: (...args) => console.error(...args)
     })
 );
@@ -860,39 +873,69 @@ app.use((error, req, res, next) => {
     });
 });
 
-const server = app.listen(PORT, HOST);
+let server = null;
 
-// Bound slow/incomplete clients so a few stalled connections cannot hold
-// resources indefinitely. Outbound Roblox/CDN requests have their own limits.
-server.requestTimeout = parsePositiveNumber(
-    process.env.REQUEST_TIMEOUT_MS,
-    120_000
-);
-server.headersTimeout = parsePositiveNumber(
-    process.env.HEADERS_TIMEOUT_MS,
-    30_000
-);
-server.keepAliveTimeout = parsePositiveNumber(
-    process.env.KEEP_ALIVE_TIMEOUT_MS,
-    65_000
-);
+function startListening() {
+    const instance = app.listen(PORT, HOST);
+    server = instance;
 
-server.on("listening", () => {
-    console.log(`AAE Server running at http://${HOST}:${PORT}`);
-});
+    // Bound slow/incomplete clients so a few stalled connections cannot hold
+    // resources indefinitely. Outbound Roblox/CDN requests have their own limits.
+    instance.requestTimeout = parsePositiveNumber(
+        process.env.REQUEST_TIMEOUT_MS,
+        120_000
+    );
+    instance.headersTimeout = parsePositiveNumber(
+        process.env.HEADERS_TIMEOUT_MS,
+        30_000
+    );
+    instance.keepAliveTimeout = parsePositiveNumber(
+        process.env.KEEP_ALIVE_TIMEOUT_MS,
+        65_000
+    );
 
-server.on("error", (error) => {
-    if (error.code === "EADDRINUSE") {
-        console.error(
-            `AAE Server failed: port ${PORT} is already in use. ` +
-            `Stop the process using it (or set PORT to a free port) and try again.`
-        );
-    } else {
-        console.error("AAE Server failed to start:", error.message);
+    instance.on("listening", () => {
+        console.log(`AAE Server running at http://${HOST}:${PORT}`);
+    });
+
+    instance.on("error", (error) => {
+        if (error.code === "EADDRINUSE") {
+            console.error(
+                `AAE Server failed: port ${PORT} is already in use. ` +
+                `Stop the process using it (or set PORT to a free port) and try again.`
+            );
+        } else {
+            console.error("AAE Server failed to start:", error.message);
+        }
+
+        process.exit(1);
+    });
+}
+
+async function start() {
+    if (authPool && dbConfig.autoMigrate) {
+        try {
+            const { runMigrations } = require("./db/migrate");
+            const result = await runMigrations(authPool, {
+                log: (message) => console.log(message)
+            });
+            console.log(
+                `[migrate] startup auto-migration complete (${result.newlyApplied.length} applied)`
+            );
+        } catch (error) {
+            console.error(
+                "Startup auto-migration failed:",
+                error && error.message ? error.message : error
+            );
+            process.exit(1);
+            return;
+        }
     }
 
-    process.exit(1);
-});
+    startListening();
+}
+
+start();
 
 let shuttingDown = false;
 let finalizingShutdown = false;
@@ -944,9 +987,13 @@ function shutdown(signal) {
         console.error("Error closing conversion pool:", error);
     }
 
-    server.close(() => {
+    if (server) {
+        server.close(() => {
+            finalizeShutdown();
+        });
+    } else {
         finalizeShutdown();
-    });
+    }
 
     // Do not hang forever if keep-alive connections stay open.
     setTimeout(() => {
