@@ -1799,6 +1799,55 @@ test.describe("batch 6 regressions", () => {
 
 function installAuthMocks(page, { users = [], session = { user: null } } = {}) {
     const accounts = users.map((entry) => ({ ...entry }));
+    const prefsByUser = new Map(
+        accounts.map((entry) => [entry.username.toLowerCase(), { ...(entry.prefs || {}) }])
+    );
+    const sessionsByUser = new Map();
+    const prefsPuts = [];
+    const profilePatches = [];
+    const passwordPosts = [];
+
+    const defaultSessions = () => [
+        {
+            ref: "aaaaaaaaaaaaaaaa",
+            userAgent: "Playwright Browser",
+            ipPrefix: "203.0.113.0/24",
+            createdAt: "2026-01-01T00:00:00.000Z",
+            lastUsedAt: "2026-01-02T00:00:00.000Z",
+            expiresAt: "2026-02-01T00:00:00.000Z",
+            isCurrent: true
+        },
+        {
+            ref: "bbbbbbbbbbbbbbbb",
+            userAgent: "Second Device",
+            ipPrefix: "198.51.100.0/24",
+            createdAt: "2026-01-01T12:00:00.000Z",
+            lastUsedAt: "2026-01-01T12:00:00.000Z",
+            expiresAt: "2026-02-01T00:00:00.000Z",
+            isCurrent: false
+        },
+        {
+            ref: "cccccccccccccccc",
+            userAgent: "Third Device",
+            ipPrefix: "192.0.2.0/24",
+            createdAt: "2026-01-01T18:00:00.000Z",
+            lastUsedAt: "2026-01-01T18:00:00.000Z",
+            expiresAt: "2026-02-01T00:00:00.000Z",
+            isCurrent: false
+        }
+    ];
+
+    const ensureSessions = (account) => {
+        const key = account.username.toLowerCase();
+        if (!sessionsByUser.has(key)) {
+            const seeded = Array.isArray(account.sessions) && account.sessions.length
+                ? account.sessions
+                : defaultSessions();
+            sessionsByUser.set(key, seeded.map((entry) => ({ ...entry })));
+        }
+        return sessionsByUser.get(key);
+    };
+
     const findAccount = (identifier) => {
         const value = String(identifier || "").trim().toLowerCase();
         return accounts.find(
@@ -1870,6 +1919,8 @@ function installAuthMocks(page, { users = [], session = { user: null } } = {}) {
             lastLoginAt: "2026-01-01T00:00:00.000Z"
         };
         accounts.push(account);
+        prefsByUser.set(account.username.toLowerCase(), {});
+        ensureSessions(account);
         session.user = selfUser(account);
         await route.fulfill({
             status: 201,
@@ -1901,6 +1952,7 @@ function installAuthMocks(page, { users = [], session = { user: null } } = {}) {
             });
             return;
         }
+        ensureSessions(account);
         session.user = selfUser(account);
         await route.fulfill({
             status: 200,
@@ -1922,6 +1974,183 @@ function installAuthMocks(page, { users = [], session = { user: null } } = {}) {
         });
     });
 
+    page.route(/\/api\/account\/profile$/, async (route) => {
+        if (route.request().method() !== "PATCH") {
+            await route.fulfill({ status: 405, body: "" });
+            return;
+        }
+        if (!session.user) {
+            await route.fulfill({
+                status: 401,
+                contentType: "application/json",
+                body: JSON.stringify({ success: false, message: "You must be signed in." })
+            });
+            return;
+        }
+        const body = route.request().postDataJSON() || {};
+        profilePatches.push(body);
+        const account = findAccount(session.user.username);
+        if (body.displayName !== undefined) account.displayName = String(body.displayName).trim();
+        if (body.bio !== undefined) account.bio = String(body.bio).trim();
+        if (body.robloxUserId !== undefined) {
+            account.robloxUserId = body.robloxUserId === null || body.robloxUserId === ""
+                ? null
+                : String(body.robloxUserId);
+        }
+        session.user = selfUser(account);
+        await route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+                success: true,
+                message: "Profile updated successfully.",
+                user: session.user
+            })
+        });
+    });
+
+    page.route(/\/api\/account\/password$/, async (route) => {
+        if (route.request().method() !== "POST") {
+            await route.fulfill({ status: 405, body: "" });
+            return;
+        }
+        if (!session.user) {
+            await route.fulfill({
+                status: 401,
+                contentType: "application/json",
+                body: JSON.stringify({ success: false, message: "You must be signed in." })
+            });
+            return;
+        }
+        const body = route.request().postDataJSON() || {};
+        passwordPosts.push(body);
+        const account = findAccount(session.user.username);
+        if (account.password !== body.currentPassword) {
+            await route.fulfill({
+                status: 401,
+                contentType: "application/json",
+                body: JSON.stringify({
+                    success: false,
+                    code: "invalid_current_password",
+                    message: "Current password is incorrect."
+                })
+            });
+            return;
+        }
+        account.password = body.newPassword;
+        const sessions = ensureSessions(account);
+        const revoked = sessions.filter((entry) => !entry.isCurrent).length;
+        sessionsByUser.set(
+            account.username.toLowerCase(),
+            sessions.filter((entry) => entry.isCurrent)
+        );
+        await route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+                success: true,
+                message: "Password changed. Other sessions were revoked.",
+                revokedSessions: revoked
+            })
+        });
+    });
+
+    page.route(/\/api\/account\/sessions(?:\/.*)?$/, async (route) => {
+        if (!session.user) {
+            await route.fulfill({
+                status: 401,
+                contentType: "application/json",
+                body: JSON.stringify({ success: false, message: "You must be signed in." })
+            });
+            return;
+        }
+        const request = route.request();
+        const url = new URL(request.url());
+        const account = findAccount(session.user.username);
+        const sessions = ensureSessions(account);
+
+        if (request.method() === "GET" && url.pathname === "/api/account/sessions") {
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({ success: true, sessions })
+            });
+            return;
+        }
+
+        if (request.method() === "POST" && url.pathname.endsWith("/revoke-others")) {
+            const kept = sessions.filter((entry) => entry.isCurrent);
+            const revoked = sessions.length - kept.length;
+            sessionsByUser.set(account.username.toLowerCase(), kept);
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({
+                    success: true,
+                    message: "All other sessions were revoked.",
+                    revoked
+                })
+            });
+            return;
+        }
+
+        if (request.method() === "DELETE" && url.pathname.startsWith("/api/account/sessions/")) {
+            const ref = decodeURIComponent(url.pathname.split("/").pop());
+            const index = sessions.findIndex((entry) => entry.ref === ref);
+            if (index === -1) {
+                await route.fulfill({
+                    status: 404,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, message: "Session not found." })
+                });
+                return;
+            }
+            sessions.splice(index, 1);
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({ success: true, message: "Session revoked." })
+            });
+            return;
+        }
+
+        await route.fulfill({ status: 404, body: "" });
+    });
+
+    page.route(/\/api\/account\/prefs$/, async (route) => {
+        if (!session.user) {
+            await route.fulfill({
+                status: 401,
+                contentType: "application/json",
+                body: JSON.stringify({ success: false, message: "You must be signed in." })
+            });
+            return;
+        }
+        const account = findAccount(session.user.username);
+        const key = account.username.toLowerCase();
+        if (route.request().method() === "GET") {
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({ success: true, prefs: prefsByUser.get(key) || {} })
+            });
+            return;
+        }
+        if (route.request().method() === "PUT") {
+            const body = route.request().postDataJSON() || {};
+            prefsPuts.push(body);
+            const next = { ...(prefsByUser.get(key) || {}), ...(body.prefs || {}) };
+            prefsByUser.set(key, next);
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({ success: true, message: "Preferences saved.", prefs: next })
+            });
+            return;
+        }
+        await route.fulfill({ status: 405, body: "" });
+    });
+
     page.route("**/api/users/**", async (route) => {
         const username = decodeURIComponent(route.request().url().split("/api/users/")[1].split(/[?#]/)[0]);
         const account = findAccount(username);
@@ -1940,7 +2169,12 @@ function installAuthMocks(page, { users = [], session = { user: null } } = {}) {
         });
     });
 
-    return { accounts, session };
+    if (session.user) {
+        const account = findAccount(session.user.username);
+        if (account) ensureSessions(account);
+    }
+
+    return { accounts, session, prefsByUser, prefsPuts, profilePatches, passwordPosts };
 }
 
 test.describe("v1.4.0-beta.1 accounts", () => {
@@ -2120,5 +2354,297 @@ test.describe("v1.4.0-beta.1 accounts", () => {
         await expect(page.locator("#accountPanel")).toContainText("Admin");
         await expect(page.locator("#accountPanel")).toContainText("Users");
         await expect(page.locator(".account-admin")).toBeVisible();
+    }, 45000);
+});
+
+// ---- v1.4.0-beta.2: profile editing, Security, and preferences sync ----
+
+test.describe("v1.4.0-beta.2 account security and sync", () => {
+    async function signInWithModal(page, identifier, password) {
+        await page.locator("#openAuthModalBtn").click();
+        await expect(page.locator("#authModal")).toBeVisible();
+        await page.locator("#authIdentifier").fill(identifier);
+        await page.locator("#authPassword").fill(password);
+        await page.locator("#authSubmit").click();
+        await expect(page.locator("#authModal")).toBeHidden();
+        await expect(page.locator("#sidebarAccountUser")).toBeVisible();
+    }
+
+    test("owner profile edit, Security tab, session revoke, and public visibility with zero CSP errors", async ({ page }) => {
+        const consoleErrors = [];
+        const failedResponses = [];
+        await page.addInitScript(() => {
+            window.__cspViolations = [];
+            document.addEventListener("securitypolicyviolation", (event) => {
+                window.__cspViolations.push({
+                    directive: event.violatedDirective,
+                    blockedURI: event.blockedURI
+                });
+            });
+        });
+        page.on("console", (msg) => {
+            if (msg.type() === "error" && !isApiError(msg.text())) {
+                consoleErrors.push(msg.text());
+            }
+        });
+        page.on("pageerror", (err) => consoleErrors.push(err.message));
+        page.on("response", (res) => {
+            if (res.url().startsWith(BASE) && res.status() >= 400) {
+                failedResponses.push({ url: res.url(), status: res.status() });
+            }
+        });
+
+        const mocks = installAuthMocks(page, {
+            users: [{
+                publicId: "pubdemo000000000",
+                username: "demo",
+                displayName: "Demo User",
+                email: "demo@example.com",
+                password: "demo-password",
+                bio: "Demo bio",
+                robloxUserId: 123456,
+                role: "user"
+            }]
+        });
+
+        await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        await dismissChangelog(page);
+        await signInWithModal(page, "demo", "demo-password");
+        await page.locator("#sidebarAccountLink").click();
+        await expect(page).toHaveURL(`${BASE}/u/demo`);
+        await expect(page.locator("#accountPanel")).toContainText("This is your account");
+
+        // Owner tabs: Security + Preferences present, admin absent for role user.
+        for (const tab of ["overview", "security", "preferences"]) {
+            await expect(page.locator(`[data-account-tab="${tab}"]`)).toBeVisible();
+        }
+        await expect(page.locator("[data-account-tab]")).toHaveCount(3);
+        await expect(page.locator("#accountPanel")).toContainText("Published Assets");
+        await expect(page.locator("#accountPanel")).toContainText("API Keys");
+        await expect(page.locator("#accountPanel")).not.toContainText("Admin");
+
+        // Overview inline profile edit + validation.
+        await page.locator("#accountDisplayName").fill("");
+        await page.locator("#accountProfileSave").click();
+        await expect(page.locator("#accountProfileError")).toBeVisible();
+        await expect(page.locator("#accountProfileError")).toContainText("Display name must be 1–48 characters.");
+
+        await page.locator("#accountDisplayName").fill("Edited Demo");
+        await page.locator("#accountBio").fill("Edited bio text");
+        await page.locator("#accountRobloxUserId").fill("987654321");
+        await page.locator("#accountProfileSave").click();
+        await expect(page.locator("#accountPanel")).toContainText("Edited Demo");
+        await expect(page.locator("#accountPanel")).toContainText("Edited bio text");
+        await expect(page.locator("#sidebarAccountName")).toHaveText("Edited Demo");
+        expect(mocks.profilePatches.length).toBe(1);
+        expect(mocks.profilePatches[0]).toEqual({
+            displayName: "Edited Demo",
+            bio: "Edited bio text",
+            robloxUserId: "987654321"
+        });
+
+        // Security tab: sessions list, individual revoke, revoke others.
+        await page.locator('[data-account-tab="security"]').click();
+        await expect(page.locator("#accountPasswordForm")).toBeVisible();
+        await expect(page.locator("#accountSessionsList")).toContainText("Second Device");
+        await expect(page.locator(".account-session-item")).toHaveCount(3);
+        await expect(page.locator(".account-current-badge")).toHaveText("Current");
+
+        await page.locator('[data-session-revoke="bbbbbbbbbbbbbbbb"]').click();
+        await expect(page.locator(".account-session-item")).toHaveCount(2);
+        await expect(page.locator("#accountSessionsList")).not.toContainText("Second Device");
+        await expect(page.locator(".account-current-badge")).toHaveText("Current");
+
+        await page.locator('[data-account-action="revoke-others"]').click();
+        await expect(page.locator(".account-session-item")).toHaveCount(1);
+        await expect(page.locator("#accountSessionsList")).toContainText("Playwright Browser");
+        await expect(page.locator(".account-current-badge")).toHaveText("Current");
+
+        // Password change: wrong current password shows error; correct succeeds.
+        await page.locator("#accountCurrentPassword").fill("wrong-password");
+        await page.locator("#accountNewPassword").fill("new-demo-password");
+        await page.locator("#accountConfirmPassword").fill("new-demo-password");
+        await page.locator("#accountPasswordSave").click();
+        await expect(page.locator("#accountPasswordError")).toBeVisible();
+        await expect(page.locator("#accountPasswordError")).toContainText("Current password is incorrect.");
+
+        await page.locator("#accountCurrentPassword").fill("demo-password");
+        await page.locator("#accountNewPassword").fill("new-demo-password");
+        await page.locator("#accountConfirmPassword").fill("new-demo-password");
+        await page.locator("#accountPasswordSave").click();
+        await expect.poll(() => mocks.passwordPosts.length).toBe(2);
+        await expect(page.locator("#toasts .toast").last()).toContainText("Password changed");
+        await expect(page.locator(".account-session-item")).toHaveCount(1);
+
+        // Preferences tab renders synced preference summary and local-only note.
+        await page.locator('[data-account-tab="preferences"]').click();
+        await expect(page.locator("#accountPreferencesFacts")).toBeVisible();
+        await expect(page.locator("#accountPreferencesFacts")).toContainText("Obsidian (dark)");
+        await expect(page.locator("#accountPanel")).toContainText("Custom API base URL stays on this device only.");
+
+        // Sign out: public visitor view hides owner-only tabs/forms/security.
+        await page.locator("#accountSignOutBtn").click();
+        await expect(page.locator("#accountPanel")).toContainText("Public Profile");
+        await expect(page.locator("#accountPanel")).not.toContainText("This is your account");
+        await expect(page.locator("#accountPanel")).not.toContainText("Security");
+        await expect(page.locator("#accountPanel")).not.toContainText("Preferences");
+        await expect(page.locator("#accountPanel")).not.toContainText("Edit profile");
+        await expect(page.locator("#accountPanel")).not.toContainText("Active sessions");
+        await expect(page.locator("#accountPanel")).not.toContainText("Sign Out");
+        await expect(page.locator("#accountProfileForm")).toHaveCount(0);
+        await expect(page.locator("#accountPasswordForm")).toHaveCount(0);
+        await expect(page.locator("#accountSessionsList")).toHaveCount(0);
+        await expect(page.locator("#accountPanel")).not.toContainText("demo@example.com");
+
+        await page.waitForTimeout(300);
+        expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
+        expect(consoleErrors).toEqual([]);
+        expect(failedResponses).toEqual([]);
+    }, 45000);
+
+    test("preferences hydrate on sign-in, debounce-save whitelisted keys, and leave custom API URL local-only", async ({ page }) => {
+        const consoleErrors = [];
+        await page.addInitScript(() => {
+            window.__cspViolations = [];
+            document.addEventListener("securitypolicyviolation", (event) => {
+                window.__cspViolations.push(event.violatedDirective);
+            });
+        });
+        page.on("console", (msg) => {
+            if (msg.type() === "error" && !isApiError(msg.text())) {
+                consoleErrors.push(msg.text());
+            }
+        });
+        page.on("pageerror", (err) => consoleErrors.push(err.message));
+
+        const mocks = installAuthMocks(page, {
+            users: [{
+                publicId: "pubdemo000000000",
+                username: "demo",
+                displayName: "Demo User",
+                email: "demo@example.com",
+                password: "demo-password",
+                bio: "Demo bio",
+                role: "user",
+                prefs: {
+                    theme: "light",
+                    accent: "violet",
+                    format: "fbx",
+                    subdivision: "2",
+                    rigVersion: "standard",
+                    bendAllByDefault: true,
+                    autoRigDefault: false,
+                    exportName: "synced_name"
+                }
+            }]
+        });
+
+        await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        await dismissChangelog(page);
+        await signInWithModal(page, "demo", "demo-password");
+
+        // Hydrated from account into localStorage and live theme/accent.
+        await expect.poll(() => page.evaluate(() => {
+            const prefs = JSON.parse(localStorage.getItem("aae_prefs") || "{}");
+            return prefs.theme;
+        })).toBe("light");
+        const hydrated = await page.evaluate(() => JSON.parse(localStorage.getItem("aae_prefs") || "{}"));
+        expect(hydrated.accent).toBe("violet");
+        expect(hydrated.format).toBe("fbx");
+        expect(hydrated.subdivision).toBe("2");
+        expect(hydrated.rigVersion).toBe("standard");
+        expect(hydrated.bendAllByDefault).toBe("true");
+        expect(hydrated.autoRigByDefault).toBe("false");
+        expect(hydrated.exportName).toBe("synced_name");
+        expect(await page.evaluate(() => document.documentElement.getAttribute("data-theme"))).toBe("light");
+        expect(await page.evaluate(() => document.documentElement.getAttribute("data-accent"))).toBe("violet");
+        expect(mocks.prefsPuts.length).toBe(0, "hydration must not echo a PUT");
+
+        await page.locator('button.nav-item[data-view="settings"]').click();
+        await expect(page.locator("#settingsTheme")).toHaveValue("light");
+        await expect(page.locator("#settingsPreferredFormat")).toHaveValue("fbx");
+        await expect(page.locator("#settingsPreferredSubdivision")).toHaveValue("2");
+        await expect(page.locator("#settingsPreferredRigVersion")).toHaveValue("standard");
+        await expect(page.locator("#settingsBendAllByDefault")).toBeChecked();
+        await expect(page.locator("#settingsAutoRigByDefault")).not.toBeChecked();
+        await expect(page.locator("#settingsExportName")).toHaveValue("synced_name");
+
+        // Custom API base URL stays local-only and never enters sync payloads.
+        await page.evaluate(() => localStorage.setItem("aae_api_base_url", "https://custom.example.test"));
+
+        // Two rapid changes are debounced into one PUT with whitelisted keys.
+        await page.locator("#settingsPreferredFormat").selectOption("gltf");
+        await page.locator("#settingsPreferredSubdivision").selectOption("3");
+        await expect.poll(() => mocks.prefsPuts.length).toBe(1);
+        await page.waitForTimeout(250);
+        expect(mocks.prefsPuts.length).toBe(1, "rapid changes are debounced");
+
+        const putBody = mocks.prefsPuts[0];
+        expect(putBody.prefs).toEqual({
+            theme: "light",
+            accent: "violet",
+            format: "gltf",
+            subdivision: "3",
+            rigVersion: "standard",
+            bendAllByDefault: true,
+            autoRigDefault: false,
+            exportName: "synced_name"
+        });
+        expect("customApiUrl" in putBody.prefs).toBe(false);
+        expect("apiBaseUrl" in putBody.prefs).toBe(false);
+        expect("aae_api_base_url" in putBody.prefs).toBe(false);
+        expect(await page.evaluate(() => localStorage.getItem("aae_api_base_url"))).toBe("https://custom.example.test");
+
+        // Signed-out guests keep working from localStorage with no sync calls.
+        await page.locator("#sidebarSignOutBtn").click();
+        await expect(page.locator("#sidebarAccountGuest")).toBeVisible();
+        const putsBeforeGuest = mocks.prefsPuts.length;
+        await page.locator("#settingsTheme").selectOption("dark");
+        await page.waitForTimeout(700);
+        expect(mocks.prefsPuts.length).toBe(putsBeforeGuest, "guest changes do not sync");
+        expect(await page.evaluate(() => JSON.parse(localStorage.getItem("aae_prefs") || "{}").theme)).toBe("dark");
+
+        await page.waitForTimeout(200);
+        expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
+        expect(consoleErrors).toEqual([]);
+    }, 45000);
+
+    test("public /u/demo hides Security/Preferences while signed-in owner sees them", async ({ page }) => {
+        const consoleErrors = [];
+        page.on("console", (msg) => {
+            if (msg.type() === "error" && !isApiError(msg.text())) {
+                consoleErrors.push(msg.text());
+            }
+        });
+        page.on("pageerror", (err) => consoleErrors.push(err.message));
+
+        installAuthMocks(page, {
+            users: [{
+                publicId: "pubdemo000000000",
+                username: "demo",
+                displayName: "Demo User",
+                email: "demo@example.com",
+                password: "demo-password",
+                bio: "Public bio",
+                role: "user"
+            }]
+        });
+
+        await page.goto(`${BASE}/u/demo`, { waitUntil: "domcontentloaded" });
+        await expect(page.locator("#accountPanel")).toContainText("Public Profile");
+        await expect(page.locator("#accountPanel")).not.toContainText("Security");
+        await expect(page.locator("#accountPanel")).not.toContainText("Preferences");
+        await expect(page.locator("#accountPanel")).not.toContainText("Edit profile");
+        await expect(page.locator("#accountPanel")).not.toContainText("Active sessions");
+
+        await signInWithModal(page, "demo@example.com", "demo-password");
+        await expect(page.locator("#accountPanel")).toContainText("This is your account");
+        await expect(page.locator('[data-account-tab="security"]')).toBeVisible();
+        await expect(page.locator('[data-account-tab="preferences"]')).toBeVisible();
+        await expect(page.locator("#accountProfileForm")).toBeVisible();
+        await expect(page.locator("#accountSignOutBtn")).toBeVisible();
+
+        await page.waitForTimeout(300);
+        expect(consoleErrors).toEqual([]);
     }, 45000);
 });

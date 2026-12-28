@@ -15,6 +15,9 @@ import {
     resolveApiBaseUrl,
     parseAccountPath,
     isOwnProfile,
+    REMOTE_PREF_KEYS,
+    toRemotePrefsPayload,
+    mergeRemotePrefs,
     cameraPositionForPreset,
     treeBranchPrefix,
     escapeHTML,
@@ -223,4 +226,77 @@ test("isOwnProfile compares signed-in and viewed usernames case-insensitively", 
     assert.equal(isOwnProfile(null, { username: "demo" }), false);
     assert.equal(isOwnProfile({ username: "demo" }, null), false);
     assert.equal(isOwnProfile({ username: "" }, { username: "" }), false);
+});
+
+test("toRemotePrefsPayload whitelists keys, maps autoRigByDefault, and drops local-only settings", () => {
+    const payload = toRemotePrefsPayload({
+        theme: "light",
+        accent: "violet",
+        format: "fbx",
+        subdivision: "2",
+        rigVersion: "standard",
+        bendAllByDefault: "true",
+        autoRigByDefault: "false",
+        exportName: "{username}_{userId}",
+        customApiUrl: "https://evil.example",
+        aae_api_base_url: "https://evil.example",
+        unknownKey: "drop-me"
+    });
+    assert.deepEqual(payload, {
+        theme: "light",
+        accent: "violet",
+        format: "fbx",
+        subdivision: "2",
+        rigVersion: "standard",
+        bendAllByDefault: true,
+        autoRigDefault: false,
+        exportName: "{username}_{userId}"
+    });
+    assert.deepEqual(Object.keys(payload).sort(), [...REMOTE_PREF_KEYS].sort());
+    assert.equal("customApiUrl" in payload, false);
+    assert.equal("aae_api_base_url" in payload, false);
+});
+
+test("mergeRemotePrefs hydrates whitelisted values and ignores unknown/local-only keys", () => {
+    const local = {
+        theme: "dark",
+        accent: "blue",
+        format: "glb",
+        subdivision: "0",
+        rigVersion: "classic",
+        bendAllByDefault: "false",
+        autoRigByDefault: "false",
+        exportName: "{username}",
+        customLocalOnly: "keep"
+    };
+    const merged = mergeRemotePrefs(local, {
+        theme: "blue",
+        accent: "amber",
+        format: "gltf",
+        subdivision: 3,
+        rigVersion: "standard",
+        bendAllByDefault: true,
+        autoRigDefault: true,
+        exportName: "synced",
+        customApiUrl: "https://evil.example"
+    });
+    assert.equal(merged.touched, true);
+    assert.equal(merged.prefs.theme, "blue");
+    assert.equal(merged.prefs.accent, "amber");
+    assert.equal(merged.prefs.format, "gltf");
+    assert.equal(merged.prefs.subdivision, "3");
+    assert.equal(merged.prefs.rigVersion, "standard");
+    assert.equal(merged.prefs.bendAllByDefault, "true");
+    assert.equal(merged.prefs.autoRigByDefault, "true");
+    assert.equal(merged.prefs.exportName, "synced");
+    assert.equal(merged.prefs.customLocalOnly, "keep");
+    assert.equal("customApiUrl" in merged.prefs, false);
+
+    const untouched = mergeRemotePrefs(local, { customApiUrl: "x", theme: "bogus" });
+    assert.equal(untouched.touched, true, "invalid theme normalizes to default via normalizeTheme");
+    assert.equal(untouched.prefs.theme, "dark");
+
+    const empty = mergeRemotePrefs(local, { customApiUrl: "x" });
+    assert.equal(empty.touched, false);
+    assert.deepEqual(empty.prefs, local);
 });
