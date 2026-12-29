@@ -3578,3 +3578,72 @@ test.describe("user lookup", () => {
     });
 });
 
+
+test.describe("user lookup 360px mobile overflow", () => {
+    test.use({ viewport: { width: 360, height: 740 } });
+
+    test("profile and equipped grid fit at 360px across all three themes without CSP errors", async ({ page }) => {
+        await trackCspViolations(page);
+        const consoleErrors = [];
+        page.on("console", (msg) => {
+            if (msg.type() === "error" && !isApiError(msg.text())) {
+                consoleErrors.push(msg.text());
+            }
+        });
+        page.on("pageerror", (err) => consoleErrors.push(err.message));
+
+        await installLookupApi(page, {
+            profileById: {
+                333: lookupProfileFixture({
+                    displayName: "VeryLongDisplayNameWithoutSpaces".repeat(3),
+                    description: "A long bio that should wrap cleanly on a 360px viewport. ".repeat(4),
+                    avatarType: "R15",
+                    equipped: lookupEquippedFixture(),
+                    groups: lookupGroupsFixture()
+                })
+            }
+        });
+
+        await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        await dismissChangelog(page);
+        await openLookupView(page, { mobile: true });
+        await page.locator("#lookupInput").fill("333");
+        await page.locator("#lookupButton").click();
+        await expect(page.locator("#lookupProfile")).toBeVisible();
+
+        for (const theme of ["dark", "light", "blue"]) {
+            await page.evaluate((value) => {
+                const select = document.querySelector("#settingsTheme");
+                select.value = value;
+                select.dispatchEvent(new Event("change", { bubbles: true }));
+            }, theme);
+            await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+            const metrics = await page.evaluate(() => {
+                const profile = document.querySelector("#lookupProfile");
+                const profileRect = profile.getBoundingClientRect();
+                const grid = document.querySelector(".lookup-equipped-grid");
+                const tiles = Array.from(document.querySelectorAll(".lookup-item-tile"));
+                return {
+                    scrollWidth: document.documentElement.scrollWidth,
+                    bodyScrollWidth: document.body.scrollWidth,
+                    innerWidth: window.innerWidth,
+                    profileLeft: profileRect.left,
+                    profileRight: profileRect.right,
+                    gridVisible: Boolean(grid),
+                    maxTileRight: tiles.length
+                        ? Math.max(...tiles.map((tile) => tile.getBoundingClientRect().right))
+                        : 0
+                };
+            });
+            expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.innerWidth);
+            expect(metrics.bodyScrollWidth).toBeLessThanOrEqual(metrics.innerWidth);
+            expect(metrics.profileLeft).toBeGreaterThanOrEqual(0);
+            expect(metrics.profileRight).toBeLessThanOrEqual(metrics.innerWidth);
+            expect(metrics.gridVisible).toBe(true);
+            expect(metrics.maxTileRight).toBeLessThanOrEqual(metrics.innerWidth);
+        }
+
+        expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
+        expect(consoleErrors).toEqual([]);
+    }, 60000);
+});
