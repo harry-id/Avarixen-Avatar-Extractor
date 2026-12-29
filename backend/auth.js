@@ -16,6 +16,16 @@ const { getLang, t } = require("./i18n");
 const { parsePositiveNumber } = require("./config");
 const { createFixedWindowLimiter } = require("./rate-limit");
 const {
+    createPasskeyService,
+    attachPasskeyAuthRoutes,
+    attachPasskeyAccountRoutes
+} = require("./passkeys");
+const {
+    createOauthService,
+    attachDiscordAuthRoutes,
+    attachOauthAccountRoutes
+} = require("./oauth");
+const {
     MAX_ACTIVE_KEYS,
     DEFAULT_API_KEY_SCOPES,
     DEFAULT_API_KEY_RATE_LIMIT,
@@ -293,7 +303,8 @@ function toSelfUser(user) {
         robloxUserId: user.robloxUserId ?? null,
         bio: user.bio || "",
         createdAt: user.createdAt ?? null,
-        lastLoginAt: user.lastLoginAt ?? null
+        lastLoginAt: user.lastLoginAt ?? null,
+        hasPassword: Boolean(user.passwordHash)
     };
 }
 
@@ -496,6 +507,34 @@ function createAuthRouter(options = {}) {
         }
         return next();
     });
+
+    // Passkey sign-in routes (strict auth limiter applied by server.js).
+    const passkeyService = options.passkeyService || createPasskeyService({
+        repository,
+        config,
+        now,
+        log,
+        webauthn: options.webauthn,
+        getClientIp,
+        clientIdentityMode,
+        sessionHelpers: { issueSession, setSessionCookie, toSelfUser, safeAudit }
+    });
+    attachPasskeyAuthRoutes(router, { service: passkeyService });
+
+    // Discord OAuth2 routes (graceful 503 when unconfigured).
+    const oauthService = options.oauthService || createOauthService({
+        repository,
+        config,
+        now,
+        log,
+        fetch: options.fetch,
+        oauthTimeoutMs: options.oauthTimeoutMs,
+        frontendOrigin: options.frontendOrigin,
+        getClientIp,
+        clientIdentityMode,
+        sessionHelpers: { issueSession, setSessionCookie, toSelfUser, safeAudit }
+    });
+    attachDiscordAuthRoutes(router, { service: oauthService, config });
 
     router.post("/register", async (req, res) => {
         const lang = getLang(req);
@@ -1032,6 +1071,33 @@ function createAccountRouter(options = {}) {
     // per-IP credential limiter on login/register/password-change. The password
     // route is excluded here because the strict limiter covers it.
     router.use(accountRateLimiter);
+
+    // Passkey and OAuth account management routes (session + account limiter).
+    const passkeyService = options.passkeyService || createPasskeyService({
+        repository,
+        config,
+        now,
+        log,
+        webauthn: options.webauthn,
+        getClientIp,
+        clientIdentityMode,
+        sessionHelpers: { issueSession, setSessionCookie, toSelfUser, safeAudit }
+    });
+    attachPasskeyAccountRoutes(router, { service: passkeyService });
+
+    const oauthService = options.oauthService || createOauthService({
+        repository,
+        config,
+        now,
+        log,
+        fetch: options.fetch,
+        oauthTimeoutMs: options.oauthTimeoutMs,
+        frontendOrigin: options.frontendOrigin,
+        getClientIp,
+        clientIdentityMode,
+        sessionHelpers: { issueSession, setSessionCookie, toSelfUser, safeAudit }
+    });
+    attachOauthAccountRoutes(router, { service: oauthService });
 
     router.patch("/profile", async (req, res) => {
         const lang = getLang(req);
@@ -1611,6 +1677,18 @@ function createPublicUserHandler(options = {}) {
     };
 }
 
+function createProvidersHandler(options = {}) {
+    const config = options.config || {};
+    return function providersHandler(req, res) {
+        res.json({
+            success: true,
+            authEnabled: Boolean(config.enabled),
+            passkeys: Boolean(config.available && config.webauthnEnabled),
+            discord: Boolean(config.available && config.discordEnabled)
+        });
+    };
+}
+
 module.exports = {
     SCRYPT_N,
     SCRYPT_R,
@@ -1635,8 +1713,12 @@ module.exports = {
     validatePrefsInput,
     sanitizeStoredPrefs,
     getSessionRef,
+    issueSession,
+    setSessionCookie,
+    safeAudit,
     createSessionMiddleware,
     createAuthRouter,
     createAccountRouter,
-    createPublicUserHandler
+    createPublicUserHandler,
+    createProvidersHandler
 };

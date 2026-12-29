@@ -236,6 +236,21 @@ function resolveAuthConfig(env = process.env, options = {}) {
         ? rawCookieName
         : "aae_session";
 
+    const webauthnRpId = String(env.WEBAUTHN_RP_ID || "").trim() || "rblx.harrycore.web.id";
+    const webauthnOrigin = String(env.WEBAUTHN_ORIGIN || "").trim() || "https://rblx.harrycore.web.id";
+    const webauthnRpName = String(env.WEBAUTHN_RP_NAME || "").trim() || "Avarixen Avatar Extractor";
+    const webauthnEnabled = Boolean(enabled) && parseBoolean(
+        env.WEBAUTHN_ENABLED,
+        Boolean(webauthnRpId && webauthnOrigin)
+    );
+
+    const discordClientId = String(env.DISCORD_CLIENT_ID || "").trim();
+    const discordClientSecret = String(env.DISCORD_CLIENT_SECRET || "").trim();
+    const discordRedirectUri = String(env.DISCORD_REDIRECT_URI || "").trim();
+    const discordEnabled = Boolean(
+        enabled && discordClientId && discordClientSecret && discordRedirectUri
+    );
+
     return {
         enabled,
         available: enabled && dbConfig.configured,
@@ -246,8 +261,14 @@ function resolveAuthConfig(env = process.env, options = {}) {
         rateLimitWindowMs: parsePositiveNumber(env.AUTH_RATE_LIMIT_WINDOW_MS, 900000),
         accountRateLimitMax: parsePositiveNumber(env.ACCOUNT_RATE_LIMIT_MAX, 60),
         accountRateLimitWindowMs: parsePositiveNumber(env.ACCOUNT_RATE_LIMIT_WINDOW_MS, 60000),
-        webauthnRpId: String(env.WEBAUTHN_RP_ID || "").trim() || "rblx.harrycore.web.id",
-        webauthnOrigin: String(env.WEBAUTHN_ORIGIN || "").trim() || "https://rblx.harrycore.web.id"
+        webauthnEnabled,
+        webauthnRpName,
+        webauthnRpId,
+        webauthnOrigin,
+        discordClientId,
+        discordClientSecret,
+        discordRedirectUri,
+        discordEnabled
     };
 }
 

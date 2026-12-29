@@ -49,7 +49,12 @@ const {
 } = require("./config");
 const { getClientIp } = require("./client-identity");
 const { createFixedWindowLimiter, isStrictAuthRequest } = require("./rate-limit");
-const { createAuthRouter, createAccountRouter, createPublicUserHandler } = require("./auth");
+const {
+    createAuthRouter,
+    createAccountRouter,
+    createPublicUserHandler,
+    createProvidersHandler
+} = require("./auth");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -134,7 +139,8 @@ console.log(
     `[config] auth: enabled=${authConfig.enabled} available=${authConfig.available} ` +
     `dbConfigured=${dbConfig.configured} dbPoolSize=${dbConfig.poolSize} ` +
     `authRate=${authConfig.rateLimitMax}/${authConfig.rateLimitWindowMs}ms ` +
-    `accountRate=${authConfig.accountRateLimitMax}/${authConfig.accountRateLimitWindowMs}ms`
+    `accountRate=${authConfig.accountRateLimitMax}/${authConfig.accountRateLimitWindowMs}ms ` +
+    `passkeys=${authConfig.webauthnEnabled} discord=${authConfig.discordEnabled}`
 );
 
 // ---------------------------------------------------------------------------
@@ -154,6 +160,17 @@ if (authConfig.available || (dbConfig.configured && dbConfig.autoMigrate)) {
     if (authConfig.available) {
         const { createMysqlRepository } = require("./db/repository");
         authRepository = createMysqlRepository(authPool);
+    }
+}
+
+if (authRepository && typeof authRepository.deleteExpiredChallenges === "function") {
+    const pruneChallenges = () => {
+        authRepository.deleteExpiredChallenges(new Date()).catch(() => {});
+    };
+    pruneChallenges();
+    const challengePruneTimer = setInterval(pruneChallenges, 10 * 60 * 1000);
+    if (typeof challengePruneTimer.unref === "function") {
+        challengePruneTimer.unref();
     }
 }
 
@@ -602,6 +619,10 @@ const strictAuthRateLimiter = createFixedWindowLimiter({
     })
 });
 app.use(strictAuthRateLimiter);
+
+// Provider discovery must work even when auth is disabled so the frontend can
+// hide unavailable login options without throwing.
+app.get("/api/auth/providers", createProvidersHandler({ config: authConfig }));
 
 app.use(
     "/api/auth",

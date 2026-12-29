@@ -1,6 +1,6 @@
 {
   "name": "avarixen-avatar-extractor",
-  "version": "1.4.0-beta.3",
+  "version": "1.4.0-beta.4",
   "description": "Roblox Avatar 3D Extractor by Avarixen",
   "main": "server.js",
   "engines": {
@@ -15,6 +15,7 @@
   "dependencies": {
     "@comfyorg/fbx-exporter-three": "^1.0.2",
     "@gltf-transform/core": "^3.2.0",
+    "@simplewebauthn/server": "^14.2.1",
     "cors": "^2.8.5",
     "dotenv": "^18.0.9",
     "express": "^5.1.0",

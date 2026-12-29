@@ -138,6 +138,59 @@ function mapAdminAuditLog(row) {
     };
 }
 
+function mapPasskey(row) {
+    if (!row) {
+        return null;
+    }
+    const transports = parseJsonColumn(row.transports);
+    return {
+        id: row.id,
+        publicId: row.public_id,
+        userId: row.user_id,
+        credentialId: row.credential_id,
+        publicKey: row.public_key === null || row.public_key === undefined
+            ? null
+            : (Buffer.isBuffer(row.public_key) ? row.public_key : Buffer.from(row.public_key)),
+        counter: Number(row.counter) || 0,
+        deviceType: row.device_type ?? null,
+        backedUp: row.backed_up === true || Number(row.backed_up) === 1,
+        transports: Array.isArray(transports)
+            ? transports.filter((transport) => typeof transport === "string")
+            : [],
+        label: row.label || "",
+        lastUsedAt: row.last_used_at ?? null,
+        createdAt: row.created_at ?? null
+    };
+}
+
+function mapOauthAccount(row) {
+    if (!row) {
+        return null;
+    }
+    return {
+        id: row.id,
+        userId: row.user_id,
+        provider: row.provider,
+        providerUserId: row.provider_user_id,
+        providerUsername: row.provider_username,
+        createdAt: row.created_at ?? null
+    };
+}
+
+function mapAuthChallenge(row) {
+    if (!row) {
+        return null;
+    }
+    return {
+        id: row.id,
+        userId: row.user_id ?? null,
+        kind: row.kind,
+        payload: parseJsonColumn(row.payload_json),
+        expiresAt: row.expires_at ?? null,
+        createdAt: row.created_at ?? null
+    };
+}
+
 function mapSession(row, prefix = "s_") {
     if (!row) {
         return null;
@@ -618,6 +671,233 @@ function createMysqlRepository(pool) {
             };
         },
 
+        async createPasskey(passkey) {
+            const [result] = await pool.execute(
+                `INSERT INTO user_passkeys
+                    (public_id, user_id, credential_id, public_key, counter,
+                     device_type, backed_up, transports, label, last_used_at, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                [
+                    passkey.publicId,
+                    passkey.userId,
+                    passkey.credentialId,
+                    passkey.publicKey,
+                    Number(passkey.counter) || 0,
+                    passkey.deviceType ?? null,
+                    passkey.backedUp ? 1 : 0,
+                    passkey.transports === undefined || passkey.transports === null
+                        ? null
+                        : JSON.stringify(passkey.transports),
+                    passkey.label || "",
+                    passkey.lastUsedAt ?? null,
+                    passkey.createdAt || new Date()
+                ]
+            );
+            return repository.findPasskeyById(result.insertId);
+        },
+
+        async findPasskeyById(id) {
+            const [rows] = await pool.execute(
+                "SELECT * FROM user_passkeys WHERE id = ? LIMIT 1",
+                [id]
+            );
+            return mapPasskey(rows[0]);
+        },
+
+        async findPasskeyByPublicId(publicId) {
+            const [rows] = await pool.execute(
+                "SELECT * FROM user_passkeys WHERE public_id = ? LIMIT 1",
+                [publicId]
+            );
+            return mapPasskey(rows[0]);
+        },
+
+        async findPasskeyByPublicIdForUser(publicId, userId) {
+            const [rows] = await pool.execute(
+                "SELECT * FROM user_passkeys WHERE public_id = ? AND user_id = ? LIMIT 1",
+                [publicId, userId]
+            );
+            return mapPasskey(rows[0]);
+        },
+
+        async findPasskeyByCredentialId(credentialId) {
+            const [rows] = await pool.execute(
+                "SELECT * FROM user_passkeys WHERE credential_id = ? LIMIT 1",
+                [credentialId]
+            );
+            return mapPasskey(rows[0]);
+        },
+
+        async listPasskeysByUserId(userId) {
+            const [rows] = await pool.execute(
+                `SELECT * FROM user_passkeys
+                 WHERE user_id = ?
+                 ORDER BY created_at DESC, id DESC`,
+                [userId]
+            );
+            return rows.map(mapPasskey);
+        },
+
+        async countPasskeysByUserId(userId) {
+            const [[row]] = await pool.execute(
+                "SELECT COUNT(*) AS n FROM user_passkeys WHERE user_id = ?",
+                [userId]
+            );
+            return Number(row && row.n) || 0;
+        },
+
+        async updatePasskeyCounter(id, counter, when) {
+            await pool.execute(
+                "UPDATE user_passkeys SET counter = ?, last_used_at = ? WHERE id = ?",
+                [Number(counter) || 0, when || new Date(), id]
+            );
+        },
+
+        async updatePasskeyLabel(publicId, userId, label) {
+            const [result] = await pool.execute(
+                "UPDATE user_passkeys SET label = ? WHERE public_id = ? AND user_id = ?",
+                [label, publicId, userId]
+            );
+            if (!result || !result.affectedRows) {
+                return null;
+            }
+            return repository.findPasskeyByPublicIdForUser(publicId, userId);
+        },
+
+        async deletePasskeyForUser(publicId, userId) {
+            const [result] = await pool.execute(
+                "DELETE FROM user_passkeys WHERE public_id = ? AND user_id = ?",
+                [publicId, userId]
+            );
+            return Boolean(result && result.affectedRows > 0);
+        },
+
+        async createOauthAccount(account) {
+            const [result] = await pool.execute(
+                `INSERT INTO oauth_accounts
+                    (user_id, provider, provider_user_id, provider_username, created_at)
+                 VALUES (?, ?, ?, ?, ?)`,
+                [
+                    account.userId,
+                    account.provider,
+                    account.providerUserId,
+                    account.providerUsername,
+                    account.createdAt || new Date()
+                ]
+            );
+            const [rows] = await pool.execute(
+                "SELECT * FROM oauth_accounts WHERE id = ? LIMIT 1",
+                [result.insertId]
+            );
+            return mapOauthAccount(rows[0]);
+        },
+
+        async findOauthAccountByProvider(provider, providerUserId) {
+            const [rows] = await pool.execute(
+                `SELECT * FROM oauth_accounts
+                 WHERE provider = ? AND provider_user_id = ? LIMIT 1`,
+                [provider, providerUserId]
+            );
+            return mapOauthAccount(rows[0]);
+        },
+
+        async findOauthAccountByUserAndProvider(userId, provider) {
+            const [rows] = await pool.execute(
+                `SELECT * FROM oauth_accounts
+                 WHERE user_id = ? AND provider = ? LIMIT 1`,
+                [userId, provider]
+            );
+            return mapOauthAccount(rows[0]);
+        },
+
+        async listOauthAccountsByUserId(userId) {
+            const [rows] = await pool.execute(
+                `SELECT * FROM oauth_accounts
+                 WHERE user_id = ?
+                 ORDER BY created_at DESC, id DESC`,
+                [userId]
+            );
+            return rows.map(mapOauthAccount);
+        },
+
+        async countOauthAccountsByUserId(userId) {
+            const [[row]] = await pool.execute(
+                "SELECT COUNT(*) AS n FROM oauth_accounts WHERE user_id = ?",
+                [userId]
+            );
+            return Number(row && row.n) || 0;
+        },
+
+        async deleteOauthAccountForUser(userId, provider) {
+            const [result] = await pool.execute(
+                "DELETE FROM oauth_accounts WHERE user_id = ? AND provider = ?",
+                [userId, provider]
+            );
+            return Boolean(result && result.affectedRows > 0);
+        },
+
+        async createChallenge(challenge) {
+            await pool.execute(
+                `INSERT INTO auth_challenges
+                    (id, user_id, kind, payload_json, expires_at, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?)`,
+                [
+                    challenge.id,
+                    challenge.userId ?? null,
+                    challenge.kind,
+                    challenge.payload === undefined || challenge.payload === null
+                        ? null
+                        : JSON.stringify(challenge.payload),
+                    challenge.expiresAt,
+                    challenge.createdAt || new Date()
+                ]
+            );
+            return mapAuthChallenge({
+                id: challenge.id,
+                user_id: challenge.userId ?? null,
+                kind: challenge.kind,
+                payload_json: challenge.payload === undefined ? null : JSON.stringify(challenge.payload),
+                expires_at: challenge.expiresAt,
+                created_at: challenge.createdAt || new Date()
+            });
+        },
+
+        async consumeChallenge(id, kind, now) {
+            const connection = await pool.getConnection();
+            try {
+                await connection.beginTransaction();
+                const [rows] = await connection.execute(
+                    `SELECT * FROM auth_challenges
+                     WHERE id = ? AND kind = ? AND expires_at > ?
+                     LIMIT 1 FOR UPDATE`,
+                    [id, kind, now || new Date()]
+                );
+                if (!rows.length) {
+                    await connection.rollback();
+                    return null;
+                }
+                await connection.execute(
+                    "DELETE FROM auth_challenges WHERE id = ?",
+                    [id]
+                );
+                await connection.commit();
+                return mapAuthChallenge(rows[0]);
+            } catch (error) {
+                await connection.rollback().catch(() => {});
+                throw error;
+            } finally {
+                connection.release();
+            }
+        },
+
+        async deleteExpiredChallenges(now) {
+            const [result] = await pool.execute(
+                "DELETE FROM auth_challenges WHERE expires_at <= ?",
+                [now || new Date()]
+            );
+            return result && result.affectedRows ? result.affectedRows : 0;
+        },
+
         async ping() {
             const started = Date.now();
             await pool.query("SELECT 1");
@@ -637,5 +917,8 @@ module.exports = {
     mapApiKey,
     mapAdminUser,
     mapAdminAuditLog,
+    mapPasskey,
+    mapOauthAccount,
+    mapAuthChallenge,
     DEFAULT_API_KEY_SCOPES
 };

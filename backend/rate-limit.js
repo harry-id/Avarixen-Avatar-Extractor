@@ -10,6 +10,8 @@ const { parsePositiveNumber } = require("./config");
 const STRICT_AUTH_PATHS = Object.freeze([
     "/api/auth/login",
     "/api/auth/register",
+    "/api/auth/passkey/options",
+    "/api/auth/passkey/verify",
     "/api/account/password"
 ]);
 
