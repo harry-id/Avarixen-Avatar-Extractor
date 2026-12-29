@@ -815,7 +815,7 @@ test(
 
         const [tables] = await pool.query("SHOW TABLES");
         const tableNames = tables.map((row) => Object.values(row)[0]);
-        for (const table of ["schema_migrations", "users", "sessions", "audit_logs"]) {
+        for (const table of ["schema_migrations", "users", "sessions", "audit_logs", "user_api_keys"]) {
             assert.ok(tableNames.includes(table), `expected table ${table}`);
         }
 
@@ -871,6 +871,31 @@ test(
         const logs = await repo.findAuditLogsByActor(user.id);
         assert.equal(logs.length, 1);
         assert.deepEqual(logs[0].metadata, { ok: true });
+
+        // 002_api_keys.sql + API key repository round-trip (cleanup cascades
+        // from the synthetic user delete in t.after).
+        const rawKey = `aae_live_${"z".repeat(43)}`;
+        const keyHash = require("crypto").createHash("sha256").update(rawKey).digest("hex");
+        const apiKey = await repo.createApiKey({
+            publicId: `livekey_${Date.now().toString(36)}`,
+            userId: user.id,
+            name: "live test key",
+            keyPrefix: rawKey.slice(0, 13),
+            keyHash,
+            scopes: ["roblox:read"],
+            rateLimitMax: 60,
+            requestCount: 0,
+            lastUsedAt: null,
+            expiresAt: null,
+            revokedAt: null,
+            createdAt: new Date()
+        });
+        assert.deepEqual(apiKey.scopes, ["roblox:read"]);
+        const foundKey = await repo.findApiKeyByHash(keyHash);
+        assert.equal(foundKey.publicId, apiKey.publicId);
+        assert.equal(foundKey.keyHash, keyHash);
+        const revoked = await repo.revokeApiKeyByPublicId(apiKey.publicId, new Date());
+        assert.equal(revoked, true);
     }
 );
 

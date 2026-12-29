@@ -12,8 +12,9 @@ const {
     splitSqlStatements,
     runMigrations
 } = require("../db/migrate");
-const { parseJsonColumn, mapUser, mapAuditLog } = require("../db/repository");
+const { parseJsonColumn, mapUser, mapAuditLog, mapApiKey } = require("../db/repository");
 const { resolveDbConfig, resolveAuthConfig } = require("../config");
+const { promoteAdmin } = require("../db/promote-admin");
 
 test("001_init_accounts.sql defines users, sessions, and audit_logs", () => {
     const files = listMigrationFiles();
@@ -34,6 +35,98 @@ test("001_init_accounts.sql defines users, sessions, and audit_logs", () => {
     assert.match(sql, /role ENUM\('user', 'admin'\)/);
     assert.match(sql, /status ENUM\('active', 'suspended'\)/);
     assert.doesNotMatch(sql, /user_passkeys|user_api_keys|oauth_accounts/);
+});
+
+test("002_api_keys.sql defines user_api_keys with safe key storage and MySQL/MariaDB compatibility", () => {
+    const files = listMigrationFiles();
+    assert.ok(files.includes("002_api_keys.sql"));
+    assert.ok(files.indexOf("002_api_keys.sql") > files.indexOf("001_init_accounts.sql"));
+
+    const sql = fs.readFileSync(
+        path.join(MIGRATIONS_DIR, "002_api_keys.sql"),
+        "utf8"
+    );
+    assert.match(sql, /CREATE TABLE IF NOT EXISTS user_api_keys\b/);
+    assert.match(sql, /utf8mb4_unicode_ci/);
+    assert.match(sql, /ENGINE=InnoDB/);
+    assert.match(sql, /BIGINT UNSIGNED NOT NULL AUTO_INCREMENT/);
+    assert.match(sql, /public_id VARCHAR\(24\) NOT NULL/);
+    assert.match(sql, /key_prefix VARCHAR\(20\) NOT NULL/);
+    assert.match(sql, /key_hash CHAR\(64\) NOT NULL/);
+    assert.match(sql, /UNIQUE KEY uq_user_api_keys_public_id/);
+    assert.match(sql, /UNIQUE KEY uq_user_api_keys_key_hash/);
+    assert.match(sql, /KEY idx_user_api_keys_key_prefix/);
+    assert.match(sql, /scopes JSON/);
+    assert.match(sql, /rate_limit_max INT UNSIGNED/);
+    assert.match(sql, /request_count BIGINT UNSIGNED/);
+    assert.match(sql, /FOREIGN KEY \(user_id\) REFERENCES users \(id\) ON DELETE CASCADE/);
+    assert.doesNotMatch(sql, /\b(apiKey|raw_key|plaintext)\b/i);
+});
+
+test("mapApiKey defensively parses scopes JSON across driver shapes", () => {
+    const baseRow = {
+        id: 1,
+        public_id: "keypub0000000001",
+        user_id: 2,
+        name: "test",
+        key_prefix: "aae_live_abcd",
+        key_hash: "a".repeat(64),
+        rate_limit_max: 60,
+        request_count: 3,
+        last_used_at: null,
+        expires_at: null,
+        revoked_at: null,
+        created_at: null
+    };
+
+    assert.deepEqual(mapApiKey({ ...baseRow, scopes: '["roblox:read"]' }).scopes, ["roblox:read"]);
+    assert.deepEqual(mapApiKey({ ...baseRow, scopes: ["roblox:read"] }).scopes, ["roblox:read"]);
+    assert.deepEqual(mapApiKey({ ...baseRow, scopes: Buffer.from('["roblox:read"]') }).scopes, ["roblox:read"]);
+    assert.deepEqual(mapApiKey({ ...baseRow, scopes: "not-json" }).scopes, ["roblox:read"]);
+    assert.deepEqual(mapApiKey({ ...baseRow, scopes: null }).scopes, ["roblox:read"]);
+    assert.equal(mapApiKey({ ...baseRow, scopes: '["roblox:read"]' }).keyHash, "a".repeat(64));
+});
+
+test("promoteAdmin promotes an existing user and writes an audit log; unknown user fails", async () => {
+    const auditLogs = [];
+    const user = {
+        id: 7,
+        publicId: "pubadmin000000007",
+        username: "alice",
+        role: "user",
+        status: "active"
+    };
+    const repo = {
+        async findUserByUsername(username) {
+            return username === "alice" ? { ...user } : null;
+        },
+        async updateUserAdmin(userId, changes, when) {
+            assert.equal(userId, 7);
+            assert.equal(changes.role, "admin");
+            return { ...user, ...changes, updatedAt: when };
+        },
+        async createAuditLog(entry) {
+            auditLogs.push(entry);
+        }
+    };
+
+    const promoted = await promoteAdmin(repo, "Alice");
+    assert.equal(promoted.role, "admin");
+    assert.equal(auditLogs.length, 1);
+    assert.equal(auditLogs[0].action, "admin_promoted");
+    assert.equal(auditLogs[0].actorUserId, 7);
+    assert.equal(auditLogs[0].targetType, "user");
+    assert.equal(auditLogs[0].targetId, user.publicId);
+    assert.equal(auditLogs[0].metadata.source, "cli");
+
+    await assert.rejects(
+        () => promoteAdmin(repo, "missing"),
+        (error) => error.code === "USER_NOT_FOUND"
+    );
+    await assert.rejects(
+        () => promoteAdmin(repo, "  "),
+        (error) => error.code === "USERNAME_REQUIRED"
+    );
 });
 
 test("splitSqlStatements strips comments and splits on statement terminators", () => {
@@ -67,9 +160,13 @@ test("runMigrations applies each file once and records it in schema_migrations",
     };
 
     const first = await runMigrations(fakePool);
-    assert.deepEqual(first.newlyApplied, ["001_init_accounts.sql"]);
-    assert.equal(appliedRows.length, 1);
+    assert.deepEqual(first.newlyApplied, [
+        "001_init_accounts.sql",
+        "002_api_keys.sql"
+    ]);
+    assert.equal(appliedRows.length, 2);
     assert.equal(appliedRows[0], "001_init_accounts.sql");
+    assert.equal(appliedRows[1], "002_api_keys.sql");
 
     const countAfterFirst = executed.length;
     const second = await runMigrations(fakePool);
