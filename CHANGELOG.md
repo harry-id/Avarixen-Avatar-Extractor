@@ -18,15 +18,20 @@ All notable changes to Avarixen Avatar Extractor are documented here.
 ## [Unreleased]
 
 ### Added
+- User API keys (`aae_live_...`, SHA-256 hash-only storage) with `backend/migrations/002_api_keys.sql`, account create/list/revoke endpoints, per-key rate limits, best-effort usage counters, and optional `Authorization: Bearer` / `X-API-Key` auth across all `/api/roblox/*` routes (including `/api/roblox/profile/:userId`). Valid keys bypass `BLOCK_CF_WORKERS` but never `BLOCKED_IPS`.
+- Admin API (`/api/admin/users`, `PATCH /api/admin/users/:publicId`, session revocation, global API keys, audit logs, and live system health) gated by session + `role === 'admin'` + Origin CSRF guard, plus `npm run admin:promote -- <username>` CLI bootstrap with audit logging.
+- `/u/:username` API Keys tab (create key with copy-once reveal, list prefixes/usage/status, revoke) and Admin panel (Users, API Keys, Audit Log, System Health) with sidebar Admin navigation visible only to admins and a clean unauthorized state for direct `/admin` navigation by non-admins.
+- Split auth vs account rate limiting: strict `AUTH_RATE_LIMIT_*` (10/15m per IP) only on login/register/password change, and generous `ACCOUNT_RATE_LIMIT_*` (60/min per account ID with IP fallback) on normal account endpoints.
+- Backend tests for the rate-limit split, `002_api_keys.sql`, `promote-admin`, API key lifecycle/guards, Admin RBAC, audit logs, and health; frontend unit/Playwright coverage for API keys, Admin UI, and 360px mobile layout.
 - Account profile editing (`PATCH /api/account/profile`), password change with other-session revocation (`POST /api/account/password`), active session listing/revocation (`GET /api/account/sessions`, `DELETE /api/account/sessions/:sessionRef`, `POST /api/account/sessions/revoke-others`), and whitelisted cross-device preferences sync (`GET`/`PUT /api/account/prefs`).
-- `/u/:username` Account Panel owner tabs: Overview inline profile form, Security (password change + active sessions with Current badge and revoke controls), and Preferences (synced preference summary). Security/Preferences remain hidden from public visitors.
+- `/u/:username` Account Panel owner tabs: Overview inline profile form, Security (password change + active sessions with Current badge and revoke controls), Preferences (synced preference summary), and API Keys. Security/Preferences/API Keys remain hidden from public visitors.
 - Signed-in `aae_prefs` hydration and debounced sync (500 ms) for whitelisted keys only; Custom API base URL stays local-only in `localStorage`.
 - Optional `DB_AUTO_MIGRATE` startup migrations (default `false`).
 
 ### Changed
-- `backend/db/repository.js` adds defensive `parseJsonColumn()` normalization for `prefs_json`/`metadata` (parsed objects or raw JSON strings), plus new profile/password/session/prefs repository methods.
+- `backend/db/repository.js` adds defensive `parseJsonColumn()` normalization for `prefs_json`/`metadata`/`scopes` (parsed objects or raw JSON strings), plus new profile/password/session/prefs/API-key/admin repository methods.
 - `backend/db/migrate.js` resolves migrations relative to `__dirname` (supports nested and flattened layouts).
-- Bumped active version strings to `1.4.0-beta.2`; documented account endpoints in `docs/API.md`.
+- Bumped active version strings to `1.4.0-beta.3`; documented account, API key, and Admin endpoints in `docs/API.md`.
 
 ### Fixed
 - Live MySQL test cleanup hook ordering (`Pool is closed.`): row/audit cleanup and `pool.end()` now run in a single `t.after()` with `try/finally`; migration assertions tolerate empty or pre-migrated databases without dropping tables.

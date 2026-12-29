@@ -56,7 +56,13 @@ All JSON endpoints return:
 | `507` | Cache quota or free-disk threshold reached |
 
 ### Rate limiting
-`/api/*` is limited to **60 requests/minute per IP**. Exceeding it returns `429` with a `Retry-After` header (seconds). `/assets/*` and `/` are not rate-limited. In production, configure `TRUST_PROXY=cloudflare` behind Cloudflare Tunnel or a trusted hop/CIDR list; `TRUST_PROXY=true` is rejected.
+`/api/*` is limited to **60 requests/minute per IP** (`RATE_LIMIT_MAX` / `RATE_LIMIT_WINDOW_MS`). Exceeding it returns `429` with a `Retry-After` header (seconds). `/assets/*` and `/` are not rate-limited. In production, configure `TRUST_PROXY=cloudflare` behind Cloudflare Tunnel or a trusted hop/CIDR list; `TRUST_PROXY=true` is rejected.
+
+Auth and account endpoints use a split limit:
+- **Strict per-IP limiter** (`AUTH_RATE_LIMIT_MAX=10` / `AUTH_RATE_LIMIT_WINDOW_MS=900000`) applies only to `POST /api/auth/login`, `POST /api/auth/register`, and `POST /api/account/password`.
+- **Generous per-account limiter** (`ACCOUNT_RATE_LIMIT_MAX=60` / `ACCOUNT_RATE_LIMIT_WINDOW_MS=60000`) applies to normal authenticated account endpoints (`/api/account/profile`, `/api/account/sessions*`, `/api/account/prefs`, `/api/account/api-keys*`), keyed by authenticated account ID with IP fallback.
+
+Valid API keys presented on `/api/roblox/*` use their own per-key limit (`rate_limit_max`/minute, default 60) instead of the anonymous per-IP bucket. Requests carrying an invalid, revoked, or expired key return `401` and never fall back to guest access.
 
 ### Resource limits
 Downloads are admitted by `MAX_CONCURRENT_DOWNLOADS` / `MAX_DOWNLOAD_QUEUE` and bounded by `MAX_ASSET_BYTES`, `MAX_AVATAR_BYTES`, and `DOWNLOAD_TIMEOUT_MS`. Conversion and explorer parsing are admitted by `MAX_CONCURRENT_CONVERSIONS` / `MAX_CONVERSION_QUEUE` and `MAX_CONCURRENT_PARTS` / `MAX_PARTS_QUEUE`. OBJ inputs are limited by `MAX_OBJ_BYTES`, `MAX_OBJ_VERTICES`, and `MAX_OBJ_FACES`. Oversized inputs return `413`; exhausted queues return `503`.
@@ -73,7 +79,7 @@ Service info.
 
 **200**
 ```json
-{ "status": "online", "name": "Avarixen Avatar Extractor", "version": "1.4.0-beta.2" }
+{ "status": "online", "name": "Avarixen Avatar Extractor", "version": "1.4.0-beta.3" }
 ```
 
 ---
@@ -83,7 +89,7 @@ Lightweight health probe.
 
 **200**
 ```json
-{ "status": "online", "version": "1.4.0-beta.2" }
+{ "status": "online", "version": "1.4.0-beta.3" }
 ```
 
 ---
@@ -111,6 +117,9 @@ Accounts are optional: when `AUTH_ENABLED=false` or MySQL (`DB_*`) is not config
 | `POST` | `/api/account/sessions/revoke-others` | Revoke every session except the current one. |
 | `GET` | `/api/account/prefs` | Return whitelisted synced prefs (or `{}`). |
 | `PUT` | `/api/account/prefs` | Save whitelisted prefs: `theme`, `accent`, `format`, `subdivision`, `rigVersion`, `bendAllByDefault`, `autoRigDefault`, `exportName`. Unknown/local-only keys (e.g. custom API URL) are rejected with `400`. |
+| `GET` | `/api/account/api-keys` | List the caller's API keys (`publicId`, `name`, `keyPrefix`, `scopes`, `rateLimitMax`, `requestCount`, `lastUsedAt`, `expiresAt`, `revokedAt`, `createdAt`). Never returns `keyHash`. |
+| `POST` | `/api/account/api-keys` | Create an API key (`name` 1–64 chars, optional `expiresInDays` 1–365). Returns the raw `apiKey` (`aae_live_...`) once with `201`; max 10 active keys per user (`409`). Audit-logged as `api_key_created`. |
+| `DELETE` | `/api/account/api-keys/:publicId` | Revoke one key owned by the caller (`404` for unknown/cross-user). Audit-logged as `api_key_revoked`. |
 
 ### Example — profile and preferences
 ```bash
@@ -129,6 +138,32 @@ curl -s -b cookies.txt -X PUT https://api.harrycore.web.id/api/account/prefs \
   -H 'Content-Type: application/json' -H 'Origin: https://rblx.harrycore.web.id' \
   -d '{"prefs":{"theme":"dark","accent":"blue","format":"glb","subdivision":"0","rigVersion":"classic","bendAllByDefault":false,"autoRigDefault":false,"exportName":"{username}_{userId}"}}'
 ```
+
+---
+
+## API keys and Admin
+
+API keys are optional programmatic credentials for `/api/roblox/*` (user lookup, avatar, profile, download, parts, and convert). They are **never** accepted on `/api/auth/*`, `/api/account/*`, or `/api/admin/*`; those routes require a session cookie. When `AUTH_ENABLED=true`, send a key with either `Authorization: Bearer aae_live_...` or `X-API-Key: aae_live_...`. Guest access without a key remains open.
+
+Raw keys are `aae_live_` + 32 random bytes base64url. Only the short `key_prefix` (e.g. `aae_live_9f2a`) and SHA-256 `key_hash` are stored (`backend/migrations/002_api_keys.sql`). A presented key must be unrevoked, unexpired, owned by an `active` user, and carry the `roblox:read` scope; otherwise the request returns `401`. Valid keys bypass `BLOCK_CF_WORKERS` but never `BLOCKED_IPS`. Usage counters (`request_count`, `last_used_at`) are updated best-effort so database hiccups never stall requests.
+
+Promote an existing account to admin from the CLI (no default admin accounts or passwords):
+```bash
+cd backend && npm run admin:promote -- <username>
+```
+
+### Admin endpoints (session + `role === 'admin'`)
+Guests receive `401`; authenticated non-admins receive `403` (`code: "admin_forbidden"`). Mutations require JSON and the `Origin` CSRF guard. Responses never include `password_hash`, raw tokens, or `key_hash`.
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/api/admin/users` | Paginated search (`?q=&role=&status=&page=&limit=`). Returns safe user fields plus active key/session counts. |
+| `PATCH` | `/api/admin/users/:publicId` | Update `role` (`user`/`admin`) and/or `status` (`active`/`suspended`). Self-demote/self-suspend is blocked (`409`). Suspending revokes all target sessions. Audit-logged as `admin_user_updated`. |
+| `POST` | `/api/admin/users/:publicId/revoke-sessions` | Force-logout a user (revoke all sessions). Audit-logged as `admin_sessions_revoked`. |
+| `GET` | `/api/admin/api-keys` | Paginated list across all users (prefix, owner username, usage, status; never `keyHash`). |
+| `DELETE` | `/api/admin/api-keys/:publicId` | Revoke any key. Audit-logged as `admin_api_key_revoked`. |
+| `GET` | `/api/admin/audit-logs` | Paginated newest-first audit log with actor username, action, target, parsed metadata, timestamp; optional `?action=` filter. |
+| `GET` | `/api/admin/health` | Live non-secret runtime snapshot: uptime, version, auth flag, DB ping status, RSS/heap memory, worker pool stats, queue depths, and profile cache entries/TTL. |
 
 ---
 
