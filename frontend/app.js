@@ -50,6 +50,10 @@ import {
     formatUptimeCompact,
     apiKeyDisplayStatus,
     formatAuditMetadata,
+    normalizeWebAuthnCreationOptions,
+    normalizeWebAuthnRequestOptions,
+    serializeRegistrationCredential,
+    serializeAuthenticationCredential,
     escapeHTML,
     explorerNode,
     disposeMaterialCreator,
@@ -135,6 +139,9 @@ function setLanguage(lang) {
     }
     if (typeof updateAuthModalTexts === "function") {
         updateAuthModalTexts();
+    }
+    if (typeof updateAuthProviderUI === "function") {
+        updateAuthProviderUI();
     }
 
     // User Lookup renders dynamic profile cards, so re-render its labels too.
@@ -3982,6 +3989,8 @@ let onLocalPrefsChanged = null;
 let currentAuthUser = null;
 let authModalMode = "login";
 let authSubmitting = false;
+let authPasskeyBusy = false;
+let authProviders = { passkeys: false, discord: false, authEnabled: false };
 let accountRequestSeq = 0;
 const accountState = {
     username: null,
@@ -3993,6 +4002,14 @@ const accountState = {
     sessions: [],
     sessionsLoading: false,
     sessionsError: null,
+    passkeys: [],
+    passkeysLoading: false,
+    passkeysError: null,
+    passkeysLoaded: false,
+    oauthAccounts: [],
+    oauthLoading: false,
+    oauthError: null,
+    oauthLoaded: false,
     apiKeys: [],
     apiKeysLoading: false,
     apiKeysError: null,
@@ -4237,6 +4254,7 @@ function updateAuthModalTexts() {
         tabRegister.classList.toggle("is-active", isRegister);
         tabRegister.setAttribute("aria-selected", String(isRegister));
     }
+    updateAuthProviderUI();
 }
 
 function hideAuthError() {
@@ -4324,6 +4342,14 @@ async function signOutCurrentUser() {
     accountState.sessionsError = null;
     accountState.apiKeys = [];
     accountState.createdApiKey = null;
+    accountState.passkeys = [];
+    accountState.passkeysError = null;
+    accountState.passkeysLoading = false;
+    accountState.passkeysLoaded = false;
+    accountState.oauthAccounts = [];
+    accountState.oauthError = null;
+    accountState.oauthLoading = false;
+    accountState.oauthLoaded = false;
     adminState.routeActive = false;
     adminState.routeDenied = false;
     renderSidebarAccount();
@@ -4403,6 +4429,14 @@ async function loadAccountProfile(username, options = {}) {
         accountState.apiKeysError = null;
         accountState.apiKeysLoading = false;
         accountState.createdApiKey = null;
+        accountState.passkeys = [];
+        accountState.passkeysError = null;
+        accountState.passkeysLoading = false;
+        accountState.passkeysLoaded = false;
+        accountState.oauthAccounts = [];
+        accountState.oauthError = null;
+        accountState.oauthLoading = false;
+        accountState.oauthLoaded = false;
     }
     accountState.username = username;
     accountState.loading = true;
@@ -4548,6 +4582,491 @@ function renderOwnerOverviewContent(profile, ownerFacts) {
     );
 }
 
+async function loadAuthProviders() {
+    try {
+        const response = await fetch(`${BACKEND_URL}/api/auth/providers`, {
+            cache: "no-store",
+            credentials: "include"
+        });
+        const data = await readJsonSafe(response);
+        if (response.ok && data) {
+            authProviders = {
+                passkeys: Boolean(data.passkeys),
+                discord: Boolean(data.discord),
+                authEnabled: Boolean(data.authEnabled)
+            };
+        } else {
+            authProviders = { passkeys: false, discord: false, authEnabled: false };
+        }
+    } catch {
+        authProviders = { passkeys: false, discord: false, authEnabled: false };
+    }
+    updateAuthProviderUI();
+    if (accountState.username) {
+        renderAccountPanel();
+    }
+}
+
+function updateAuthProviderUI() {
+    const container = document.getElementById("authProviders");
+    const passkeyBtn = document.getElementById("passkeySignInBtn");
+    const discordBtn = document.getElementById("discordLoginBtn");
+    const hint = document.getElementById("authPasskeyHint");
+    const passkeySupported = supportsPasskeys();
+    const showPasskey = Boolean(authProviders.passkeys && passkeySupported);
+    const showHint = Boolean(authProviders.passkeys && !passkeySupported);
+    const showDiscord = Boolean(authProviders.discord);
+
+    if (passkeyBtn) {
+        passkeyBtn.hidden = !showPasskey;
+        passkeyBtn.disabled = authPasskeyBusy;
+    }
+    if (discordBtn) {
+        discordBtn.hidden = !showDiscord;
+        discordBtn.href = `${BACKEND_URL}/api/auth/discord/start?mode=login`;
+    }
+    if (hint) {
+        hint.hidden = !showHint;
+    }
+    if (container) {
+        container.hidden = !(showPasskey || showHint || showDiscord);
+    }
+}
+
+function handleOAuthQueryFlags() {
+    const params = new URLSearchParams(location.search || "");
+    if (!params.has("oauth") && !params.has("oauth_error")) {
+        return;
+    }
+    const errorCode = params.get("oauth_error");
+    const success = params.get("oauth");
+    if (errorCode) {
+        const keyMap = {
+            discord_email_in_use: "oauthErrorDiscordEmailInUse",
+            discord_already_linked: "oauthErrorDiscordAlreadyLinked",
+            invalid_state: "oauthErrorInvalidState",
+            missing_code: "oauthErrorMissingCode",
+            discord_exchange_failed: "oauthErrorExchangeFailed",
+            discord_profile_failed: "oauthErrorProfileFailed",
+            auth_required: "oauthErrorAuthRequired",
+            discord_denied: "oauthErrorDenied",
+            discord_error: "oauthErrorDiscord",
+            discord_signup_failed: "oauthErrorSignupFailed"
+        };
+        showToast("error", t(keyMap[errorCode] || "oauthErrorGeneric"));
+    } else if (success === "linked") {
+        showToast("success", t("accountOauthLinkedToast"));
+    } else if (success) {
+        showToast("success", t("oauthSuccessToast"));
+    }
+    const cleanUrl = `${location.pathname}${location.hash || ""}`;
+    history.replaceState({}, "", cleanUrl || "/");
+}
+
+async function finishAuthSignIn(data, message) {
+    currentAuthUser = data.user || currentAuthUser;
+    closeAuthModal();
+    renderSidebarAccount();
+    await hydrateAccountPrefs(true);
+    const username = (currentAuthUser && currentAuthUser.username) || "";
+    showToast("success", message || t("authWelcome", { username }));
+    if (isAdminPath()) {
+        await handleAdminRoute();
+    } else if (accountState.username) {
+        await loadAccountProfile(accountState.username);
+    }
+}
+
+async function signInWithPasskey() {
+    if (authPasskeyBusy) {
+        return;
+    }
+    if (!supportsPasskeys()) {
+        showAuthError(t("authPasskeyUnsupported"));
+        return;
+    }
+    const identifier = authModalMode === "login"
+        ? (document.getElementById("authIdentifier")?.value || "").trim()
+        : "";
+    const button = document.getElementById("passkeySignInBtn");
+    const labelSpan = button ? button.querySelector("span") : null;
+    authPasskeyBusy = true;
+    if (button) button.disabled = true;
+    if (labelSpan) labelSpan.textContent = t("authPasskeyWorking");
+    hideAuthError();
+
+    try {
+        const optionsResponse = await authApiFetch("/api/auth/passkey/options", {
+            method: "POST",
+            body: JSON.stringify(identifier ? { identifier } : {})
+        });
+        const optionsData = await readJsonSafe(optionsResponse);
+        if (!optionsResponse.ok || !optionsData || !optionsData.success || !optionsData.options) {
+            showAuthError((optionsData && optionsData.message) || t("authPasskeyError"));
+            return;
+        }
+        const publicKey = normalizeWebAuthnRequestOptions(optionsData.options);
+        const credential = await navigator.credentials.get({ publicKey });
+        const serialized = serializeAuthenticationCredential(credential);
+        if (!serialized) {
+            showAuthError(t("authPasskeyError"));
+            return;
+        }
+        const verifyResponse = await authApiFetch("/api/auth/passkey/verify", {
+            method: "POST",
+            body: JSON.stringify({ response: serialized })
+        });
+        const verifyData = await readJsonSafe(verifyResponse);
+        if (!verifyResponse.ok || !verifyData || !verifyData.success) {
+            showAuthError((verifyData && verifyData.message) || t("authPasskeyError"));
+            return;
+        }
+        await finishAuthSignIn(verifyData, verifyData.message || t("authPasskeySuccess"));
+    } catch (error) {
+        if (error && (error.name === "NotAllowedError" || error.name === "AbortError")) {
+            showAuthError(t("authPasskeyCancelled"));
+        } else {
+            showAuthError(t("authPasskeyError"));
+        }
+    } finally {
+        authPasskeyBusy = false;
+        if (button) button.disabled = false;
+        if (labelSpan) labelSpan.textContent = t("authPasskeySignIn");
+    }
+}
+
+async function loadAccountPasskeys() {
+    accountState.passkeysLoading = true;
+    accountState.passkeysError = null;
+    renderAccountPanel();
+    try {
+        const response = await authApiFetch("/api/account/passkeys");
+        const data = await readJsonSafe(response);
+        if (!response.ok || !data || !data.success) {
+            accountState.passkeys = [];
+            accountState.passkeysError =
+                (data && data.message) || t("accountPasskeyListUnavailable");
+        } else {
+            accountState.passkeys = Array.isArray(data.passkeys) ? data.passkeys : [];
+        }
+    } catch {
+        accountState.passkeys = [];
+        accountState.passkeysError = t("authOffline");
+    } finally {
+        accountState.passkeysLoading = false;
+        accountState.passkeysLoaded = true;
+        renderAccountPanel();
+    }
+}
+
+async function loadAccountOauth() {
+    accountState.oauthLoading = true;
+    accountState.oauthError = null;
+    renderAccountPanel();
+    try {
+        const response = await authApiFetch("/api/account/oauth");
+        const data = await readJsonSafe(response);
+        if (!response.ok || !data || !data.success) {
+            accountState.oauthAccounts = [];
+            accountState.oauthError =
+                (data && data.message) || t("accountOauthUnavailable");
+        } else {
+            const list = Array.isArray(data.accounts)
+                ? data.accounts
+                : Array.isArray(data.providers)
+                    ? data.providers
+                    : [];
+            accountState.oauthAccounts = list;
+        }
+    } catch {
+        accountState.oauthAccounts = [];
+        accountState.oauthError = t("authOffline");
+    } finally {
+        accountState.oauthLoading = false;
+        accountState.oauthLoaded = true;
+        renderAccountPanel();
+    }
+}
+
+async function loadSecurityData() {
+    await Promise.all([
+        loadAccountSessions(),
+        loadAccountPasskeys(),
+        loadAccountOauth()
+    ]);
+}
+
+async function handleAddPasskey(form) {
+    const labelInput = document.getElementById("accountPasskeyLabel");
+    const label = (labelInput?.value || "").trim();
+    if (label.length > 64) {
+        setAccountFormMessage("accountPasskeyError", t("accountPasskeyInvalidLabel"));
+        return;
+    }
+    if (!authProviders.passkeys) {
+        setAccountFormMessage("accountPasskeyError", t("accountPasskeyUnavailable"));
+        return;
+    }
+    if (!supportsPasskeyRegistration()) {
+        setAccountFormMessage("accountPasskeyError", t("accountPasskeyUnsupported"));
+        return;
+    }
+
+    setAccountFormMessage("accountPasskeyError", "");
+    const submitBtn = form.querySelector('button[type="submit"]');
+    if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = t("accountPasskeyAdding");
+    }
+    try {
+        const optionsResponse = await authApiFetch("/api/account/passkeys/options", {
+            method: "POST",
+            body: "{}"
+        });
+        const optionsData = await readJsonSafe(optionsResponse);
+        if (!optionsResponse.ok || !optionsData || !optionsData.success || !optionsData.options) {
+            setAccountFormMessage(
+                "accountPasskeyError",
+                (optionsData && optionsData.message) || t("authPasskeyError")
+            );
+            return;
+        }
+        const publicKey = normalizeWebAuthnCreationOptions(optionsData.options);
+        const credential = await navigator.credentials.create({ publicKey });
+        const serialized = serializeRegistrationCredential(credential);
+        if (!serialized) {
+            setAccountFormMessage("accountPasskeyError", t("authPasskeyError"));
+            return;
+        }
+        const verifyResponse = await authApiFetch("/api/account/passkeys/verify", {
+            method: "POST",
+            body: JSON.stringify({
+                response: serialized,
+                ...(label ? { label } : {})
+            })
+        });
+        const verifyData = await readJsonSafe(verifyResponse);
+        if (!verifyResponse.ok || !verifyData || !verifyData.success) {
+            setAccountFormMessage(
+                "accountPasskeyError",
+                (verifyData && verifyData.message) || t("authPasskeyError")
+            );
+            return;
+        }
+        form.reset();
+        showToast("success", verifyData.message || t("accountPasskeyAdded"));
+        await loadAccountPasskeys();
+    } catch (error) {
+        if (error && (error.name === "NotAllowedError" || error.name === "AbortError")) {
+            setAccountFormMessage("accountPasskeyError", t("authPasskeyCancelled"));
+        } else {
+            setAccountFormMessage("accountPasskeyError", t("authPasskeyError"));
+        }
+    } finally {
+        if (submitBtn && submitBtn.isConnected) {
+            submitBtn.disabled = !(authProviders.passkeys && supportsPasskeyRegistration());
+            submitBtn.textContent = t("accountPasskeyAdd");
+        }
+    }
+}
+
+async function handleRenamePasskey(publicId, form) {
+    const input = form ? form.querySelector("[data-passkey-label-input]") : null;
+    const label = (input?.value || "").trim();
+    if (label.length < 1 || label.length > 64) {
+        showToast("error", t("accountPasskeyInvalidLabel"));
+        return;
+    }
+    try {
+        const response = await authApiFetch(
+            `/api/account/passkeys/${encodeURIComponent(publicId)}`,
+            { method: "PATCH", body: JSON.stringify({ label }) }
+        );
+        const data = await readJsonSafe(response);
+        if (!response.ok || !data || !data.success) {
+            showToast("error", (data && data.message) || t("authGenericError"));
+            return;
+        }
+        showToast("success", data.message || t("accountPasskeyRenamed"));
+        await loadAccountPasskeys();
+    } catch {
+        showToast("error", t("authOffline"));
+    }
+}
+
+async function removePasskey(publicId) {
+    if (!publicId) {
+        return;
+    }
+    try {
+        const response = await authApiFetch(
+            `/api/account/passkeys/${encodeURIComponent(publicId)}`,
+            { method: "DELETE" }
+        );
+        const data = await readJsonSafe(response);
+        if (!response.ok || !data || !data.success) {
+            showToast("error", (data && data.message) || t("authGenericError"));
+            await loadAccountPasskeys();
+            return;
+        }
+        showToast("success", data.message || t("accountPasskeyRemoved"));
+        await loadAccountPasskeys();
+    } catch {
+        showToast("error", t("authOffline"));
+    }
+}
+
+async function unlinkOauthProvider(provider) {
+    if (!provider) {
+        return;
+    }
+    try {
+        const response = await authApiFetch(
+            `/api/account/oauth/${encodeURIComponent(provider)}`,
+            { method: "DELETE" }
+        );
+        const data = await readJsonSafe(response);
+        if (!response.ok || !data || !data.success) {
+            showToast("error", (data && data.message) || t("authGenericError"));
+            await loadAccountOauth();
+            return;
+        }
+        showToast("success", data.message || t("accountOauthUnlinkedToast"));
+        await Promise.all([loadAccountOauth(), loadAccountPasskeys()]);
+    } catch {
+        showToast("error", t("authOffline"));
+    }
+}
+
+function supportsPasskeys() {
+    return typeof window !== "undefined" &&
+        typeof window.PublicKeyCredential !== "undefined" &&
+        typeof navigator !== "undefined" &&
+        Boolean(navigator.credentials) &&
+        typeof navigator.credentials.get === "function";
+}
+
+function supportsPasskeyRegistration() {
+    return supportsPasskeys() && typeof navigator.credentials.create === "function";
+}
+
+function passkeyLastLoginBlocked() {
+    const hasPassword = !currentAuthUser || currentAuthUser.hasPassword !== false;
+    return !hasPassword && accountState.passkeys.length <= 1 && accountState.oauthAccounts.length === 0;
+}
+
+function oauthLastLoginBlocked() {
+    const hasPassword = !currentAuthUser || currentAuthUser.hasPassword !== false;
+    return !hasPassword && accountState.passkeys.length === 0 && accountState.oauthAccounts.length <= 1;
+}
+
+function renderAccountPasskeysList() {
+    if (accountState.passkeysLoading) {
+        return `<p class="account-hint">${escapeHTML(t("accountPasskeyLoading"))}</p>`;
+    }
+    if (accountState.passkeysError) {
+        return `<p class="auth-error" role="alert">${escapeHTML(accountState.passkeysError)}</p>`;
+    }
+    if (!accountState.passkeys.length) {
+        return `<p class="account-hint">${escapeHTML(t("accountPasskeyEmpty"))}</p>`;
+    }
+    const blocked = passkeyLastLoginBlocked();
+    const items = accountState.passkeys.map((passkey) => {
+        const label = passkey.label || t("accountPasskeyDefaultName");
+        const deviceText = passkey.deviceType === "multiDevice"
+            ? t("accountPasskeyMultiDevice")
+            : passkey.deviceType === "singleDevice"
+                ? t("accountPasskeySingleDevice")
+                : "";
+        const lastUsed = passkey.lastUsedAt
+            ? formatAccountDateTime(passkey.lastUsedAt)
+            : t("accountPasskeyNeverUsed");
+        const meta = [
+            deviceText,
+            passkey.backedUp ? t("accountPasskeyBackedUp") : "",
+            `${t("accountPasskeyLastUsed")}: ${lastUsed}`,
+            `${t("accountPasskeyCreated")}: ${formatAccountDate(passkey.createdAt)}`
+        ].filter(Boolean).join(" · ");
+        return (
+            `<li class="passkey-item" data-passkey-public-id="${escapeHTML(passkey.publicId)}">` +
+            `<div class="passkey-item-main">` +
+            `<div class="passkey-item-title">${escapeHTML(label)}</div>` +
+            `<div class="passkey-item-meta">${escapeHTML(meta)}</div>` +
+            `</div>` +
+            `<form class="passkey-rename-form" data-passkey-rename-form="${escapeHTML(passkey.publicId)}">` +
+            `<input type="text" maxlength="64" value="${escapeHTML(passkey.label || "")}" data-passkey-label-input aria-label="${escapeHTML(t("accountPasskeyLabel"))}" autocomplete="off">` +
+            `<button type="submit" class="account-back-btn">${escapeHTML(t("accountPasskeyRename"))}</button>` +
+            `</form>` +
+            `<button type="button" class="account-danger-btn" data-passkey-remove="${escapeHTML(passkey.publicId)}"${blocked ? ` disabled title="${escapeHTML(t("accountPasskeyLastMethod"))}"` : ""}>${escapeHTML(t("accountPasskeyRemove"))}</button>` +
+            `</li>`
+        );
+    }).join("");
+    return `<ul class="passkey-list">${items}</ul>`;
+}
+
+function renderOwnerPasskeysContent() {
+    const configured = Boolean(authProviders.passkeys);
+    const supported = supportsPasskeyRegistration();
+    const canAdd = configured && supported;
+    const unavailableKey = !configured
+        ? "accountPasskeyUnavailable"
+        : (!supported ? "accountPasskeyUnsupported" : null);
+    return (
+        `<div class="account-passkeys">` +
+        `<div class="account-sessions-header"><h3>${escapeHTML(t("accountPasskeysTitle"))}</h3></div>` +
+        `<p class="account-hint">${escapeHTML(t("accountPasskeysHint"))}</p>` +
+        (unavailableKey
+            ? `<p class="account-hint">${escapeHTML(t(unavailableKey))}</p>`
+            : "") +
+        `<form id="accountPasskeyForm" class="account-form passkey-add-form" novalidate>` +
+        `<label class="auth-field"><span>${escapeHTML(t("accountPasskeyLabel"))}</span>` +
+        `<input type="text" id="accountPasskeyLabel" maxlength="64" autocomplete="off" placeholder="${escapeHTML(t("accountPasskeyLabelPlaceholder"))}"></label>` +
+        `<p id="accountPasskeyError" class="auth-error" role="alert" hidden></p>` +
+        `<div class="account-form-actions"><button type="submit" id="accountPasskeyAdd" class="primary-button"${canAdd ? "" : " disabled"}>${escapeHTML(t("accountPasskeyAdd"))}</button></div>` +
+        `</form>` +
+        `<div id="accountPasskeysList">${renderAccountPasskeysList()}</div>` +
+        `</div>`
+    );
+}
+
+function renderOwnerOauthContent() {
+    const discord = accountState.oauthAccounts.find((account) => account.provider === "discord");
+    const configured = Boolean(authProviders.discord);
+    const blocked = oauthLastLoginBlocked();
+    let action;
+    if (discord) {
+        action = `<button type="button" class="account-danger-btn" data-oauth-unlink="discord"${blocked ? ` disabled title="${escapeHTML(t("accountOauthLastMethod"))}"` : ""}>${escapeHTML(t("accountOauthUnlink"))}</button>`;
+    } else if (configured) {
+        action = `<a class="account-back-btn oauth-link-btn" href="${escapeHTML(BACKEND_URL + "/api/auth/discord/start?mode=link")}">${escapeHTML(t("accountOauthLinkDiscord"))}</a>`;
+    } else {
+        action = `<span class="account-hint">${escapeHTML(t("accountOauthNotConfigured"))}</span>`;
+    }
+
+    let body;
+    if (accountState.oauthLoading) {
+        body = `<p class="account-hint">${escapeHTML(t("accountOauthLoading"))}</p>`;
+    } else if (accountState.oauthError) {
+        body = `<p class="auth-error" role="alert">${escapeHTML(accountState.oauthError)}</p>`;
+    } else {
+        body =
+            `<div class="oauth-provider-row" data-oauth-provider="discord">` +
+            `<div class="oauth-provider-main">` +
+            `<strong>${escapeHTML(t("accountOauthDiscord"))}</strong>` +
+            `<span class="oauth-provider-status">${escapeHTML(discord ? t("accountOauthLinkedAs", { username: discord.providerUsername || "" }) : t("accountOauthNotLinked"))}</span>` +
+            `</div>` +
+            `<div class="oauth-provider-action">${action}</div>` +
+            `</div>`;
+    }
+
+    return (
+        `<div class="account-oauth">` +
+        `<div class="account-sessions-header"><h3>${escapeHTML(t("accountOauthTitle"))}</h3></div>` +
+        `<p class="account-hint">${escapeHTML(t("accountOauthHint"))}</p>` +
+        `<div id="accountOauthList">${body}</div>` +
+        `</div>`
+    );
+}
+
 function renderOwnerSecurityContent() {
     return (
         `<div class="account-overview" role="tabpanel">` +
@@ -4569,6 +5088,8 @@ function renderOwnerSecurityContent() {
         `</div>` +
         `<div id="accountSessionsList">${renderAccountSessionsList()}</div>` +
         `</div>` +
+        renderOwnerPasskeysContent() +
+        renderOwnerOauthContent() +
         `</div>`
     );
 }
@@ -5265,7 +5786,7 @@ async function setAccountTab(tab) {
     }
     accountState.activeTab = tab;
     if (tab === "security") {
-        await loadAccountSessions();
+        await loadSecurityData();
     } else if (tab === "api-keys") {
         await loadAccountApiKeys();
     } else {
@@ -5888,6 +6409,9 @@ function initAuthAndAccount() {
     document.getElementById("sidebarSignOutBtn")?.addEventListener("click", () => {
         signOutCurrentUser();
     });
+    document.getElementById("passkeySignInBtn")?.addEventListener("click", () => {
+        signInWithPasskey();
+    });
 
     accountPanelEl?.addEventListener("click", (event) => {
         const tabEl = event.target.closest("[data-account-tab]");
@@ -5915,6 +6439,20 @@ function initAuthAndAccount() {
         if (apiKeyRevokeEl) {
             event.preventDefault();
             revokeAccountApiKey(apiKeyRevokeEl.dataset.apiKeyRevoke);
+            return;
+        }
+
+        const passkeyRemoveEl = event.target.closest("[data-passkey-remove]");
+        if (passkeyRemoveEl) {
+            event.preventDefault();
+            removePasskey(passkeyRemoveEl.dataset.passkeyRemove);
+            return;
+        }
+
+        const oauthUnlinkEl = event.target.closest("[data-oauth-unlink]");
+        if (oauthUnlinkEl) {
+            event.preventDefault();
+            unlinkOauthProvider(oauthUnlinkEl.dataset.oauthUnlink);
             return;
         }
 
@@ -5983,7 +6521,15 @@ function initAuthAndAccount() {
 
     accountPanelEl?.addEventListener("submit", (event) => {
         const form = event.target;
-        if (!form || !form.id) {
+        if (!form) {
+            return;
+        }
+        if (form.matches("[data-passkey-rename-form]")) {
+            event.preventDefault();
+            handleRenamePasskey(form.dataset.passkeyRenameForm, form);
+            return;
+        }
+        if (!form.id) {
             return;
         }
         if (form.id === "accountProfileForm") {
@@ -5995,6 +6541,9 @@ function initAuthAndAccount() {
         } else if (form.id === "accountApiKeyForm") {
             event.preventDefault();
             handleCreateApiKey(form);
+        } else if (form.id === "accountPasskeyForm") {
+            event.preventDefault();
+            handleAddPasskey(form);
         } else if (form.id === "adminUserFilters") {
             event.preventDefault();
             adminState.users.q = (document.getElementById("adminUserSearch")?.value || "").trim();
@@ -6048,6 +6597,9 @@ function initAuthAndAccount() {
             activateViewExternal("exporter");
         }
     });
+
+    loadAuthProviders();
+    handleOAuthQueryFlags();
 
     if (isAdminPath()) {
         handleAdminRoute();

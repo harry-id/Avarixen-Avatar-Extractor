@@ -323,7 +323,7 @@
         </div>
         <div class="about-card about-version">
             <h2 data-i18n="aboutVersion">Version &amp; feedback</h2>
-            <p><strong data-i18n="aboutVersionLabel">Version:</strong> <span data-i18n="aboutVersionValue">v1.4.0-beta.3</span></p>
+            <p><strong data-i18n="aboutVersionLabel">Version:</strong> <span data-i18n="aboutVersionValue">v1.4.0-beta.4</span></p>
             <p data-i18n="aboutContact" data-i18n-html>Beta feedback: contact <strong>@furehe</strong> on Discord or open a GitHub Issue in the fork.</p>
             <p data-i18n="footerDisclaimer">Avarixen is not affiliated with Roblox Corporation. Roblox is a trademark of Roblox Corporation.</p>
         </div>
@@ -583,6 +583,16 @@
             <p id="authError" class="auth-error" role="alert" hidden></p>
             <button type="submit" id="authSubmit" class="primary-button" data-i18n="authSignIn">Sign In</button>
         </form>
+        <div id="authProviders" class="auth-providers" hidden>
+            <div class="auth-divider"><span data-i18n="authOr">or</span></div>
+            <button type="button" id="passkeySignInBtn" class="auth-provider-btn" hidden>
+                <span data-i18n="authPasskeySignIn">Sign in with Passkey</span>
+            </button>
+            <a id="discordLoginBtn" class="auth-provider-btn auth-provider-discord" href="#" hidden>
+                <span data-i18n="authDiscordContinue">Continue with Discord</span>
+            </a>
+            <p id="authPasskeyHint" class="auth-provider-hint" hidden data-i18n="authPasskeyUnsupported">Passkeys are not supported in this browser.</p>
+        </div>
     </div>
 </div>
 

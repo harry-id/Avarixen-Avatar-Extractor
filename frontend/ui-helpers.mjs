@@ -583,3 +583,151 @@ export function formatAuditMetadata(metadata) {
         return String(metadata);
     }
 }
+
+// ---- WebAuthn / base64url helpers ----
+
+export function base64urlToBytes(value) {
+    const input = String(value || "").trim();
+    if (!input) {
+        return new Uint8Array(0);
+    }
+    const normalized = input.replace(/-/g, "+").replace(/_/g, "/");
+    const padded = normalized + "=".repeat((4 - (normalized.length % 4)) % 4);
+    if (typeof atob === "function") {
+        const binary = atob(padded);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i += 1) {
+            bytes[i] = binary.charCodeAt(i);
+        }
+        return bytes;
+    }
+    return new Uint8Array(Buffer.from(padded, "base64"));
+}
+
+export function bytesToBase64url(value) {
+    if (value === null || value === undefined) {
+        return "";
+    }
+    let bytes;
+    if (value instanceof Uint8Array) {
+        bytes = value;
+    } else if (ArrayBuffer.isView(value)) {
+        bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+    } else if (value instanceof ArrayBuffer) {
+        bytes = new Uint8Array(value);
+    } else if (typeof value === "string") {
+        bytes = new TextEncoder().encode(value);
+    } else {
+        bytes = new Uint8Array(value);
+    }
+    let binary = "";
+    for (let i = 0; i < bytes.length; i += 1) {
+        binary += String.fromCharCode(bytes[i]);
+    }
+    const base64 = typeof btoa === "function"
+        ? btoa(binary)
+        : Buffer.from(bytes).toString("base64");
+    return base64.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+export const fromBase64url = base64urlToBytes;
+export const toBase64url = bytesToBase64url;
+
+export function normalizeWebAuthnCreationOptions(options) {
+    if (!options || typeof options !== "object") {
+        return options;
+    }
+    return {
+        ...options,
+        challenge: base64urlToBytes(options.challenge),
+        user: options.user
+            ? { ...options.user, id: base64urlToBytes(options.user.id) }
+            : options.user,
+        excludeCredentials: Array.isArray(options.excludeCredentials)
+            ? options.excludeCredentials.map((entry) => ({
+                ...entry,
+                id: base64urlToBytes(entry.id)
+            }))
+            : options.excludeCredentials
+    };
+}
+
+export function normalizeWebAuthnRequestOptions(options) {
+    if (!options || typeof options !== "object") {
+        return options;
+    }
+    return {
+        ...options,
+        challenge: base64urlToBytes(options.challenge),
+        allowCredentials: Array.isArray(options.allowCredentials)
+            ? options.allowCredentials.map((entry) => ({
+                ...entry,
+                id: base64urlToBytes(entry.id)
+            }))
+            : options.allowCredentials
+    };
+}
+
+function clientExtensionResults(credential) {
+    if (!credential) {
+        return {};
+    }
+    if (typeof credential.getClientExtensionResults === "function") {
+        try {
+            return credential.getClientExtensionResults() || {};
+        } catch {
+            return {};
+        }
+    }
+    return credential.clientExtensionResults || {};
+}
+
+export function serializeRegistrationCredential(credential) {
+    if (!credential) {
+        return null;
+    }
+    const response = credential.response || {};
+    const transports = typeof response.getTransports === "function"
+        ? response.getTransports()
+        : Array.isArray(response.transports)
+            ? response.transports
+            : undefined;
+    return {
+        id: credential.id,
+        rawId: bytesToBase64url(credential.rawId),
+        type: credential.type || "public-key",
+        ...(credential.authenticatorAttachment
+            ? { authenticatorAttachment: credential.authenticatorAttachment }
+            : {}),
+        clientExtensionResults: clientExtensionResults(credential),
+        response: {
+            clientDataJSON: bytesToBase64url(response.clientDataJSON),
+            attestationObject: bytesToBase64url(response.attestationObject),
+            ...(transports ? { transports } : {})
+        }
+    };
+}
+
+export function serializeAuthenticationCredential(credential) {
+    if (!credential) {
+        return null;
+    }
+    const response = credential.response || {};
+    return {
+        id: credential.id,
+        rawId: bytesToBase64url(credential.rawId),
+        type: credential.type || "public-key",
+        ...(credential.authenticatorAttachment
+            ? { authenticatorAttachment: credential.authenticatorAttachment }
+            : {}),
+        clientExtensionResults: clientExtensionResults(credential),
+        response: {
+            clientDataJSON: bytesToBase64url(response.clientDataJSON),
+            authenticatorData: bytesToBase64url(response.authenticatorData),
+            signature: bytesToBase64url(response.signature),
+            ...(response.userHandle
+                ? { userHandle: bytesToBase64url(response.userHandle) }
+                : {})
+        }
+    };
+}

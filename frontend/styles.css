@@ -3629,6 +3629,235 @@ a:focus-visible,
 }
 
 /* ========================================================================
+   v1.4.0-beta.4: Passkeys and Discord OAuth
+   ======================================================================== */
+
+.auth-providers {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    margin-top: 12px;
+}
+
+.auth-divider {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--aae-muted);
+    font-size: 11px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+}
+
+.auth-divider::before,
+.auth-divider::after {
+    content: "";
+    flex: 1 1 auto;
+    height: 1px;
+    background: var(--aae-border);
+}
+
+.auth-provider-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 38px;
+    padding: 0 14px;
+    border-radius: 6px;
+    border: 1px solid var(--aae-border);
+    background: var(--aae-button-bg);
+    color: var(--aae-text);
+    font-size: 13px;
+    font-weight: 600;
+    font-family: inherit;
+    text-decoration: none;
+    cursor: pointer;
+    box-sizing: border-box;
+}
+
+.auth-provider-btn:hover,
+.auth-provider-btn:focus-visible {
+    border-color: var(--accent);
+    background: var(--aae-button-hover);
+    color: var(--aae-text);
+}
+
+.auth-provider-btn:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+.auth-provider-discord {
+    border-color: var(--accent-border);
+    background: var(--accent-soft);
+    color: var(--aae-text);
+}
+
+.auth-provider-hint {
+    margin: 0;
+    font-size: 11px;
+    color: var(--aae-muted);
+    text-align: center;
+}
+
+.account-passkeys,
+.account-oauth {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px;
+    background: var(--aae-elevated);
+    border: 1px solid var(--aae-border);
+    border-radius: 8px;
+    min-width: 0;
+}
+
+.passkey-add-form {
+    padding: 12px;
+    background: var(--aae-panel);
+}
+
+.passkey-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+}
+
+.passkey-item {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    background: var(--aae-panel);
+    border: 1px solid var(--aae-border);
+    border-radius: 6px;
+    min-width: 0;
+}
+
+.passkey-item-main {
+    min-width: 0;
+}
+
+.passkey-item-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: var(--aae-text);
+    overflow-wrap: anywhere;
+}
+
+.passkey-item-meta {
+    margin-top: 4px;
+    font-size: 11px;
+    color: var(--aae-muted);
+    overflow-wrap: anywhere;
+    line-height: 1.5;
+}
+
+.passkey-rename-form {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    min-width: 0;
+}
+
+.passkey-rename-form input {
+    flex: 1 1 150px;
+    min-width: 0;
+    max-width: 100%;
+    height: 32px;
+    padding: 0 8px;
+    background: var(--aae-input-bg);
+    border: 1px solid var(--aae-border);
+    border-radius: 6px;
+    color: var(--aae-text);
+    font-size: 12px;
+    font-family: inherit;
+}
+
+.passkey-rename-form input:focus {
+    border-color: var(--accent);
+    outline: 2px solid var(--accent-soft);
+}
+
+.passkey-item > .account-danger-btn {
+    align-self: flex-start;
+}
+
+.oauth-provider-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 10px 12px;
+    background: var(--aae-panel);
+    border: 1px solid var(--aae-border);
+    border-radius: 6px;
+    min-width: 0;
+}
+
+.oauth-provider-main {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    flex: 1 1 160px;
+}
+
+.oauth-provider-main strong {
+    font-size: 13px;
+    color: var(--aae-text);
+}
+
+.oauth-provider-status {
+    font-size: 11px;
+    color: var(--aae-muted);
+    overflow-wrap: anywhere;
+}
+
+.oauth-provider-action {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    min-width: 0;
+}
+
+.oauth-link-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    text-decoration: none;
+}
+
+@media (max-width: 639px) {
+    .account-passkeys,
+    .account-oauth {
+        padding: 12px;
+    }
+
+    .passkey-rename-form input {
+        flex-basis: 100%;
+    }
+
+    .oauth-provider-action {
+        width: 100%;
+    }
+
+    .oauth-provider-action .account-back-btn,
+    .oauth-provider-action .account-danger-btn {
+        flex: 1 1 auto;
+    }
+}
+
+/* ========================================================================
    User Lookup view
    ======================================================================== */
 .lookup-view {
