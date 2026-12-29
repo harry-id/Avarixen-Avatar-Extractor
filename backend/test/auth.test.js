@@ -815,7 +815,16 @@ test(
 
         const [tables] = await pool.query("SHOW TABLES");
         const tableNames = tables.map((row) => Object.values(row)[0]);
-        for (const table of ["schema_migrations", "users", "sessions", "audit_logs", "user_api_keys"]) {
+        for (const table of [
+            "schema_migrations",
+            "users",
+            "sessions",
+            "audit_logs",
+            "user_api_keys",
+            "user_passkeys",
+            "oauth_accounts",
+            "auth_challenges"
+        ]) {
             assert.ok(tableNames.includes(table), `expected table ${table}`);
         }
 
@@ -896,6 +905,52 @@ test(
         assert.equal(foundKey.keyHash, keyHash);
         const revoked = await repo.revokeApiKeyByPublicId(apiKey.publicId, new Date());
         assert.equal(revoked, true);
+
+        // 003_passkeys_oauth.sql repository round-trip (user delete cascades).
+        const passkey = await repo.createPasskey({
+            publicId: `livepk_${Date.now().toString(36)}`.slice(0, 24),
+            userId: user.id,
+            credentialId: `livecred_${Date.now().toString(36)}`,
+            publicKey: Buffer.from([1, 2, 3]),
+            counter: 0,
+            deviceType: "singleDevice",
+            backedUp: false,
+            transports: ["internal"],
+            label: "Live key",
+            lastUsedAt: null,
+            createdAt: new Date()
+        });
+        assert.equal(passkey.label, "Live key");
+        assert.deepEqual(passkey.transports, ["internal"]);
+        assert.deepEqual([...passkey.publicKey], [1, 2, 3]);
+
+        const oauth = await repo.createOauthAccount({
+            userId: user.id,
+            provider: "discord",
+            providerUserId: `live-discord-${Date.now().toString(36)}`,
+            providerUsername: "live_discord",
+            createdAt: new Date()
+        });
+        assert.equal(oauth.provider, "discord");
+        const foundOauth = await repo.findOauthAccountByProvider(
+            "discord",
+            oauth.providerUserId
+        );
+        assert.equal(foundOauth.userId, user.id);
+
+        const challengeId = "c".repeat(64);
+        await repo.createChallenge({
+            id: challengeId,
+            userId: user.id,
+            kind: "webauthn_auth",
+            payload: { challenge: "abc" },
+            expiresAt: new Date(Date.now() + 60_000),
+            createdAt: new Date()
+        });
+        const consumed = await repo.consumeChallenge(challengeId, "webauthn_auth", new Date());
+        assert.deepEqual(consumed.payload, { challenge: "abc" });
+        const consumedAgain = await repo.consumeChallenge(challengeId, "webauthn_auth", new Date());
+        assert.equal(consumedAgain, null);
     }
 );
 

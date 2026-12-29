@@ -12,7 +12,15 @@ const {
     splitSqlStatements,
     runMigrations
 } = require("../db/migrate");
-const { parseJsonColumn, mapUser, mapAuditLog, mapApiKey } = require("../db/repository");
+const {
+    parseJsonColumn,
+    mapUser,
+    mapAuditLog,
+    mapApiKey,
+    mapPasskey,
+    mapOauthAccount,
+    mapAuthChallenge
+} = require("../db/repository");
 const { resolveDbConfig, resolveAuthConfig } = require("../config");
 const { promoteAdmin } = require("../db/promote-admin");
 
@@ -61,6 +69,83 @@ test("002_api_keys.sql defines user_api_keys with safe key storage and MySQL/Mar
     assert.match(sql, /request_count BIGINT UNSIGNED/);
     assert.match(sql, /FOREIGN KEY \(user_id\) REFERENCES users \(id\) ON DELETE CASCADE/);
     assert.doesNotMatch(sql, /\b(apiKey|raw_key|plaintext)\b/i);
+});
+
+test("003_passkeys_oauth.sql defines passkeys, oauth_accounts, and auth_challenges portably", () => {
+    const files = listMigrationFiles();
+    assert.ok(files.includes("003_passkeys_oauth.sql"));
+    assert.ok(files.indexOf("003_passkeys_oauth.sql") > files.indexOf("002_api_keys.sql"));
+
+    const sql = fs.readFileSync(
+        path.join(MIGRATIONS_DIR, "003_passkeys_oauth.sql"),
+        "utf8"
+    );
+    for (const table of ["user_passkeys", "oauth_accounts", "auth_challenges"]) {
+        assert.match(sql, new RegExp(`CREATE TABLE IF NOT EXISTS ${table}\\b`));
+    }
+    assert.match(sql, /utf8mb4_unicode_ci/);
+    assert.match(sql, /ENGINE=InnoDB/);
+    assert.match(sql, /credential_id VARCHAR\(512\) NOT NULL/);
+    assert.match(sql, /public_key BLOB NOT NULL/);
+    assert.match(sql, /counter BIGINT UNSIGNED NOT NULL DEFAULT 0/);
+    assert.match(sql, /device_type VARCHAR\(32\) NULL/);
+    assert.match(sql, /backed_up TINYINT\(1\) NOT NULL DEFAULT 0/);
+    assert.match(sql, /transports JSON NULL/);
+    assert.match(sql, /label VARCHAR\(64\) NOT NULL DEFAULT ''/);
+    assert.match(sql, /UNIQUE KEY uq_user_passkeys_credential_id/);
+    assert.match(sql, /FOREIGN KEY \(user_id\) REFERENCES users \(id\) ON DELETE CASCADE/);
+    assert.match(sql, /provider ENUM\('discord', 'roblox'\) NOT NULL/);
+    assert.match(sql, /provider_user_id VARCHAR\(64\) NOT NULL/);
+    assert.match(sql, /provider_username VARCHAR\(64\) NOT NULL/);
+    assert.match(sql, /UNIQUE KEY uq_oauth_provider_user \(provider, provider_user_id\)/);
+    assert.match(sql, /UNIQUE KEY uq_oauth_user_provider \(user_id, provider\)/);
+    assert.match(sql, /id CHAR\(64\) NOT NULL/);
+    assert.match(sql, /kind ENUM\('webauthn_reg', 'webauthn_auth', 'oauth_state'\) NOT NULL/);
+    assert.match(sql, /payload_json JSON NULL/);
+    assert.doesNotMatch(sql, /transports JSON[^,\n]*DEFAULT/i);
+    assert.doesNotMatch(sql, /payload_json JSON[^,\n]*DEFAULT/i);
+});
+
+test("passkey, oauth account, and challenge mappers normalize driver values", () => {
+    const passkey = mapPasskey({
+        id: 1,
+        public_id: "pkpub",
+        user_id: 2,
+        credential_id: "cred",
+        public_key: Buffer.from([1, 2, 3]),
+        counter: 5,
+        device_type: "multiDevice",
+        backed_up: 1,
+        transports: '["internal","hybrid"]',
+        label: "Laptop",
+        last_used_at: null,
+        created_at: null
+    });
+    assert.equal(passkey.backedUp, true);
+    assert.deepEqual(passkey.transports, ["internal", "hybrid"]);
+    assert.equal(passkey.counter, 5);
+    assert.equal(Buffer.isBuffer(passkey.publicKey), true);
+
+    const oauth = mapOauthAccount({
+        id: 3,
+        user_id: 4,
+        provider: "discord",
+        provider_user_id: "123",
+        provider_username: "discord_user",
+        created_at: null
+    });
+    assert.equal(oauth.provider, "discord");
+    assert.equal(oauth.providerUserId, "123");
+
+    const challenge = mapAuthChallenge({
+        id: "a".repeat(64),
+        user_id: null,
+        kind: "oauth_state",
+        payload_json: '{"mode":"login"}',
+        expires_at: null,
+        created_at: null
+    });
+    assert.deepEqual(challenge.payload, { mode: "login" });
 });
 
 test("mapApiKey defensively parses scopes JSON across driver shapes", () => {
@@ -162,11 +247,13 @@ test("runMigrations applies each file once and records it in schema_migrations",
     const first = await runMigrations(fakePool);
     assert.deepEqual(first.newlyApplied, [
         "001_init_accounts.sql",
-        "002_api_keys.sql"
+        "002_api_keys.sql",
+        "003_passkeys_oauth.sql"
     ]);
-    assert.equal(appliedRows.length, 2);
+    assert.equal(appliedRows.length, 3);
     assert.equal(appliedRows[0], "001_init_accounts.sql");
     assert.equal(appliedRows[1], "002_api_keys.sql");
+    assert.equal(appliedRows[2], "003_passkeys_oauth.sql");
 
     const countAfterFirst = executed.length;
     const second = await runMigrations(fakePool);
@@ -277,6 +364,9 @@ test("resolveAuthConfig defaults AUTH_ENABLED from DB configuration and cookie s
     assert.equal(stateless.rateLimitWindowMs, 900000);
     assert.equal(stateless.webauthnRpId, "rblx.harrycore.web.id");
     assert.equal(stateless.webauthnOrigin, "https://rblx.harrycore.web.id");
+    assert.equal(stateless.webauthnRpName, "Avarixen Avatar Extractor");
+    assert.equal(stateless.webauthnEnabled, false);
+    assert.equal(stateless.discordEnabled, false);
 
     const dev = resolveAuthConfig({
         DB_HOST: "127.0.0.1",
@@ -286,4 +376,20 @@ test("resolveAuthConfig defaults AUTH_ENABLED from DB configuration and cookie s
     assert.equal(dev.enabled, true);
     assert.equal(dev.available, true);
     assert.equal(dev.cookieSecure, false);
+    assert.equal(dev.webauthnEnabled, true, "passkeys default on when auth + RP/origin are set");
+    assert.equal(dev.discordEnabled, false, "discord stays disabled until all env vars are set");
+
+    const providers = resolveAuthConfig({
+        DB_HOST: "127.0.0.1",
+        DB_NAME: "avarixen",
+        DB_USER: "aae",
+        WEBAUTHN_ENABLED: "false",
+        DISCORD_CLIENT_ID: "cid",
+        DISCORD_CLIENT_SECRET: "secret",
+        DISCORD_REDIRECT_URI: "https://api.example.test/api/auth/discord/callback"
+    }, { production: false });
+    assert.equal(providers.webauthnEnabled, false);
+    assert.equal(providers.discordEnabled, true);
+    assert.equal(providers.discordClientId, "cid");
+    assert.equal(providers.discordRedirectUri, "https://api.example.test/api/auth/discord/callback");
 });
