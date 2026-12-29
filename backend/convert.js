@@ -229,6 +229,22 @@ module.exports = function (app, options = {}) {
     const pool = getPool(options);
     const deadlineMs = options.conversionDeadlineMs || conversionDeadlineMs;
 
+    if (app && app.locals) {
+        app.locals.aaeQueues = {
+            ...(app.locals.aaeQueues || {}),
+            conversion: () => ({
+                active: conversionLimiter.active,
+                queued: conversionLimiter.queued,
+                maxConcurrent: conversionLimiter.maxConcurrent
+            }),
+            parts: () => ({
+                active: partsLimiter.active,
+                queued: partsLimiter.queued,
+                maxConcurrent: partsLimiter.maxConcurrent
+            })
+        };
+    }
+
     // Lightweight part-mapping lookup for the model explorer sidebar.
     app.get("/api/roblox/parts/:userId", async (req, res) => {
         const lang = getLang(req);

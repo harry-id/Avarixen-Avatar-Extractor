@@ -48,6 +48,7 @@ const {
     resolveAuthConfig
 } = require("./config");
 const { getClientIp } = require("./client-identity");
+const { createFixedWindowLimiter, isStrictAuthRequest } = require("./rate-limit");
 const { createAuthRouter, createAccountRouter, createPublicUserHandler } = require("./auth");
 
 const app = express();
@@ -118,7 +119,7 @@ app.use(
             return callback(null, origin);
         },
         credentials: true,
-        methods: ["GET", "POST", "OPTIONS"],
+        methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         maxAge: 86400
     })
 );
@@ -132,8 +133,30 @@ const authConfig = resolveAuthConfig(process.env, {
 console.log(
     `[config] auth: enabled=${authConfig.enabled} available=${authConfig.available} ` +
     `dbConfigured=${dbConfig.configured} dbPoolSize=${dbConfig.poolSize} ` +
-    `authRate=${authConfig.rateLimitMax}/${authConfig.rateLimitWindowMs}ms`
+    `authRate=${authConfig.rateLimitMax}/${authConfig.rateLimitWindowMs}ms ` +
+    `accountRate=${authConfig.accountRateLimitMax}/${authConfig.accountRateLimitWindowMs}ms`
 );
+
+// ---------------------------------------------------------------------------
+// Accounts / auth (MySQL-backed when configured, 503 otherwise).
+//
+// All database access lives in backend/db/* and backend/auth.js. The pool is
+// created lazily at startup (mysql2 does not connect until the first query) and
+// only when auth + DB are both configured, so stateless deployments and tests
+// never touch MySQL. Initialized before the /api middleware chain so API key
+// resolution on /api/roblox/* can share the same repository.
+// ---------------------------------------------------------------------------
+let authPool = null;
+let authRepository = null;
+if (authConfig.available || (dbConfig.configured && dbConfig.autoMigrate)) {
+    const { createPool } = require("./db/pool");
+    authPool = createPool(dbConfig);
+    if (authConfig.available) {
+        const { createMysqlRepository } = require("./db/repository");
+        authRepository = createMysqlRepository(authPool);
+    }
+}
+
 app.use((req, res, next) => {
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Referrer-Policy", "no-referrer");
@@ -336,6 +359,25 @@ app.use("/api", (req, res, next) => {
     next();
 });
 
+// Optional API key resolution for /api/roblox/*. Mounted before the anonymous
+// IP rate limiter and the worker/IP guard so:
+//   - invalid/revoked/expired keys fail closed with 401 (never guest fallback),
+//   - valid keys use their own per-key bucket instead of the anonymous IP limit,
+//   - the guard can allow a valid key to bypass BLOCK_CF_WORKERS.
+const { createApiKeyAuth } = require("./api-keys");
+const apiKeyAuth = createApiKeyAuth({
+    repository: authRepository,
+    config: authConfig,
+    log: (...args) => console.error(...args)
+});
+app.use("/api/roblox", (req, res, next) => {
+    if (req.method === "OPTIONS") {
+        return next();
+    }
+    return apiKeyAuth.resolve(req, res, next);
+});
+app.use("/api/roblox", apiKeyAuth.reject);
+
 // Drop expired buckets so the map cannot grow without bound.
 const ratePruneTimer = setInterval(() => {
     const now = Date.now();
@@ -356,6 +398,12 @@ app.use("/api", (req, res, next) => {
     // Health probes must never be rate limited: uptime monitors and the
     // frontend status badge poll /api/health frequently from one IP.
     if (req.path === "/health") {
+        return next();
+    }
+
+    // Valid API keys are governed by their own per-key rate limit instead of
+    // the anonymous per-IP bucket.
+    if (req.apiKey) {
         return next();
     }
 
@@ -420,6 +468,11 @@ app.use("/api/roblox/download", (req, res, next) => {
         return next();
     }
 
+    // Valid API keys use their per-key limit instead of the anonymous IP limit.
+    if (req.apiKey) {
+        return next();
+    }
+
     const lang = getLang(req);
     const now = Date.now();
     const ip = getClientIp(req, clientIdentity.mode) || "unknown";
@@ -455,96 +508,27 @@ app.use("/api/roblox/download", (req, res, next) => {
 // / empty so existing self-hosters and tests are unaffected. Registered
 // before every /api/roblox route module so download/convert/parts are covered.
 // ---------------------------------------------------------------------------
-function parseBlockedIps(value) {
-    if (!value) {
-        return new Set();
-    }
-    return new Set(
-        String(value)
-            .split(",")
-            .map((ip) => ip.trim().toLowerCase())
-            .filter(Boolean)
-    );
-}
-
+const { createWorkerGuard } = require("./worker-guard");
 const blockCfWorkers = process.env.BLOCK_CF_WORKERS === "1" || /^(true|yes)$/i.test(
     String(process.env.BLOCK_CF_WORKERS || "")
 );
 const traceBlockedRequests =
     process.env.TRACE_BLOCKED_REQUESTS !== "false"; // default on
-const blockedIps = parseBlockedIps(process.env.BLOCKED_IPS);
 
-function clientIpForGuard(req) {
-    // Reuse the trusted-proxy/client identity implementation so
-    // CF-Connecting-IP is only honored in cloudflare mode from loopback, and
-    // Express's validated req.ip is used for explicit trust proxy configs.
-    const ip = getClientIp(req, clientIdentity.mode) || "";
-    return String(ip).trim().toLowerCase().replace(/^::ffff:/, "");
-}
-
-function logWorkerGuard(entry) {
-    if (!traceBlockedRequests) {
-        return;
-    }
-    process.stderr.write(`[worker-guard] ${JSON.stringify(entry)}\n`);
-}
-
-app.use("/api/roblox", (req, res, next) => {
-    if (req.method === "OPTIONS") {
-        return next();
-    }
-
-    const ip = clientIpForGuard(req);
-    const cfWorker = Boolean(req.headers["cf-worker"]);
-    const cfRay = req.get("cf-ray") || "-";
-    const origin = req.get("origin") || "-";
-    const referer = req.get("referer") || "-";
-    const ua = req.get("user-agent") || "-";
-    const action = cfWorker ? "worker" : blockedIps.has(ip) ? "blocked-ip" : null;
-
-    if (!action) {
-        return next();
-    }
-
-    if (action === "worker" && !blockCfWorkers) {
-        // Trace only: a Cloudflare Worker is present but blocking is disabled.
-        logWorkerGuard({
-            action: "traced",
-            method: req.method,
-            path: req.originalUrl,
-            ip,
-            cfRay,
-            cfWorker: true,
-            origin,
-            referer,
-            ua
-        });
-        return next();
-    }
-
-    // Blocked: either cf-worker + BLOCK_CF_WORKERS, or IP in BLOCKED_IPS.
-    logWorkerGuard({
-        action: "blocked",
-        method: req.method,
-        path: req.originalUrl,
-        ip,
-        cfRay,
-        cfWorker: cfWorker || false,
-        origin,
-        referer,
-        ua
-    });
-
-    const lang = getLang(req);
-    return res.status(403).json({
-        success: false,
-        message: t(lang, "guard.blocked")
-    });
-});
+app.use(
+    "/api/roblox",
+    createWorkerGuard({
+        blockCfWorkers,
+        traceBlockedRequests,
+        blockedIps: process.env.BLOCKED_IPS,
+        getClientIp: (req) => getClientIp(req, clientIdentity.mode) || "",
+        guardMessage: (req) => t(getLang(req), "guard.blocked")
+    })
+);
 
 // Aggregated public profile lookup. Mounted after the rate limiter and the
 // worker/IP guard above so both cover /api/roblox/profile/:userId automatically.
-require("./user-profile")(app, { fetchWithTimeout });
+const profileService = require("./user-profile")(app, { fetchWithTimeout });
 
 function getApiKey() {
     const apiKey = process.env.ROBLOX_API_KEY;
@@ -583,25 +567,6 @@ app.get("/api/health", (req, res) => {
     res.json({ status: "online", version: APP_VERSION });
 });
 
-// ---------------------------------------------------------------------------
-// Accounts / auth (MySQL-backed when configured, 503 otherwise).
-//
-// All database access lives in backend/db/* and backend/auth.js. The pool is
-// created lazily at startup (mysql2 does not connect until the first query) and
-// only when auth + DB are both configured, so stateless deployments and tests
-// never touch MySQL.
-// ---------------------------------------------------------------------------
-let authPool = null;
-let authRepository = null;
-if (authConfig.available || (dbConfig.configured && dbConfig.autoMigrate)) {
-    const { createPool } = require("./db/pool");
-    authPool = createPool(dbConfig);
-    if (authConfig.available) {
-        const { createMysqlRepository } = require("./db/repository");
-        authRepository = createMysqlRepository(authPool);
-    }
-}
-
 const authRateWindowMs = parsePositiveNumber(
     process.env.AUTH_RATE_LIMIT_WINDOW_MS,
     authConfig.rateLimitWindowMs
@@ -610,45 +575,33 @@ const authRateMax = parsePositiveNumber(
     process.env.AUTH_RATE_LIMIT_MAX,
     authConfig.rateLimitMax
 );
-const authRateBuckets = new Map();
-const authRatePruneTimer = setInterval(() => {
-    const now = Date.now();
-    for (const [ip, bucket] of authRateBuckets) {
-        if (now > bucket.resetAt) {
-            authRateBuckets.delete(ip);
-        }
-    }
-}, authRateWindowMs);
-authRatePruneTimer.unref();
+const accountRateWindowMs = parsePositiveNumber(
+    process.env.ACCOUNT_RATE_LIMIT_WINDOW_MS,
+    authConfig.accountRateLimitWindowMs
+);
+const accountRateMax = parsePositiveNumber(
+    process.env.ACCOUNT_RATE_LIMIT_MAX,
+    authConfig.accountRateLimitMax
+);
 
-app.use(["/api/auth", "/api/account"], (req, res, next) => {
-    if (req.method === "OPTIONS" || !authConfig.available) {
-        return next();
-    }
-
-    const lang = getLang(req);
-    const now = Date.now();
-    const ip = getClientIp(req, clientIdentity.mode) || "unknown";
-    const bucket = authRateBuckets.get(ip);
-
-    if (!bucket || now > bucket.resetAt) {
-        authRateBuckets.set(ip, { count: 1, resetAt: now + authRateWindowMs });
-        return next();
-    }
-
-    bucket.count += 1;
-    if (bucket.count > authRateMax) {
-        const retryAfter = Math.max(1, Math.ceil((bucket.resetAt - now) / 1000));
-        res.set("Retry-After", String(retryAfter));
-        return res.status(429).json({
+// Strict per-IP limiter ONLY on credential/abuse-sensitive endpoints. Normal
+// authenticated account endpoints use the generous per-account limiter inside
+// createAccountRouter instead.
+const strictAuthRateLimiter = createFixedWindowLimiter({
+    max: authRateMax,
+    windowMs: authRateWindowMs,
+    keyFn: (req) => getClientIp(req, clientIdentity.mode) || "unknown",
+    skip: (req) => !authConfig.available || !isStrictAuthRequest(req),
+    onLimit: (req) => ({
+        status: 429,
+        body: {
             success: false,
             code: "auth_rate_limited",
-            message: t(lang, "auth.rate_limited")
-        });
-    }
-
-    return next();
+            message: t(getLang(req), "auth.rate_limited")
+        }
+    })
 });
+app.use(strictAuthRateLimiter);
 
 app.use(
     "/api/auth",
@@ -670,6 +623,10 @@ app.use(
         config: authConfig,
         corsOrigins,
         production: isProduction,
+        getClientIp,
+        clientIdentityMode: clientIdentity.mode,
+        accountRateLimitMax: accountRateMax,
+        accountRateLimitWindowMs: accountRateWindowMs,
         log: (...args) => console.error(...args)
     })
 );
@@ -680,6 +637,33 @@ app.get(
         repository: authRepository,
         config: authConfig,
         log: (...args) => console.error(...args)
+    })
+);
+
+// Admin API (session + role=admin gated inside the router).
+const { createAdminRouter } = require("./admin");
+function getRuntimeQueueStats() {
+    const queues = (app.locals && app.locals.aaeQueues) || {};
+    const resolved = {};
+    for (const [name, getter] of Object.entries(queues)) {
+        resolved[name] = typeof getter === "function" ? getter() : getter;
+    }
+    return resolved;
+}
+
+app.use(
+    "/api/admin",
+    createAdminRouter({
+        repository: authRepository,
+        config: authConfig,
+        corsOrigins,
+        production: isProduction,
+        log: (...args) => console.error(...args),
+        runtime: {
+            profileService,
+            conversionPool,
+            queues: getRuntimeQueueStats
+        }
     })
 );
 

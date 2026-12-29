@@ -489,6 +489,11 @@ function createProfileService(options = {}) {
         getProfile,
         clearCache: () => cache.clear(),
         cacheSize: () => cache.size,
+        stats: () => ({
+            entries: cache.size,
+            ttlMs: cacheTtlMs,
+            maxEntries: maxCacheEntries
+        }),
         cacheTtlMs,
         maxCacheEntries
     };

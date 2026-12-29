@@ -74,6 +74,70 @@ function mapAuditLog(row) {
     };
 }
 
+const DEFAULT_API_KEY_SCOPES = Object.freeze(["roblox:read"]);
+
+function mapApiKey(row) {
+    if (!row) {
+        return null;
+    }
+    const parsedScopes = parseJsonColumn(row.scopes);
+    const scopes = Array.isArray(parsedScopes) && parsedScopes.length
+        ? parsedScopes.filter((scope) => typeof scope === "string")
+        : [...DEFAULT_API_KEY_SCOPES];
+    return {
+        id: row.id,
+        publicId: row.public_id,
+        userId: row.user_id,
+        name: row.name,
+        keyPrefix: row.key_prefix,
+        keyHash: row.key_hash,
+        scopes: scopes.length ? scopes : [...DEFAULT_API_KEY_SCOPES],
+        rateLimitMax: Number(row.rate_limit_max) || 60,
+        requestCount: Number(row.request_count) || 0,
+        lastUsedAt: row.last_used_at,
+        expiresAt: row.expires_at,
+        revokedAt: row.revoked_at,
+        createdAt: row.created_at
+    };
+}
+
+function mapAdminUser(row) {
+    if (!row) {
+        return null;
+    }
+    return {
+        id: row.id,
+        publicId: row.public_id,
+        username: row.username,
+        displayName: row.display_name,
+        email: row.email,
+        role: row.role,
+        status: row.status,
+        robloxUserId: row.roblox_user_id,
+        createdAt: row.created_at,
+        lastLoginAt: row.last_login_at,
+        activeKeyCount: Number(row.active_key_count) || 0,
+        activeSessionCount: Number(row.active_session_count) || 0
+    };
+}
+
+function mapAdminAuditLog(row) {
+    if (!row) {
+        return null;
+    }
+    return {
+        id: row.id,
+        actorUserId: row.actor_user_id,
+        actorUsername: row.actor_username ?? null,
+        actorPublicId: row.actor_public_id ?? null,
+        targetType: row.target_type,
+        targetId: row.target_id,
+        action: row.action,
+        metadata: parseJsonColumn(row.metadata),
+        createdAt: row.created_at
+    };
+}
+
 function mapSession(row, prefix = "s_") {
     if (!row) {
         return null;
@@ -306,6 +370,258 @@ function createMysqlRepository(pool) {
                 [actorUserId]
             );
             return rows.map(mapAuditLog);
+        },
+
+        async updateUserAdmin(userId, changes, when) {
+            await pool.execute(
+                "UPDATE users SET role = ?, status = ?, updated_at = ? WHERE id = ?",
+                [
+                    changes.role,
+                    changes.status,
+                    when || new Date(),
+                    userId
+                ]
+            );
+            return repository.findUserById(userId);
+        },
+
+        async deleteAllSessionsForUser(userId) {
+            const [result] = await pool.execute(
+                "DELETE FROM sessions WHERE user_id = ?",
+                [userId]
+            );
+            return result && result.affectedRows ? result.affectedRows : 0;
+        },
+
+        async createApiKey(key) {
+            const [result] = await pool.execute(
+                `INSERT INTO user_api_keys
+                    (public_id, user_id, name, key_prefix, key_hash, scopes,
+                     rate_limit_max, request_count, last_used_at, expires_at,
+                     revoked_at, created_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                [
+                    key.publicId,
+                    key.userId,
+                    key.name,
+                    key.keyPrefix,
+                    key.keyHash,
+                    JSON.stringify(
+                        Array.isArray(key.scopes) && key.scopes.length
+                            ? key.scopes
+                            : [...DEFAULT_API_KEY_SCOPES]
+                    ),
+                    key.rateLimitMax || 60,
+                    key.requestCount || 0,
+                    key.lastUsedAt ?? null,
+                    key.expiresAt ?? null,
+                    key.revokedAt ?? null,
+                    key.createdAt || new Date()
+                ]
+            );
+            return repository.findApiKeyById(result.insertId);
+        },
+
+        async findApiKeyById(id) {
+            const [rows] = await pool.execute(
+                "SELECT * FROM user_api_keys WHERE id = ? LIMIT 1",
+                [id]
+            );
+            return mapApiKey(rows[0]);
+        },
+
+        async findApiKeyByPublicId(publicId) {
+            const [rows] = await pool.execute(
+                "SELECT * FROM user_api_keys WHERE public_id = ? LIMIT 1",
+                [publicId]
+            );
+            return mapApiKey(rows[0]);
+        },
+
+        async findApiKeyByPublicIdForUser(publicId, userId) {
+            const [rows] = await pool.execute(
+                "SELECT * FROM user_api_keys WHERE public_id = ? AND user_id = ? LIMIT 1",
+                [publicId, userId]
+            );
+            return mapApiKey(rows[0]);
+        },
+
+        async findApiKeyByHash(keyHash) {
+            const [rows] = await pool.execute(
+                "SELECT * FROM user_api_keys WHERE key_hash = ? LIMIT 1",
+                [keyHash]
+            );
+            return mapApiKey(rows[0]);
+        },
+
+        async listApiKeysByUserId(userId) {
+            const [rows] = await pool.execute(
+                `SELECT * FROM user_api_keys
+                 WHERE user_id = ?
+                 ORDER BY created_at DESC, id DESC`,
+                [userId]
+            );
+            return rows.map(mapApiKey);
+        },
+
+        async countActiveApiKeys(userId, now) {
+            const [[row]] = await pool.execute(
+                `SELECT COUNT(*) AS n FROM user_api_keys
+                 WHERE user_id = ?
+                   AND revoked_at IS NULL
+                   AND (expires_at IS NULL OR expires_at > ?)`,
+                [userId, now || new Date()]
+            );
+            return Number(row && row.n) || 0;
+        },
+
+        async revokeApiKeyForUser(publicId, userId, now) {
+            const [result] = await pool.execute(
+                `UPDATE user_api_keys
+                 SET revoked_at = ?
+                 WHERE public_id = ? AND user_id = ? AND revoked_at IS NULL`,
+                [now || new Date(), publicId, userId]
+            );
+            return Boolean(result && result.affectedRows > 0);
+        },
+
+        async revokeApiKeyByPublicId(publicId, now) {
+            const [result] = await pool.execute(
+                `UPDATE user_api_keys
+                 SET revoked_at = ?
+                 WHERE public_id = ? AND revoked_at IS NULL`,
+                [now || new Date(), publicId]
+            );
+            return Boolean(result && result.affectedRows > 0);
+        },
+
+        async recordApiKeyUsage(keyId, when) {
+            await pool.execute(
+                `UPDATE user_api_keys
+                 SET request_count = request_count + 1, last_used_at = ?
+                 WHERE id = ?`,
+                [when || new Date(), keyId]
+            );
+        },
+
+        async listAdminUsers({ q = "", role = "", status = "", limit = 20, offset = 0, now = new Date() } = {}) {
+            const where = [];
+            const params = [];
+            if (q) {
+                const like = `%${String(q).replace(/[\\%_]/g, "\\$&")}%`;
+                where.push("(u.username LIKE ? OR u.display_name LIKE ? OR u.email LIKE ? OR u.public_id LIKE ?)");
+                params.push(like, like, like, like);
+            }
+            if (role) {
+                where.push("u.role = ?");
+                params.push(role);
+            }
+            if (status) {
+                where.push("u.status = ?");
+                params.push(status);
+            }
+            const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
+            const [[countRow]] = await pool.execute(
+                `SELECT COUNT(*) AS n FROM users u ${whereSql}`,
+                params
+            );
+            const [rows] = await pool.execute(
+                `SELECT u.id, u.public_id, u.username, u.display_name, u.email, u.role,
+                        u.status, u.roblox_user_id, u.created_at, u.last_login_at,
+                        (SELECT COUNT(*) FROM user_api_keys k
+                          WHERE k.user_id = u.id AND k.revoked_at IS NULL
+                            AND (k.expires_at IS NULL OR k.expires_at > ?)) AS active_key_count,
+                        (SELECT COUNT(*) FROM sessions s
+                          WHERE s.user_id = u.id AND s.expires_at > ?) AS active_session_count
+                 FROM users u
+                 ${whereSql}
+                 ORDER BY u.created_at DESC, u.id DESC
+                 LIMIT ? OFFSET ?`,
+                [now, now, ...params, limit, offset]
+            );
+            return {
+                users: rows.map(mapAdminUser),
+                total: Number(countRow && countRow.n) || 0
+            };
+        },
+
+        async listAdminApiKeys({ q = "", status = "", limit = 20, offset = 0, now = new Date() } = {}) {
+            const where = [];
+            const params = [];
+            if (q) {
+                const like = `%${String(q).replace(/[\\%_]/g, "\\$&")}%`;
+                where.push("(k.name LIKE ? OR k.key_prefix LIKE ? OR k.public_id LIKE ? OR u.username LIKE ?)");
+                params.push(like, like, like, like);
+            }
+            if (status === "active") {
+                where.push("k.revoked_at IS NULL AND (k.expires_at IS NULL OR k.expires_at > ?)");
+                params.push(now);
+            } else if (status === "revoked") {
+                where.push("k.revoked_at IS NOT NULL");
+            } else if (status === "expired") {
+                where.push("k.revoked_at IS NULL AND k.expires_at IS NOT NULL AND k.expires_at <= ?");
+                params.push(now);
+            }
+            const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
+            const [[countRow]] = await pool.execute(
+                `SELECT COUNT(*) AS n
+                 FROM user_api_keys k
+                 JOIN users u ON u.id = k.user_id
+                 ${whereSql}`,
+                params
+            );
+            const [rows] = await pool.execute(
+                `SELECT k.*, u.username AS owner_username, u.public_id AS owner_public_id
+                 FROM user_api_keys k
+                 JOIN users u ON u.id = k.user_id
+                 ${whereSql}
+                 ORDER BY k.created_at DESC, k.id DESC
+                 LIMIT ? OFFSET ?`,
+                [...params, limit, offset]
+            );
+            return {
+                keys: rows.map((row) => ({
+                    ...mapApiKey(row),
+                    ownerUsername: row.owner_username,
+                    ownerPublicId: row.owner_public_id
+                })),
+                total: Number(countRow && countRow.n) || 0
+            };
+        },
+
+        async listAuditLogs({ action = "", limit = 20, offset = 0 } = {}) {
+            const where = [];
+            const params = [];
+            if (action) {
+                where.push("a.action = ?");
+                params.push(action);
+            }
+            const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
+            const [[countRow]] = await pool.execute(
+                `SELECT COUNT(*) AS n FROM audit_logs a ${whereSql}`,
+                params
+            );
+            const [rows] = await pool.execute(
+                `SELECT a.id, a.actor_user_id, u.username AS actor_username,
+                        u.public_id AS actor_public_id, a.target_type, a.target_id,
+                        a.action, a.metadata, a.created_at
+                 FROM audit_logs a
+                 LEFT JOIN users u ON u.id = a.actor_user_id
+                 ${whereSql}
+                 ORDER BY a.created_at DESC, a.id DESC
+                 LIMIT ? OFFSET ?`,
+                [...params, limit, offset]
+            );
+            return {
+                logs: rows.map(mapAdminAuditLog),
+                total: Number(countRow && countRow.n) || 0
+            };
+        },
+
+        async ping() {
+            const started = Date.now();
+            await pool.query("SELECT 1");
+            return { ok: true, latencyMs: Date.now() - started };
         }
     };
 
@@ -317,5 +633,9 @@ module.exports = {
     parseJsonColumn,
     mapUser,
     mapSession,
-    mapAuditLog
+    mapAuditLog,
+    mapApiKey,
+    mapAdminUser,
+    mapAdminAuditLog,
+    DEFAULT_API_KEY_SCOPES
 };

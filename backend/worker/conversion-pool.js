@@ -267,6 +267,18 @@ class ConversionPool {
         });
     }
 
+    stats() {
+        const active = this.workers.filter((record) => Boolean(record.job)).length;
+        return {
+            size: this.size,
+            workers: this.workers.length,
+            idle: this.idle.length,
+            active,
+            queued: this.pending.length,
+            closed: this.closed
+        };
+    }
+
     close() {
         if (this.closed) return;
         this.closed = true;

@@ -941,6 +941,17 @@ module.exports = function (app, options = {}) {
         message: "Download queue is full"
     });
 
+    if (app && app.locals) {
+        app.locals.aaeQueues = {
+            ...(app.locals.aaeQueues || {}),
+            downloads: () => ({
+                active: downloadLimiter.active,
+                queued: downloadLimiter.queued,
+                maxConcurrent: downloadLimiter.maxConcurrent
+            })
+        };
+    }
+
     // Downloads mutate the cache and can be expensive. HEAD requests must not
     // run the GET handler (Express would otherwise route HEAD to it).
     app.head("/api/roblox/download/:userId", (req, res) => {

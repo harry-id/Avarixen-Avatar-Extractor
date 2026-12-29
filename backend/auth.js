@@ -13,6 +13,16 @@
 const crypto = require("crypto");
 const express = require("express");
 const { getLang, t } = require("./i18n");
+const { parsePositiveNumber } = require("./config");
+const { createFixedWindowLimiter } = require("./rate-limit");
+const {
+    MAX_ACTIVE_KEYS,
+    DEFAULT_API_KEY_SCOPES,
+    DEFAULT_API_KEY_RATE_LIMIT,
+    generateApiKeyMaterial,
+    validateNewApiKeyInput,
+    toPublicApiKey
+} = require("./api-keys");
 
 const SCRYPT_N = 16384;
 const SCRYPT_R = 8;
@@ -825,15 +835,131 @@ function normalizeRobloxUserId(raw) {
     return { ok: true, value: text };
 }
 
+function createSessionMiddleware(options = {}) {
+    const {
+        repository,
+        config = {},
+        now = () => new Date(),
+        log = () => {},
+        label = "account"
+    } = options;
+
+    return async function sessionMiddleware(req, res, next) {
+        const lang = getLang(req);
+        try {
+            const cookies = parseCookies(req.headers.cookie);
+            const rawToken = cookies[config.sessionCookieName];
+            if (!rawToken) {
+                return res.status(401).json({
+                    success: false,
+                    code: "auth_required",
+                    message: t(lang, "auth.required")
+                });
+            }
+
+            const sessionId = hashSessionToken(rawToken);
+            const found = await repository.findSessionWithUser(sessionId);
+            const nowDate = now();
+
+            if (!found || !found.session || !found.user) {
+                if (found) {
+                    await repository.deleteSession(sessionId).catch(() => {});
+                }
+                clearSessionCookieOnResponse(res, config);
+                return res.status(401).json({
+                    success: false,
+                    code: "auth_required",
+                    message: t(lang, "auth.required")
+                });
+            }
+
+            const expiresAt = new Date(found.session.expiresAt).getTime();
+            if (!Number.isFinite(expiresAt) || expiresAt <= nowDate.getTime()) {
+                await repository.deleteSession(sessionId).catch(() => {});
+                clearSessionCookieOnResponse(res, config);
+                return res.status(401).json({
+                    success: false,
+                    code: "auth_required",
+                    message: t(lang, "auth.required")
+                });
+            }
+
+            if (found.user.status !== "active") {
+                await repository.deleteSession(sessionId).catch(() => {});
+                clearSessionCookieOnResponse(res, config);
+                return res.status(401).json({
+                    success: false,
+                    code: "auth_required",
+                    message: t(lang, "auth.required")
+                });
+            }
+
+            await repository.touchSession(sessionId, nowDate).catch(() => {});
+            req.auth = {
+                user: found.user,
+                session: found.session,
+                sessionId,
+                nowDate
+            };
+            return next();
+        } catch (error) {
+            log(`[${label}] session lookup failed:`, error && error.message);
+            return res.status(500).json({
+                success: false,
+                message: t(lang, "error.internal")
+            });
+        }
+    };
+}
+
 function createAccountRouter(options = {}) {
     const {
         repository,
         config = {},
         corsOrigins = [],
         production = false,
+        getClientIp,
+        clientIdentityMode = "none",
         now = () => new Date(),
         log = () => {}
     } = options;
+
+    const accountRateLimitMax = parsePositiveNumber(
+        options.accountRateLimitMax ?? config.accountRateLimitMax,
+        60
+    );
+    const accountRateLimitWindowMs = parsePositiveNumber(
+        options.accountRateLimitWindowMs ?? config.accountRateLimitWindowMs,
+        60000
+    );
+    const accountRateLimiter = createFixedWindowLimiter({
+        max: accountRateLimitMax,
+        windowMs: accountRateLimitWindowMs,
+        keyFn(req) {
+            const accountId = req.auth && req.auth.user ? req.auth.user.id : null;
+            if (accountId !== null && accountId !== undefined) {
+                return `account:${accountId}`;
+            }
+            const ip = typeof getClientIp === "function"
+                ? getClientIp(req, clientIdentityMode)
+                : req.ip;
+            return `ip:${ip || "unknown"}`;
+        },
+        skip(req) {
+            return req.method === "POST" && req.path === "/password";
+        },
+        onLimit(req) {
+            return {
+                status: 429,
+                headers: {},
+                body: {
+                    success: false,
+                    code: "account_rate_limited",
+                    message: t(getLang(req), "account.rate_limited")
+                }
+            };
+        }
+    });
 
     const router = express.Router();
 
@@ -893,72 +1019,19 @@ function createAccountRouter(options = {}) {
     });
 
     // Require a valid, active session cookie.
-    router.use(async (req, res, next) => {
-        const lang = getLang(req);
-        try {
-            const cookies = parseCookies(req.headers.cookie);
-            const rawToken = cookies[config.sessionCookieName];
-            if (!rawToken) {
-                return res.status(401).json({
-                    success: false,
-                    code: "auth_required",
-                    message: t(lang, "auth.required")
-                });
-            }
+    router.use(createSessionMiddleware({
+        repository,
+        config,
+        now,
+        log,
+        label: "account"
+    }));
 
-            const sessionId = hashSessionToken(rawToken);
-            const found = await repository.findSessionWithUser(sessionId);
-            const nowDate = now();
-
-            if (!found || !found.session || !found.user) {
-                if (found) {
-                    await repository.deleteSession(sessionId).catch(() => {});
-                }
-                clearSessionCookieOnResponse(res, config);
-                return res.status(401).json({
-                    success: false,
-                    code: "auth_required",
-                    message: t(lang, "auth.required")
-                });
-            }
-
-            const expiresAt = new Date(found.session.expiresAt).getTime();
-            if (!Number.isFinite(expiresAt) || expiresAt <= nowDate.getTime()) {
-                await repository.deleteSession(sessionId).catch(() => {});
-                clearSessionCookieOnResponse(res, config);
-                return res.status(401).json({
-                    success: false,
-                    code: "auth_required",
-                    message: t(lang, "auth.required")
-                });
-            }
-
-            if (found.user.status !== "active") {
-                await repository.deleteSession(sessionId).catch(() => {});
-                clearSessionCookieOnResponse(res, config);
-                return res.status(401).json({
-                    success: false,
-                    code: "auth_required",
-                    message: t(lang, "auth.required")
-                });
-            }
-
-            await repository.touchSession(sessionId, nowDate).catch(() => {});
-            req.auth = {
-                user: found.user,
-                session: found.session,
-                sessionId,
-                nowDate
-            };
-            return next();
-        } catch (error) {
-            log("[account] session lookup failed:", error && error.message);
-            return res.status(500).json({
-                success: false,
-                message: t(lang, "error.internal")
-            });
-        }
-    });
+    // Generous per-account limiter for normal authenticated account endpoints.
+    // Keyed by authenticated account ID (IP fallback), separate from the strict
+    // per-IP credential limiter on login/register/password-change. The password
+    // route is excluded here because the strict limiter covers it.
+    router.use(accountRateLimiter);
 
     router.patch("/profile", async (req, res) => {
         const lang = getLang(req);
@@ -1326,6 +1399,170 @@ function createAccountRouter(options = {}) {
         }
     });
 
+    router.get("/api-keys", async (req, res) => {
+        const lang = getLang(req);
+        try {
+            const keys = await repository.listApiKeysByUserId(req.auth.user.id);
+            const publicKeys = (keys || []).map(toPublicApiKey);
+            return res.json({
+                success: true,
+                keys: publicKeys,
+                apiKeys: publicKeys
+            });
+        } catch (error) {
+            log("[account] api key list failed:", error && error.message);
+            return res.status(500).json({
+                success: false,
+                message: t(lang, "error.internal")
+            });
+        }
+    });
+
+    router.post("/api-keys", async (req, res) => {
+        const lang = getLang(req);
+        const body = isPlainObject(req.body) ? req.body : {};
+        const validation = validateNewApiKeyInput(body);
+        if (!validation.ok) {
+            return res.status(400).json({
+                success: false,
+                message: t(
+                    lang,
+                    validation.error === "invalid_expiry"
+                        ? "account.api_key_invalid_expiry"
+                        : "account.api_key_invalid_name"
+                )
+            });
+        }
+
+        try {
+            const nowDate = now();
+            const activeCount = await repository.countActiveApiKeys(
+                req.auth.user.id,
+                nowDate
+            );
+            if (activeCount >= MAX_ACTIVE_KEYS) {
+                return res.status(409).json({
+                    success: false,
+                    code: "api_key_limit",
+                    message: t(lang, "account.api_key_limit")
+                });
+            }
+
+            const material = generateApiKeyMaterial();
+            const expiresAt = validation.expiresInDays
+                ? new Date(nowDate.getTime() + validation.expiresInDays * 86_400_000)
+                : null;
+            const created = await repository.createApiKey({
+                publicId: material.publicId,
+                userId: req.auth.user.id,
+                name: validation.name,
+                keyPrefix: material.keyPrefix,
+                keyHash: material.keyHash,
+                scopes: [...DEFAULT_API_KEY_SCOPES],
+                rateLimitMax: DEFAULT_API_KEY_RATE_LIMIT,
+                requestCount: 0,
+                lastUsedAt: null,
+                expiresAt,
+                revokedAt: null,
+                createdAt: nowDate
+            });
+
+            await safeAudit(repository, {
+                actorUserId: req.auth.user.id,
+                targetType: "api_key",
+                targetId: material.publicId,
+                action: "api_key_created",
+                metadata: {
+                    name: validation.name,
+                    keyPrefix: material.keyPrefix,
+                    expiresAt
+                },
+                createdAt: nowDate
+            }, log);
+
+            return res.status(201).json({
+                success: true,
+                message: t(lang, "account.api_key_created"),
+                apiKey: material.raw,
+                key: toPublicApiKey(created || {
+                    publicId: material.publicId,
+                    name: validation.name,
+                    keyPrefix: material.keyPrefix,
+                    scopes: [...DEFAULT_API_KEY_SCOPES],
+                    rateLimitMax: DEFAULT_API_KEY_RATE_LIMIT,
+                    requestCount: 0,
+                    lastUsedAt: null,
+                    expiresAt,
+                    revokedAt: null,
+                    createdAt: nowDate
+                })
+            });
+        } catch (error) {
+            log("[account] api key create failed:", error && error.message);
+            return res.status(500).json({
+                success: false,
+                message: t(lang, "error.internal")
+            });
+        }
+    });
+
+    router.delete("/api-keys/:publicId", async (req, res) => {
+        const lang = getLang(req);
+        const publicId = typeof req.params.publicId === "string"
+            ? req.params.publicId.trim()
+            : "";
+        if (!publicId) {
+            return res.status(404).json({
+                success: false,
+                message: t(lang, "account.api_key_not_found")
+            });
+        }
+
+        try {
+            const key = await repository.findApiKeyByPublicIdForUser(
+                publicId,
+                req.auth.user.id
+            );
+            if (!key) {
+                return res.status(404).json({
+                    success: false,
+                    message: t(lang, "account.api_key_not_found")
+                });
+            }
+
+            const nowDate = now();
+            if (!key.revokedAt) {
+                await repository.revokeApiKeyForUser(
+                    publicId,
+                    req.auth.user.id,
+                    nowDate
+                );
+                await safeAudit(repository, {
+                    actorUserId: req.auth.user.id,
+                    targetType: "api_key",
+                    targetId: publicId,
+                    action: "api_key_revoked",
+                    metadata: {
+                        name: key.name,
+                        keyPrefix: key.keyPrefix
+                    },
+                    createdAt: nowDate
+                }, log);
+            }
+
+            return res.json({
+                success: true,
+                message: t(lang, "account.api_key_revoked")
+            });
+        } catch (error) {
+            log("[account] api key revoke failed:", error && error.message);
+            return res.status(500).json({
+                success: false,
+                message: t(lang, "error.internal")
+            });
+        }
+    });
+
     return router;
 }
 
@@ -1398,6 +1635,7 @@ module.exports = {
     validatePrefsInput,
     sanitizeStoredPrefs,
     getSessionRef,
+    createSessionMiddleware,
     createAuthRouter,
     createAccountRouter,
     createPublicUserHandler

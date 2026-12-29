@@ -244,6 +244,8 @@ function resolveAuthConfig(env = process.env, options = {}) {
         cookieSecure: parseBoolean(env.COOKIE_SECURE, production),
         rateLimitMax: parsePositiveNumber(env.AUTH_RATE_LIMIT_MAX, 10),
         rateLimitWindowMs: parsePositiveNumber(env.AUTH_RATE_LIMIT_WINDOW_MS, 900000),
+        accountRateLimitMax: parsePositiveNumber(env.ACCOUNT_RATE_LIMIT_MAX, 60),
+        accountRateLimitWindowMs: parsePositiveNumber(env.ACCOUNT_RATE_LIMIT_WINDOW_MS, 60000),
         webauthnRpId: String(env.WEBAUTHN_RP_ID || "").trim() || "rblx.harrycore.web.id",
         webauthnOrigin: String(env.WEBAUTHN_ORIGIN || "").trim() || "https://rblx.harrycore.web.id"
     };
