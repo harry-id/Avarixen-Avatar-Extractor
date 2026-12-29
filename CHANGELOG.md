@@ -18,6 +18,10 @@ All notable changes to Avarixen Avatar Extractor are documented here.
 ## [Unreleased]
 
 ### Added
+- WebAuthn passkeys: `backend/migrations/003_passkeys_oauth.sql`, `@simplewebauthn/server` registration/authentication with one-time hashed `auth_challenges` (5-minute TTL), discoverable sign-in, passkey list/rename/remove management, last-login-method protection, and `passkey_added` / `passkey_login` / `passkey_removed` audit logs.
+- Discord OAuth2 (Authorization Code + PKCE `S256`, hashed 10-minute state) with `GET /api/auth/providers`, `/api/auth/discord/start|callback`, linked-account list/unlink, `503` when unconfigured, `oauth_linked`/`oauth_unlinked` audit logs, and account-takeover protection (never auto-links matching emails; directs users to Security → Connected Accounts).
+- Frontend passkey and Discord login buttons driven by `/api/auth/providers`, native browser WebAuthn base64url helpers, Security tab Passkeys and Connected Accounts cards, OAuth callback query-flag toasts with query stripping, and 360px mobile-safe styling.
+- Backend tests for provider discovery, passkey registration/sign-in/replay/counter/suspended/last-method guards, Discord OAuth state/signup/login/link/email-safety/unconfigured flows, and worker env exclusions; frontend unit/Playwright coverage for base64url helpers, provider-driven modal buttons, Security passkey/Discord management, OAuth error toasts, and mobile layout.
 - User API keys (`aae_live_...`, SHA-256 hash-only storage) with `backend/migrations/002_api_keys.sql`, account create/list/revoke endpoints, per-key rate limits, best-effort usage counters, and optional `Authorization: Bearer` / `X-API-Key` auth across all `/api/roblox/*` routes (including `/api/roblox/profile/:userId`). Valid keys bypass `BLOCK_CF_WORKERS` but never `BLOCKED_IPS`.
 - Admin API (`/api/admin/users`, `PATCH /api/admin/users/:publicId`, session revocation, global API keys, audit logs, and live system health) gated by session + `role === 'admin'` + Origin CSRF guard, plus `npm run admin:promote -- <username>` CLI bootstrap with audit logging.
 - `/u/:username` API Keys tab (create key with copy-once reveal, list prefixes/usage/status, revoke) and Admin panel (Users, API Keys, Audit Log, System Health) with sidebar Admin navigation visible only to admins and a clean unauthorized state for direct `/admin` navigation by non-admins.
@@ -29,9 +33,9 @@ All notable changes to Avarixen Avatar Extractor are documented here.
 - Optional `DB_AUTO_MIGRATE` startup migrations (default `false`).
 
 ### Changed
-- `backend/db/repository.js` adds defensive `parseJsonColumn()` normalization for `prefs_json`/`metadata`/`scopes` (parsed objects or raw JSON strings), plus new profile/password/session/prefs/API-key/admin repository methods.
+- `backend/db/repository.js` adds defensive `parseJsonColumn()` normalization for `prefs_json`/`metadata`/`scopes`/`transports`/`payload_json` (parsed objects or raw JSON strings), plus new profile/password/session/prefs/API-key/admin/passkey/OAuth/challenge repository methods.
 - `backend/db/migrate.js` resolves migrations relative to `__dirname` (supports nested and flattened layouts).
-- Bumped active version strings to `1.4.0-beta.3`; documented account, API key, and Admin endpoints in `docs/API.md`.
+- Bumped active version strings to `1.4.0-beta.4`; documented account, passkey, Discord OAuth, API key, and Admin endpoints in `docs/API.md`.
 
 ### Fixed
 - Live MySQL test cleanup hook ordering (`Pool is closed.`): row/audit cleanup and `pool.end()` now run in a single `t.after()` with `try/finally`; migration assertions tolerate empty or pre-migrated databases without dropping tables.

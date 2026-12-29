@@ -79,7 +79,7 @@ Service info.
 
 **200**
 ```json
-{ "status": "online", "name": "Avarixen Avatar Extractor", "version": "1.4.0-beta.3" }
+{ "status": "online", "name": "Avarixen Avatar Extractor", "version": "1.4.0-beta.4" }
 ```
 
 ---
@@ -89,7 +89,7 @@ Lightweight health probe.
 
 **200**
 ```json
-{ "status": "online", "version": "1.4.0-beta.3" }
+{ "status": "online", "version": "1.4.0-beta.4" }
 ```
 
 ---
@@ -105,6 +105,11 @@ Accounts are optional: when `AUTH_ENABLED=false` or MySQL (`DB_*`) is not config
 | `POST` | `/api/auth/login` | Sign in with `identifier` (username or email) + `password`. Generic `401` on failure; `403` for suspended accounts. |
 | `POST` | `/api/auth/logout` | Delete current session row and clear cookie. |
 | `GET` | `/api/auth/me` | Returns `{ authenticated: true, user }` or `{ authenticated: false, user: null }` (`200`, no console-spamming `401`). |
+| `GET` | `/api/auth/providers` | Provider discovery: `{ authEnabled, passkeys, discord }` so the frontend hides unconfigured login options. |
+| `POST` | `/api/auth/passkey/options` | Discoverable/usernameless passkey sign-in options (optional `identifier` narrows `allowCredentials`). Stores a one-time 5-minute `webauthn_auth` challenge. Strict auth limiter. |
+| `POST` | `/api/auth/passkey/verify` | Verify passkey assertion + signature counter, update `counter`/`last_used_at`, set session cookie, audit `passkey_login`. `403` for suspended accounts. Strict auth limiter. |
+| `GET` | `/api/auth/discord/start` | Start Discord OAuth2 (`?mode=login|link`, PKCE `S256`, hashed one-time state). `mode=link` requires an active session; `503` when Discord env is unset. |
+| `GET` | `/api/auth/discord/callback` | Validate/consume OAuth state, exchange code with timeout, fetch `/users/@me`, sign in or link, set session cookie, redirect to the frontend. Never auto-links matching emails; returns `?oauth_error=discord_email_in_use`. |
 | `GET` | `/api/users/:username` | Public profile: `publicId`, `username`, `displayName`, `bio`, `robloxUserId`, `createdAt`, `role` only. |
 
 ### Account endpoints (session required)
@@ -120,6 +125,28 @@ Accounts are optional: when `AUTH_ENABLED=false` or MySQL (`DB_*`) is not config
 | `GET` | `/api/account/api-keys` | List the caller's API keys (`publicId`, `name`, `keyPrefix`, `scopes`, `rateLimitMax`, `requestCount`, `lastUsedAt`, `expiresAt`, `revokedAt`, `createdAt`). Never returns `keyHash`. |
 | `POST` | `/api/account/api-keys` | Create an API key (`name` 1–64 chars, optional `expiresInDays` 1–365). Returns the raw `apiKey` (`aae_live_...`) once with `201`; max 10 active keys per user (`409`). Audit-logged as `api_key_created`. |
 | `DELETE` | `/api/account/api-keys/:publicId` | Revoke one key owned by the caller (`404` for unknown/cross-user). Audit-logged as `api_key_revoked`. |
+| `POST` | `/api/account/passkeys/options` | Generate passkey registration options (`userID` = opaque `public_id` bytes, excludes existing credentials). Stores a one-time 5-minute `webauthn_reg` challenge. |
+| `POST` | `/api/account/passkeys/verify` | Consume/delete registration challenge, verify attestation against `WEBAUTHN_RP_ID` + `WEBAUTHN_ORIGIN`, store credential + optional label (1–64 chars), audit `passkey_added`. |
+| `GET` | `/api/account/passkeys` | List caller's passkeys (`publicId`, `label`, `deviceType`, `backedUp`, `transports`, `lastUsedAt`, `createdAt`). Never returns `public_key` or `credential_id`. |
+| `PATCH` | `/api/account/passkeys/:publicId` | Rename a caller-owned passkey label (1–64 chars; cross-user `404`). |
+| `DELETE` | `/api/account/passkeys/:publicId` | Remove a caller-owned passkey. Blocked with `409` if it is the caller's last login method. Audit `passkey_removed`. |
+| `GET` | `/api/account/oauth` | List linked OAuth providers (`provider`, `providerUsername`, `createdAt`). |
+| `DELETE` | `/api/account/oauth/:provider` | Unlink a provider; blocked with `409` if it is the caller's last login method. Audit `oauth_unlinked`. |
+
+### Passkeys (WebAuthn) & Discord OAuth2
+
+Passkeys use `@simplewebauthn/server` on the backend and native `navigator.credentials.create` / `.get` in the browser (no external scripts or CSP loosening). Challenges are stored hashed in `auth_challenges` (`backend/migrations/003_passkeys_oauth.sql`) and deleted atomically on verification.
+
+Environment variables:
+| Variable | Default | Description |
+|---|---|---|
+| `WEBAUTHN_ENABLED` | `true` when `AUTH_ENABLED=true` and RP ID/Origin set | Enable passkey registration and sign-in. |
+| `WEBAUTHN_RP_NAME` | `Avarixen Avatar Extractor` | Relying-party display name. |
+| `WEBAUTHN_RP_ID` | `rblx.harrycore.web.id` | Relying-party domain. |
+| `WEBAUTHN_ORIGIN` | `https://rblx.harrycore.web.id` | Expected origin (also used as OAuth frontend redirect origin). |
+| `DISCORD_CLIENT_ID` / `DISCORD_CLIENT_SECRET` / `DISCORD_REDIRECT_URI` | empty | Discord OAuth2 app credentials. All three are required; `/api/auth/discord*` returns `503` when unset. |
+
+Discord login never auto-links an unrecognized Discord identity to an existing account by matching email; users must sign in and link from Security → Connected Accounts. New Discord-only accounts are created with `password_hash = NULL` and `email_verified_at` set only when Discord reports `verified: true`. All `WEBAUTHN_*`, `DISCORD_*`, `DB_*`, and `SESSION_*` variables are excluded from the conversion worker environment allowlist.
 
 ### Example — profile and preferences
 ```bash
