@@ -73,6 +73,27 @@ test("API key and Admin strings are localized in English and Indonesian", () => 
     setLang("en");
 });
 
+test("Passkey and Discord OAuth strings are localized in English and Indonesian", () => {
+    setLang("en");
+    assert.equal(t("authPasskeySignIn"), "Sign in with Passkey");
+    assert.equal(t("authDiscordContinue"), "Continue with Discord");
+    assert.equal(t("accountPasskeysTitle"), "Passkeys");
+    assert.equal(t("accountOauthTitle"), "Connected Accounts");
+    assert.match(t("oauthErrorDiscordEmailInUse"), /Security → Connected Accounts/);
+    setLang("id");
+    for (const key of [
+        "authPasskeySignIn",
+        "authDiscordContinue",
+        "accountPasskeysTitle",
+        "accountOauthTitle",
+        "oauthErrorDiscordEmailInUse",
+        "oauthErrorInvalidState"
+    ]) {
+        assert.notEqual(t(key), key, `expected Indonesian translation for ${key}`);
+    }
+    setLang("en");
+});
+
 test("missing translation keys fall back to the key itself", () => {
     assert.equal(t("definitelyMissingKey"), "definitelyMissingKey");
 });

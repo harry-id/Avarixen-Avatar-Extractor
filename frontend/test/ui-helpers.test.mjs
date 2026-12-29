@@ -33,6 +33,14 @@ import {
     formatUptimeCompact,
     apiKeyDisplayStatus,
     formatAuditMetadata,
+    base64urlToBytes,
+    bytesToBase64url,
+    fromBase64url,
+    toBase64url,
+    normalizeWebAuthnCreationOptions,
+    normalizeWebAuthnRequestOptions,
+    serializeRegistrationCredential,
+    serializeAuthenticationCredential,
     escapeHTML,
     explorerNode,
     disposeMaterial,
@@ -362,6 +370,78 @@ test("group filtering matches group and role names case-insensitively", () => {
     assert.deepEqual(filterGroups(groups, "MODERATOR").map((g) => g.id), [2]);
     assert.equal(filterGroups(groups, "nope").length, 0);
     assert.deepEqual(filterGroups(null, "x"), []);
+});
+
+test("base64url helpers round-trip bytes and avoid URL-unsafe characters", () => {
+    assert.equal(bytesToBase64url(base64urlToBytes("aGVsbG8")), "aGVsbG8");
+    assert.deepEqual([...base64urlToBytes("aGVsbG8")], [...new TextEncoder().encode("hello")]);
+    assert.equal(bytesToBase64url(new Uint8Array([251, 255])), "-_8");
+    assert.equal(bytesToBase64url(new Uint8Array([251, 255])).includes("+"), false);
+    assert.equal(bytesToBase64url(new Uint8Array([251, 255])).includes("/"), false);
+    assert.equal(bytesToBase64url(new Uint8Array([251, 255])).includes("="), false);
+    const sample = Uint8Array.from([0, 1, 2, 127, 128, 254, 255]);
+    assert.deepEqual([...base64urlToBytes(bytesToBase64url(sample))], [...sample]);
+    assert.equal(fromBase64url, base64urlToBytes);
+    assert.equal(toBase64url, bytesToBase64url);
+    assert.equal(bytesToBase64url(""), "");
+    assert.deepEqual([...base64urlToBytes("")], []);
+});
+
+test("WebAuthn option normalization and credential serialization use base64url", () => {
+    const creation = normalizeWebAuthnCreationOptions({
+        challenge: "AQID",
+        user: { id: "BAUG", name: "demo", displayName: "Demo" },
+        excludeCredentials: [{ id: "BwgJ", transports: ["internal"] }],
+        pubKeyCredParams: [{ alg: -7, type: "public-key" }]
+    });
+    assert.deepEqual([...creation.challenge], [1, 2, 3]);
+    assert.deepEqual([...creation.user.id], [4, 5, 6]);
+    assert.deepEqual([...creation.excludeCredentials[0].id], [7, 8, 9]);
+    assert.deepEqual(creation.excludeCredentials[0].transports, ["internal"]);
+
+    const request = normalizeWebAuthnRequestOptions({
+        challenge: "AQID",
+        allowCredentials: [{ id: "BwgJ" }]
+    });
+    assert.deepEqual([...request.challenge], [1, 2, 3]);
+    assert.deepEqual([...request.allowCredentials[0].id], [7, 8, 9]);
+
+    const registration = serializeRegistrationCredential({
+        id: "cred-1",
+        rawId: Uint8Array.from([1, 2, 3]).buffer,
+        type: "public-key",
+        authenticatorAttachment: "platform",
+        getClientExtensionResults: () => ({ credProps: { rk: true } }),
+        response: {
+            clientDataJSON: Uint8Array.from([4, 5]),
+            attestationObject: Uint8Array.from([6, 7]),
+            getTransports: () => ["internal"]
+        }
+    });
+    assert.equal(registration.id, "cred-1");
+    assert.equal(registration.rawId, "AQID");
+    assert.equal(registration.authenticatorAttachment, "platform");
+    assert.equal(registration.response.clientDataJSON, "BAU");
+    assert.equal(registration.response.attestationObject, "Bgc");
+    assert.deepEqual(registration.response.transports, ["internal"]);
+    assert.deepEqual(registration.clientExtensionResults, { credProps: { rk: true } });
+
+    const assertion = serializeAuthenticationCredential({
+        id: "cred-1",
+        rawId: Uint8Array.from([1, 2, 3]),
+        type: "public-key",
+        getClientExtensionResults: () => ({}),
+        response: {
+            clientDataJSON: Uint8Array.from([8]),
+            authenticatorData: Uint8Array.from([9, 10]),
+            signature: Uint8Array.from([11, 12]),
+            userHandle: Uint8Array.from([13])
+        }
+    });
+    assert.equal(assertion.response.clientDataJSON, "CA");
+    assert.equal(assertion.response.authenticatorData, "CQo");
+    assert.equal(assertion.response.signature, "Cww");
+    assert.equal(assertion.response.userHandle, "DQ");
 });
 
 test("API key status and admin display helpers format safely", () => {

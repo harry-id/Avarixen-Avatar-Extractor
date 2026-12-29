@@ -597,6 +597,18 @@ async function installMockApi(page, {
             body: JSON.stringify({ success: true, authenticated: false, user: null })
         });
     });
+    await page.route("**/api/auth/providers", async (route) => {
+        await route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+                success: true,
+                authEnabled: false,
+                passkeys: false,
+                discord: false
+            })
+        });
+    });
     await page.route("**/api/roblox/user", async (route) => {
         let username = "";
         try {
@@ -1797,15 +1809,38 @@ test.describe("batch 6 regressions", () => {
 
 // ---- v1.4.0-beta.1: account panel route, guest exporter, mocked auth flows ----
 
-function installAuthMocks(page, { users = [], session = { user: null } } = {}) {
+function installAuthMocks(page, {
+    users = [],
+    session = { user: null },
+    providers = { passkeys: true, discord: true }
+} = {}) {
     const accounts = users.map((entry) => ({ ...entry }));
     const prefsByUser = new Map(
         accounts.map((entry) => [entry.username.toLowerCase(), { ...(entry.prefs || {}) }])
     );
     const sessionsByUser = new Map();
+    const passkeysByUser = new Map(
+        accounts.map((entry) => [
+            entry.username.toLowerCase(),
+            (entry.passkeys || []).map((passkey) => ({ ...passkey }))
+        ])
+    );
+    const oauthByUser = new Map(
+        accounts.map((entry) => [
+            entry.username.toLowerCase(),
+            (entry.oauth || []).map((account) => ({ ...account }))
+        ])
+    );
     const prefsPuts = [];
     const profilePatches = [];
     const passwordPosts = [];
+    const passkeyOptionsPosts = [];
+    const passkeyVerifyPosts = [];
+    const passkeyAdds = [];
+    const passkeyRenames = [];
+    const passkeyRemoves = [];
+    const oauthUnlinks = [];
+    let nextPasskeyIndex = 1;
 
     const defaultSessions = () => [
         {
@@ -1872,7 +1907,259 @@ function installAuthMocks(page, { users = [], session = { user: null } } = {}) {
         email: account.email || null,
         emailVerifiedAt: null,
         status: account.status || "active",
-        lastLoginAt: account.lastLoginAt || null
+        lastLoginAt: account.lastLoginAt || null,
+        hasPassword: account.hasPassword !== false
+    });
+
+    const passkeysFor = (account) => {
+        const key = account.username.toLowerCase();
+        if (!passkeysByUser.has(key)) passkeysByUser.set(key, []);
+        return passkeysByUser.get(key);
+    };
+    const oauthFor = (account) => {
+        const key = account.username.toLowerCase();
+        if (!oauthByUser.has(key)) oauthByUser.set(key, []);
+        return oauthByUser.get(key);
+    };
+
+    page.route("**/api/auth/providers", async (route) => {
+        await route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+                success: true,
+                authEnabled: true,
+                passkeys: Boolean(providers.passkeys),
+                discord: Boolean(providers.discord)
+            })
+        });
+    });
+
+    page.route("**/api/auth/passkey/options", async (route) => {
+        const body = route.request().postDataJSON() || {};
+        passkeyOptionsPosts.push(body);
+        await route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+                success: true,
+                options: {
+                    challenge: "YXV0aENoYWxsZW5nZQ",
+                    rpId: "rblx.harrycore.web.id",
+                    ...(body.identifier ? { allowCredentials: [{ id: "Y3JlZC1kZW1v" }] } : {})
+                }
+            })
+        });
+    });
+
+    page.route("**/api/auth/passkey/verify", async (route) => {
+        const body = route.request().postDataJSON() || {};
+        passkeyVerifyPosts.push(body);
+        const account = accounts.find((entry) => passkeysFor(entry).length > 0) || accounts[0];
+        if (!account) {
+            await route.fulfill({
+                status: 401,
+                contentType: "application/json",
+                body: JSON.stringify({ success: false, message: "Passkey verification failed." })
+            });
+            return;
+        }
+        session.user = selfUser(account);
+        ensureSessions(account);
+        await route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+                success: true,
+                message: "Signed in with passkey.",
+                user: session.user
+            })
+        });
+    });
+
+    page.route(/\/api\/account\/passkeys(?:\/[^?]*)?(?:\?.*)?$/, async (route) => {
+        if (!session.user) {
+            await route.fulfill({
+                status: 401,
+                contentType: "application/json",
+                body: JSON.stringify({ success: false, message: "You must be signed in." })
+            });
+            return;
+        }
+        const request = route.request();
+        const url = new URL(request.url());
+        const account = findAccount(session.user.username);
+        const passkeys = passkeysFor(account);
+
+        if (request.method() === "GET" && url.pathname === "/api/account/passkeys") {
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({ success: true, passkeys })
+            });
+            return;
+        }
+        if (request.method() === "POST" && url.pathname === "/api/account/passkeys/options") {
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({
+                    success: true,
+                    options: {
+                        challenge: "regChallenge",
+                        rp: { name: "Avarixen Avatar Extractor", id: "rblx.harrycore.web.id" },
+                        user: {
+                            id: "dXNlcg",
+                            name: account.username,
+                            displayName: account.displayName || account.username
+                        },
+                        pubKeyCredParams: [{ alg: -7, type: "public-key" }],
+                        excludeCredentials: passkeys.map((passkey) => ({ id: passkey.publicId }))
+                    }
+                })
+            });
+            return;
+        }
+        if (request.method() === "POST" && url.pathname === "/api/account/passkeys/verify") {
+            const body = request.postDataJSON() || {};
+            const passkey = {
+                publicId: `pkpub${String(nextPasskeyIndex).padStart(8, "0")}`,
+                label: typeof body.label === "string" ? body.label.trim() : "",
+                deviceType: "multiDevice",
+                backedUp: true,
+                transports: ["internal"],
+                lastUsedAt: null,
+                createdAt: new Date().toISOString()
+            };
+            nextPasskeyIndex += 1;
+            passkeys.unshift(passkey);
+            passkeyAdds.push({ label: body.label || "", passkey });
+            await route.fulfill({
+                status: 201,
+                contentType: "application/json",
+                body: JSON.stringify({
+                    success: true,
+                    message: "Passkey added.",
+                    passkey
+                })
+            });
+            return;
+        }
+        if (request.method() === "PATCH" && url.pathname.startsWith("/api/account/passkeys/")) {
+            const publicId = decodeURIComponent(url.pathname.split("/").pop());
+            const passkey = passkeys.find((entry) => entry.publicId === publicId);
+            if (!passkey) {
+                await route.fulfill({
+                    status: 404,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, message: "Passkey not found." })
+                });
+                return;
+            }
+            const body = request.postDataJSON() || {};
+            passkey.label = String(body.label || "").trim();
+            passkeyRenames.push({ publicId, label: passkey.label });
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({
+                    success: true,
+                    message: "Passkey label updated.",
+                    passkey
+                })
+            });
+            return;
+        }
+        if (request.method() === "DELETE" && url.pathname.startsWith("/api/account/passkeys/")) {
+            const publicId = decodeURIComponent(url.pathname.split("/").pop());
+            const index = passkeys.findIndex((entry) => entry.publicId === publicId);
+            if (index === -1) {
+                await route.fulfill({
+                    status: 404,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, message: "Passkey not found." })
+                });
+                return;
+            }
+            if (account.hasPassword === false && passkeys.length <= 1 && oauthFor(account).length === 0) {
+                await route.fulfill({
+                    status: 409,
+                    contentType: "application/json",
+                    body: JSON.stringify({
+                        success: false,
+                        code: "last_login_method",
+                        message: "You cannot remove your last login method."
+                    })
+                });
+                return;
+            }
+            passkeys.splice(index, 1);
+            passkeyRemoves.push(publicId);
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({ success: true, message: "Passkey removed." })
+            });
+            return;
+        }
+        await route.fulfill({ status: 404, body: "" });
+    });
+
+    page.route(/\/api\/account\/oauth(?:\/[^?]*)?(?:\?.*)?$/, async (route) => {
+        if (!session.user) {
+            await route.fulfill({
+                status: 401,
+                contentType: "application/json",
+                body: JSON.stringify({ success: false, message: "You must be signed in." })
+            });
+            return;
+        }
+        const request = route.request();
+        const url = new URL(request.url());
+        const account = findAccount(session.user.username);
+        const linked = oauthFor(account);
+
+        if (request.method() === "GET" && url.pathname === "/api/account/oauth") {
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({ success: true, accounts: linked, providers: linked })
+            });
+            return;
+        }
+        if (request.method() === "DELETE" && url.pathname.startsWith("/api/account/oauth/")) {
+            const provider = decodeURIComponent(url.pathname.split("/").pop());
+            const index = linked.findIndex((entry) => entry.provider === provider);
+            if (index === -1) {
+                await route.fulfill({
+                    status: 404,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, message: "OAuth account not found." })
+                });
+                return;
+            }
+            if (account.hasPassword === false && passkeysFor(account).length === 0 && linked.length <= 1) {
+                await route.fulfill({
+                    status: 409,
+                    contentType: "application/json",
+                    body: JSON.stringify({
+                        success: false,
+                        code: "last_login_method",
+                        message: "You cannot unlink your last login method."
+                    })
+                });
+                return;
+            }
+            linked.splice(index, 1);
+            oauthUnlinks.push(provider);
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({ success: true, message: "Discord account unlinked." })
+            });
+            return;
+        }
+        await route.fulfill({ status: 404, body: "" });
     });
 
     page.route("**/api/health", async (route) => {
@@ -2590,7 +2877,15 @@ function installAuthMocks(page, { users = [], session = { user: null } } = {}) {
         profilePatches,
         passwordPosts,
         apiKeysByUser,
-        adminAuditLogs
+        adminAuditLogs,
+        passkeysByUser,
+        oauthByUser,
+        passkeyOptionsPosts,
+        passkeyVerifyPosts,
+        passkeyAdds,
+        passkeyRenames,
+        passkeyRemoves,
+        oauthUnlinks
     };
 }
 
@@ -4416,6 +4711,527 @@ test.describe("v1.4.0-beta.3 API keys and Admin", () => {
                     }, theme);
                     await assertNoOverflow(`admin ${tab} ${theme}`);
                 }
+            }
+
+            await page.waitForTimeout(300);
+            expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
+            expect(consoleErrors).toEqual([]);
+        }, 60000);
+    });
+});
+
+// ---- v1.4.0-beta.4: Passkeys and Discord OAuth ----
+
+test.describe("v1.4.0-beta.4 passkeys and Discord OAuth", () => {
+    async function signInWithModal(page, identifier, password) {
+        await page.locator("#openAuthModalBtn").click();
+        await expect(page.locator("#authModal")).toBeVisible();
+        await page.locator("#authIdentifier").fill(identifier);
+        await page.locator("#authPassword").fill(password);
+        await page.locator("#authSubmit").click();
+        await expect(page.locator("#authModal")).toBeHidden();
+        await expect(page.locator("#sidebarAccountUser")).toBeVisible();
+    }
+
+    async function installWebAuthnStub(page) {
+        await page.addInitScript(() => {
+            const bytes = (...values) => Uint8Array.from(values);
+            const bufferOf = (array) => array.buffer.slice(
+                array.byteOffset,
+                array.byteOffset + array.byteLength
+            );
+            window.__webauthnCalls = [];
+            if (typeof window.PublicKeyCredential === "undefined") {
+                window.PublicKeyCredential = function PublicKeyCredential() {};
+            }
+            Object.defineProperty(navigator, "credentials", {
+                configurable: true,
+                value: {
+                    async create(options) {
+                        window.__webauthnCalls.push({ type: "create", options });
+                        return {
+                            id: "cred-demo",
+                            rawId: bufferOf(bytes(1, 2, 3)),
+                            type: "public-key",
+                            authenticatorAttachment: "platform",
+                            getClientExtensionResults: () => ({ credProps: { rk: true } }),
+                            response: {
+                                clientDataJSON: bufferOf(bytes(4, 5)),
+                                attestationObject: bufferOf(bytes(6, 7)),
+                                getTransports: () => ["internal"]
+                            }
+                        };
+                    },
+                    async get(options) {
+                        window.__webauthnCalls.push({ type: "get", options });
+                        return {
+                            id: "cred-demo",
+                            rawId: bufferOf(bytes(1, 2, 3)),
+                            type: "public-key",
+                            authenticatorAttachment: "platform",
+                            getClientExtensionResults: () => ({}),
+                            response: {
+                                clientDataJSON: bufferOf(bytes(8, 9)),
+                                authenticatorData: bufferOf(bytes(10, 11)),
+                                signature: bufferOf(bytes(12, 13)),
+                                userHandle: bufferOf(bytes(14))
+                            }
+                        };
+                    }
+                }
+            });
+        });
+    }
+
+    test("provider-driven auth modal buttons and passkey sign-in flow", async ({ page }) => {
+        await trackCspViolations(page);
+        await installWebAuthnStub(page);
+        const consoleErrors = [];
+        page.on("console", (msg) => {
+            if (msg.type() === "error" && !isApiError(msg.text())) {
+                consoleErrors.push(msg.text());
+            }
+        });
+        page.on("pageerror", (err) => consoleErrors.push(err.message));
+
+        const mocks = installAuthMocks(page, {
+            users: [{
+                publicId: "pubdemo000000000",
+                username: "demo",
+                displayName: "Demo User",
+                email: "demo@example.com",
+                password: "demo-password",
+                role: "user",
+                passkeys: [{
+                    publicId: "pkseed0000000001",
+                    label: "Existing key",
+                    deviceType: "multiDevice",
+                    backedUp: true,
+                    transports: ["internal"],
+                    lastUsedAt: null,
+                    createdAt: "2026-01-01T00:00:00.000Z"
+                }]
+            }],
+            providers: { passkeys: true, discord: true }
+        });
+
+        await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        await dismissChangelog(page);
+        await page.locator("#openAuthModalBtn").click();
+        await expect(page.locator("#authModal")).toBeVisible();
+        await expect(page.locator("#passkeySignInBtn")).toBeVisible();
+        await expect(page.locator("#discordLoginBtn")).toBeVisible();
+        await expect(page.locator("#discordLoginBtn")).toHaveAttribute(
+            "href",
+            /\/api\/auth\/discord\/start\?mode=login$/
+        );
+
+        // Identifier entered is forwarded to passkey options, then native get() is called.
+        await page.locator("#authIdentifier").fill("demo");
+        await page.locator("#passkeySignInBtn").click();
+        await expect(page.locator("#authModal")).toBeHidden();
+        await expect(page.locator("#sidebarAccountHandle")).toHaveText("@demo");
+        await expect(page.locator("#toasts .toast").last()).toContainText("Signed in with passkey.");
+        expect(mocks.passkeyOptionsPosts.length).toBe(1);
+        expect(mocks.passkeyOptionsPosts[0]).toEqual({ identifier: "demo" });
+        expect(mocks.passkeyVerifyPosts.length).toBe(1);
+        expect(mocks.passkeyVerifyPosts[0].response.id).toBe("cred-demo");
+        expect(mocks.passkeyVerifyPosts[0].response.rawId).toBe("AQID");
+        expect(mocks.passkeyVerifyPosts[0].response.response.clientDataJSON).toBe("CAk");
+        expect(mocks.passkeyVerifyPosts[0].response.response.signature).toBe("DA0");
+        expect(mocks.passkeyVerifyPosts[0].response.response.userHandle).toBe("Dg");
+        const webauthnCall = await page.evaluate(() => ({
+            type: window.__webauthnCalls[0].type,
+            challengeLength: window.__webauthnCalls[0].options.publicKey.challenge.byteLength,
+            allowIdLength: window.__webauthnCalls[0].options.publicKey.allowCredentials[0].id.byteLength
+        }));
+        expect(webauthnCall.type).toBe("get");
+        expect(webauthnCall.challengeLength).toBeGreaterThan(0);
+        expect(webauthnCall.allowIdLength).toBeGreaterThan(0);
+
+        await page.waitForTimeout(300);
+        expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
+        expect(consoleErrors).toEqual([]);
+    }, 45000);
+
+    test("modal hides provider buttons when unconfigured or PublicKeyCredential is unavailable", async ({ page }) => {
+        await trackCspViolations(page);
+        const consoleErrors = [];
+        page.on("console", (msg) => {
+            if (msg.type() === "error" && !isApiError(msg.text())) {
+                consoleErrors.push(msg.text());
+            }
+        });
+        page.on("pageerror", (err) => consoleErrors.push(err.message));
+
+        installAuthMocks(page, {
+            users: [{
+                publicId: "pubdemo000000000",
+                username: "demo",
+                displayName: "Demo User",
+                email: "demo@example.com",
+                password: "demo-password",
+                role: "user"
+            }],
+            providers: { passkeys: false, discord: false }
+        });
+        await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        await dismissChangelog(page);
+        await page.locator("#openAuthModalBtn").click();
+        await expect(page.locator("#authProviders")).toBeHidden();
+        await expect(page.locator("#passkeySignInBtn")).toBeHidden();
+        await expect(page.locator("#discordLoginBtn")).toBeHidden();
+        await page.locator("#authModalClose").click();
+
+        // Unsupported browser: passkey button hidden with graceful hint.
+        await page.addInitScript(() => {
+            Object.defineProperty(window, "PublicKeyCredential", {
+                configurable: true,
+                value: undefined
+            });
+            Object.defineProperty(navigator, "credentials", {
+                configurable: true,
+                value: undefined
+            });
+        });
+        await page.unrouteAll();
+        installAuthMocks(page, {
+            users: [{
+                publicId: "pubdemo000000000",
+                username: "demo",
+                displayName: "Demo User",
+                email: "demo@example.com",
+                password: "demo-password",
+                role: "user"
+            }],
+            providers: { passkeys: true, discord: true }
+        });
+        await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        await dismissChangelog(page);
+        await page.locator("#openAuthModalBtn").click();
+        await expect(page.locator("#authPasskeyHint")).toBeVisible();
+        await expect(page.locator("#authPasskeyHint")).toContainText("Passkeys are not supported in this browser.");
+        await expect(page.locator("#passkeySignInBtn")).toBeHidden();
+        await expect(page.locator("#discordLoginBtn")).toBeVisible();
+
+        await page.waitForTimeout(300);
+        expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
+        expect(consoleErrors).toEqual([]);
+    }, 45000);
+
+    test("Security tab: passkeys add, rename, remove and last-login disable", async ({ page }) => {
+        await trackCspViolations(page);
+        await installWebAuthnStub(page);
+        const consoleErrors = [];
+        page.on("console", (msg) => {
+            if (msg.type() === "error" && !isApiError(msg.text())) {
+                consoleErrors.push(msg.text());
+            }
+        });
+        page.on("pageerror", (err) => consoleErrors.push(err.message));
+
+        const mocks = installAuthMocks(page, {
+            users: [{
+                publicId: "pubdemo000000000",
+                username: "demo",
+                displayName: "Demo User",
+                email: "demo@example.com",
+                password: "demo-password",
+                role: "user"
+            }],
+            providers: { passkeys: true, discord: true }
+        });
+
+        await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        await dismissChangelog(page);
+        await signInWithModal(page, "demo", "demo-password");
+        await page.locator("#sidebarAccountLink").click();
+        await expect(page.locator("#accountPanel")).toContainText("This is your account");
+        await page.locator('[data-account-tab="security"]').click();
+
+        await expect(page.locator(".account-passkeys")).toBeVisible();
+        await expect(page.locator(".account-passkeys")).toContainText("No passkeys yet.");
+        await expect(page.locator("#accountOauthList")).toContainText("Not linked");
+
+        // Add with optional label.
+        await page.locator("#accountPasskeyLabel").fill("My Laptop");
+        await page.locator("#accountPasskeyAdd").click();
+        await expect(page.locator(".passkey-item")).toHaveCount(1);
+        await expect(page.locator(".passkey-item")).toContainText("My Laptop");
+        await expect(page.locator(".passkey-item")).toContainText("Synced passkey");
+        expect(mocks.passkeyAdds.length).toBe(1);
+        expect(mocks.passkeyAdds[0].label).toBe("My Laptop");
+        expect(mocks.passkeyAdds[0].passkey.publicKey).toBeUndefined();
+        const createCall = await page.evaluate(() => window.__webauthnCalls.find((call) => call.type === "create"));
+        expect(createCall).toBeTruthy();
+        expect(createCall.options.publicKey.user.id).toBeTruthy();
+        const addVerifyPost = mocks.passkeyAdds[0];
+        expect(addVerifyPost.label).toBe("My Laptop");
+
+        // Rename inline.
+        const renameInput = page.locator(".passkey-item [data-passkey-label-input]");
+        await renameInput.fill("Work Laptop");
+        await page.locator(".passkey-rename-form button[type=submit]").click();
+        await expect(page.locator(".passkey-item")).toContainText("Work Laptop");
+        expect(mocks.passkeyRenames.length).toBe(1);
+        expect(mocks.passkeyRenames[0].label).toBe("Work Laptop");
+
+        // Remove (user has a password, so removal is allowed).
+        await expect(page.locator("[data-passkey-remove]")).toBeEnabled();
+        await page.locator("[data-passkey-remove]").click();
+        await expect(page.locator(".passkey-item")).toHaveCount(0);
+        await expect(page.locator(".account-passkeys")).toContainText("No passkeys yet.");
+        expect(mocks.passkeyRemoves.length).toBe(1);
+
+        // Last-login-method user: removal and unlink disabled.
+        await page.locator("#sidebarSignOutBtn").click();
+        await page.locator("#openAuthModalBtn").click();
+        await page.unrouteAll();
+        installAuthMocks(page, {
+            users: [{
+                publicId: "pubpassonly00000",
+                username: "passonly",
+                displayName: "Pass Only",
+                email: "passonly@example.com",
+                password: "passonly-password",
+                role: "user",
+                hasPassword: false,
+                passkeys: [{
+                    publicId: "pklast0000000001",
+                    label: "Only Key",
+                    deviceType: "singleDevice",
+                    backedUp: false,
+                    transports: ["internal"],
+                    lastUsedAt: null,
+                    createdAt: "2026-01-01T00:00:00.000Z"
+                }]
+            }],
+            providers: { passkeys: true, discord: true }
+        });
+        await page.goto(`${BASE}/u/passonly`, { waitUntil: "domcontentloaded" });
+        await expect(page.locator("#accountPanel")).toContainText("Public Profile");
+        await signInWithModal(page, "passonly", "passonly-password");
+        await expect(page.locator("#accountPanel")).toContainText("This is your account");
+        await page.locator('[data-account-tab="security"]').click();
+        await expect(page.locator(".passkey-item")).toContainText("Only Key");
+        await expect(page.locator("[data-passkey-remove]")).toBeDisabled();
+        await expect(page.locator("[data-passkey-remove]")).toHaveAttribute("title", /last login method/i);
+
+        await page.waitForTimeout(300);
+        expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
+        expect(consoleErrors).toEqual([]);
+    }, 60000);
+
+    test("Security tab: Discord link/unlink, unconfigured state, and last-login unlink guard", async ({ page }) => {
+        await trackCspViolations(page);
+        const consoleErrors = [];
+        page.on("console", (msg) => {
+            if (msg.type() === "error" && !isApiError(msg.text())) {
+                consoleErrors.push(msg.text());
+            }
+        });
+        page.on("pageerror", (err) => consoleErrors.push(err.message));
+
+        const mocks = installAuthMocks(page, {
+            users: [{
+                publicId: "pubdemo000000000",
+                username: "demo",
+                displayName: "Demo User",
+                email: "demo@example.com",
+                password: "demo-password",
+                role: "user",
+                oauth: [{
+                    provider: "discord",
+                    providerUsername: "demo_discord",
+                    createdAt: "2026-01-02T00:00:00.000Z"
+                }]
+            }],
+            providers: { passkeys: true, discord: true }
+        });
+
+        await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        await dismissChangelog(page);
+        await signInWithModal(page, "demo", "demo-password");
+        await page.locator("#sidebarAccountLink").click();
+        await page.locator('[data-account-tab="security"]').click();
+
+        await expect(page.locator(".account-oauth")).toContainText("Connected Accounts");
+        await expect(page.locator(".oauth-provider-row")).toContainText("Linked as demo_discord");
+        await expect(page.locator("[data-oauth-unlink]")).toBeEnabled();
+        await page.locator("[data-oauth-unlink]").click();
+        await expect(page.locator(".oauth-provider-row")).toContainText("Not linked");
+        await expect(page.locator(".oauth-link-btn")).toBeVisible();
+        await expect(page.locator(".oauth-link-btn")).toHaveAttribute(
+            "href",
+            /\/api\/auth\/discord\/start\?mode=link$/
+        );
+        await expect(page.locator("#toasts .toast").last()).toContainText("Discord account unlinked.");
+        expect(mocks.oauthUnlinks).toEqual(["discord"]);
+
+        // Unconfigured Discord state is graceful.
+        await page.unrouteAll();
+        installAuthMocks(page, {
+            users: [{
+                publicId: "pubdemo000000000",
+                username: "demo",
+                displayName: "Demo User",
+                email: "demo@example.com",
+                password: "demo-password",
+                role: "user"
+            }],
+            providers: { passkeys: false, discord: false }
+        });
+        await page.goto(`${BASE}/u/demo`, { waitUntil: "domcontentloaded" });
+        await signInWithModal(page, "demo", "demo-password");
+        await expect(page.locator("#accountPanel")).toContainText("This is your account");
+        await page.locator('[data-account-tab="security"]').click();
+        await expect(page.locator(".account-oauth")).toContainText("Discord is not configured on this server.");
+        await expect(page.locator(".oauth-link-btn")).toHaveCount(0);
+        await expect(page.locator(".account-passkeys")).toContainText("Passkeys are not configured on this server.");
+        await expect(page.locator("#accountPasskeyAdd")).toBeDisabled();
+
+        // Last-login unlink guard: passwordless user with only Discord linked.
+        await page.unrouteAll();
+        installAuthMocks(page, {
+            users: [{
+                publicId: "puboauthonly0000",
+                username: "oauthonly",
+                displayName: "OAuth Only",
+                email: "oauthonly@example.com",
+                password: "oauthonly-password",
+                role: "user",
+                hasPassword: false,
+                oauth: [{
+                    provider: "discord",
+                    providerUsername: "only_discord",
+                    createdAt: "2026-01-02T00:00:00.000Z"
+                }]
+            }],
+            providers: { passkeys: true, discord: true }
+        });
+        await page.goto(`${BASE}/u/oauthonly`, { waitUntil: "domcontentloaded" });
+        await signInWithModal(page, "oauthonly", "oauthonly-password");
+        await expect(page.locator("#accountPanel")).toContainText("This is your account");
+        await page.locator('[data-account-tab="security"]').click();
+        await expect(page.locator("[data-oauth-unlink]")).toBeDisabled();
+        await expect(page.locator("[data-oauth-unlink]")).toHaveAttribute("title", /last login method/i);
+
+        await page.waitForTimeout(300);
+        expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
+        expect(consoleErrors).toEqual([]);
+    }, 60000);
+
+    test("OAuth callback query flags show localized toasts and strip the query string", async ({ page }) => {
+        await trackCspViolations(page);
+        const consoleErrors = [];
+        page.on("console", (msg) => {
+            if (msg.type() === "error" && !isApiError(msg.text())) {
+                consoleErrors.push(msg.text());
+            }
+        });
+        page.on("pageerror", (err) => consoleErrors.push(err.message));
+
+        installAuthMocks(page, {
+            users: [{
+                publicId: "pubdemo000000000",
+                username: "demo",
+                displayName: "Demo User",
+                email: "demo@example.com",
+                password: "demo-password",
+                role: "user"
+            }]
+        });
+
+        await page.goto(`${BASE}/?oauth_error=discord_email_in_use`, { waitUntil: "domcontentloaded" });
+        await expect(page.locator("#toasts .toast").last()).toContainText("That Discord email already belongs to an account");
+        await expect(page.locator("#toasts .toast").last()).toContainText("Security → Connected Accounts");
+        await expect(page).toHaveURL(`${BASE}/`);
+
+        await page.goto(`${BASE}/?oauth_error=invalid_state`, { waitUntil: "domcontentloaded" });
+        await expect(page.locator("#toasts .toast").last()).toContainText("Sign-in link expired or was already used");
+        await expect(page).toHaveURL(`${BASE}/`);
+
+        await page.goto(`${BASE}/?oauth=linked`, { waitUntil: "domcontentloaded" });
+        await expect(page.locator("#toasts .toast").last()).toContainText("Discord account linked.");
+        await expect(page).toHaveURL(`${BASE}/`);
+
+        await page.waitForTimeout(300);
+        expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
+        expect(consoleErrors).toEqual([]);
+    }, 45000);
+
+    test.describe("mobile 360px", () => {
+        test.use({ viewport: { width: 360, height: 740 } });
+
+        test("auth providers modal and Security passkey/oauth cards fit at 360px across themes", async ({ page }) => {
+            await trackCspViolations(page);
+            await installWebAuthnStub(page);
+            const consoleErrors = [];
+            page.on("console", (msg) => {
+                if (msg.type() === "error" && !isApiError(msg.text())) {
+                    consoleErrors.push(msg.text());
+                }
+            });
+            page.on("pageerror", (err) => consoleErrors.push(err.message));
+
+            installAuthMocks(page, {
+                users: [{
+                    publicId: "pubdemo000000000",
+                    username: "demo",
+                    displayName: "Demo User",
+                    email: "demo@example.com",
+                    password: "demo-password",
+                    role: "user",
+                    passkeys: [{
+                        publicId: "pkmobile00000001",
+                        label: "VeryLongPasskeyLabelWithoutSpaces".repeat(2),
+                        deviceType: "multiDevice",
+                        backedUp: true,
+                        transports: ["internal", "hybrid"],
+                        lastUsedAt: "2026-01-02T00:00:00.000Z",
+                        createdAt: "2026-01-01T00:00:00.000Z"
+                    }],
+                    oauth: [{
+                        provider: "discord",
+                        providerUsername: "very_long_discord_username_here",
+                        createdAt: "2026-01-02T00:00:00.000Z"
+                    }]
+                }],
+                providers: { passkeys: true, discord: true }
+            });
+
+            const assertNoOverflow = async (label) => {
+                const metrics = await page.evaluate(() => ({
+                    scrollWidth: document.documentElement.scrollWidth,
+                    bodyScrollWidth: document.body.scrollWidth,
+                    innerWidth: window.innerWidth
+                }));
+                expect(metrics.scrollWidth, `${label} document scrollWidth`).toBeLessThanOrEqual(metrics.innerWidth);
+                expect(metrics.bodyScrollWidth, `${label} body scrollWidth`).toBeLessThanOrEqual(metrics.innerWidth);
+            };
+
+            await page.goto(BASE, { waitUntil: "domcontentloaded" });
+            await dismissChangelog(page);
+            await page.locator("#sidebarOpenBtn").click();
+            await page.waitForTimeout(200);
+            await page.locator("#openAuthModalBtn").click();
+            await expect(page.locator("#authModal")).toBeVisible();
+            await expect(page.locator("#passkeySignInBtn")).toBeVisible();
+            await expect(page.locator("#discordLoginBtn")).toBeVisible();
+            await assertNoOverflow("auth modal providers");
+            await page.locator("#authModalClose").click();
+
+            await signInWithModal(page, "demo", "demo-password");
+            await page.locator("#sidebarAccountLink").click();
+            await expect(page.locator("#accountPanel")).toContainText("This is your account");
+            await page.locator('[data-account-tab="security"]').click();
+            await expect(page.locator(".account-passkeys")).toBeVisible();
+            await expect(page.locator(".account-oauth")).toBeVisible();
+            for (const theme of ["dark", "light", "blue"]) {
+                await page.evaluate((value) => {
+                    document.documentElement.setAttribute("data-theme", value);
+                }, theme);
+                await assertNoOverflow(`security ${theme}`);
             }
 
             await page.waitForTimeout(300);
