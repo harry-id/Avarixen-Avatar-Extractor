@@ -2151,6 +2151,414 @@ function installAuthMocks(page, { users = [], session = { user: null } } = {}) {
         await route.fulfill({ status: 405, body: "" });
     });
 
+    const apiKeysByUser = new Map();
+    const adminAuditLogs = [];
+    let nextKeyIndex = 1;
+    let nextAuditIndex = 1;
+    const addAudit = (action, targetType, targetId, metadata = {}) => {
+        adminAuditLogs.push({
+            id: nextAuditIndex++,
+            actorUserId: 1,
+            actorUsername: session.user ? session.user.username : null,
+            actorPublicId: session.user ? session.user.publicId : null,
+            targetType,
+            targetId,
+            action,
+            metadata,
+            createdAt: new Date().toISOString()
+        });
+    };
+    const keysFor = (account) => {
+        const key = account.username.toLowerCase();
+        if (!apiKeysByUser.has(key)) apiKeysByUser.set(key, []);
+        return apiKeysByUser.get(key);
+    };
+    const publicKey = (key) => ({
+        publicId: key.publicId,
+        name: key.name,
+        keyPrefix: key.keyPrefix,
+        scopes: key.scopes,
+        rateLimitMax: key.rateLimitMax,
+        requestCount: key.requestCount,
+        lastUsedAt: key.lastUsedAt,
+        expiresAt: key.expiresAt,
+        revokedAt: key.revokedAt,
+        createdAt: key.createdAt
+    });
+    const adminUserShape = (account) => {
+        const keys = keysFor(account).filter((key) => !key.revokedAt && (!key.expiresAt || new Date(key.expiresAt) > new Date()));
+        const sessions = ensureSessions(account);
+        return {
+            ...publicUser(account),
+            email: account.email || null,
+            status: account.status || "active",
+            lastLoginAt: account.lastLoginAt || null,
+            activeKeyCount: keys.length,
+            activeSessionCount: sessions.length
+        };
+    };
+
+    page.route(/\/api\/account\/api-keys(?:\/.*)?$/, async (route) => {
+        if (!session.user) {
+            await route.fulfill({
+                status: 401,
+                contentType: "application/json",
+                body: JSON.stringify({ success: false, message: "You must be signed in." })
+            });
+            return;
+        }
+        const request = route.request();
+        const url = new URL(request.url());
+        const account = findAccount(session.user.username);
+        const keys = keysFor(account);
+
+        if (request.method() === "GET" && url.pathname === "/api/account/api-keys") {
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({ success: true, keys: keys.map(publicKey) })
+            });
+            return;
+        }
+        if (request.method() === "POST" && url.pathname === "/api/account/api-keys") {
+            const body = request.postDataJSON() || {};
+            const name = typeof body.name === "string" ? body.name.trim() : "";
+            if (name.length < 1 || name.length > 64) {
+                await route.fulfill({
+                    status: 400,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, message: "Key name must be 1–64 characters." })
+                });
+                return;
+            }
+            const activeCount = keys.filter((key) => !key.revokedAt).length;
+            if (activeCount >= 10) {
+                await route.fulfill({
+                    status: 409,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, code: "api_key_limit", message: "You can have at most 10 active API keys." })
+                });
+                return;
+            }
+            const raw = `aae_live_${"k".repeat(30)}${String(nextKeyIndex).padStart(4, "0")}abcd`;
+            const key = {
+                publicId: `keypub${String(nextKeyIndex).padStart(8, "0")}`,
+                name,
+                keyPrefix: raw.slice(0, 13),
+                scopes: ["roblox:read"],
+                rateLimitMax: 60,
+                requestCount: 0,
+                lastUsedAt: null,
+                expiresAt: body.expiresInDays
+                    ? new Date(Date.now() + Number(body.expiresInDays) * 86400000).toISOString()
+                    : null,
+                revokedAt: null,
+                createdAt: new Date().toISOString()
+            };
+            nextKeyIndex += 1;
+            keys.unshift(key);
+            addAudit("api_key_created", "api_key", key.publicId, { name: key.name, keyPrefix: key.keyPrefix });
+            await route.fulfill({
+                status: 201,
+                contentType: "application/json",
+                body: JSON.stringify({
+                    success: true,
+                    message: "API key created. Copy it now; it will not be shown again.",
+                    apiKey: raw,
+                    key: publicKey(key)
+                })
+            });
+            return;
+        }
+        if (request.method() === "DELETE" && url.pathname.startsWith("/api/account/api-keys/")) {
+            const publicId = decodeURIComponent(url.pathname.split("/").pop());
+            const key = keys.find((entry) => entry.publicId === publicId);
+            if (!key) {
+                await route.fulfill({
+                    status: 404,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, message: "API key not found." })
+                });
+                return;
+            }
+            if (!key.revokedAt) {
+                key.revokedAt = new Date().toISOString();
+                addAudit("api_key_revoked", "api_key", publicId, { name: key.name, keyPrefix: key.keyPrefix });
+            }
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({ success: true, message: "API key revoked." })
+            });
+            return;
+        }
+        await route.fulfill({ status: 405, body: "" });
+    });
+
+    page.route(/\/api\/admin\/users(?:\/[^?]*)?(?:\?.*)?$/, async (route) => {
+        if (!session.user) {
+            await route.fulfill({
+                status: 401,
+                contentType: "application/json",
+                body: JSON.stringify({ success: false, message: "Authentication required." })
+            });
+            return;
+        }
+        if (session.user.role !== "admin") {
+            await route.fulfill({
+                status: 403,
+                contentType: "application/json",
+                body: JSON.stringify({ success: false, code: "admin_forbidden", message: "Administrator access required." })
+            });
+            return;
+        }
+        const request = route.request();
+        const url = new URL(request.url());
+        if (request.method() === "GET" && url.pathname === "/api/admin/users") {
+            const q = (url.searchParams.get("q") || "").toLowerCase();
+            const role = url.searchParams.get("role") || "";
+            const status = url.searchParams.get("status") || "";
+            const users = accounts
+                .filter((account) => {
+                    if (role && (account.role || "user") !== role) return false;
+                    if (status && (account.status || "active") !== status) return false;
+                    if (q) {
+                        const haystack = [account.username, account.displayName, account.email, account.publicId]
+                            .filter(Boolean)
+                            .join(" ")
+                            .toLowerCase();
+                        if (!haystack.includes(q)) return false;
+                    }
+                    return true;
+                })
+                .map(adminUserShape);
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({ success: true, users, total: users.length, page: 1, limit: 50 })
+            });
+            return;
+        }
+        if (request.method() === "PATCH" && url.pathname.startsWith("/api/admin/users/")) {
+            const publicId = decodeURIComponent(url.pathname.split("/").pop());
+            const account = accounts.find((entry) => entry.publicId === publicId);
+            if (!account) {
+                await route.fulfill({
+                    status: 404,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, message: "User not found." })
+                });
+                return;
+            }
+            const body = request.postDataJSON() || {};
+            const isSelf = session.user && session.user.publicId === publicId;
+            if (isSelf && ((body.role && body.role !== "admin") || (body.status && body.status !== "active"))) {
+                await route.fulfill({
+                    status: 409,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, code: "self_action_forbidden", message: "You cannot demote or suspend your own account." })
+                });
+                return;
+            }
+            if (body.role) account.role = body.role;
+            if (body.status) account.status = body.status;
+            if (body.status === "suspended") {
+                sessionsByUser.set(account.username.toLowerCase(), []);
+            }
+            addAudit("admin_user_updated", "user", publicId, {
+                username: account.username,
+                role: account.role || "user",
+                status: account.status || "active"
+            });
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({
+                    success: true,
+                    message: "User updated.",
+                    user: adminUserShape(account)
+                })
+            });
+            return;
+        }
+        if (request.method() === "POST" && url.pathname.endsWith("/revoke-sessions")) {
+            const publicId = decodeURIComponent(url.pathname.split("/").slice(-2)[0]);
+            const account = accounts.find((entry) => entry.publicId === publicId);
+            if (!account) {
+                await route.fulfill({
+                    status: 404,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, message: "User not found." })
+                });
+                return;
+            }
+            sessionsByUser.set(account.username.toLowerCase(), []);
+            addAudit("admin_sessions_revoked", "user", publicId, { username: account.username });
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({ success: true, message: "User sessions revoked." })
+            });
+            return;
+        }
+        await route.fulfill({ status: 404, body: "" });
+    });
+
+    page.route(/\/api\/admin\/api-keys(?:\/[^?]*)?(?:\?.*)?$/, async (route) => {
+        if (!session.user) {
+            await route.fulfill({
+                status: 401,
+                contentType: "application/json",
+                body: JSON.stringify({ success: false, message: "Authentication required." })
+            });
+            return;
+        }
+        if (session.user.role !== "admin") {
+            await route.fulfill({
+                status: 403,
+                contentType: "application/json",
+                body: JSON.stringify({ success: false, code: "admin_forbidden", message: "Administrator access required." })
+            });
+            return;
+        }
+        const request = route.request();
+        const url = new URL(request.url());
+        if (request.method() === "GET" && url.pathname === "/api/admin/api-keys") {
+            const all = [];
+            for (const account of accounts) {
+                for (const key of keysFor(account)) {
+                    all.push({
+                        ...publicKey(key),
+                        ownerUsername: account.username,
+                        ownerPublicId: account.publicId
+                    });
+                }
+            }
+            const status = url.searchParams.get("status") || "";
+            const q = (url.searchParams.get("q") || "").toLowerCase();
+            const filtered = all.filter((key) => {
+                const keyStatus = key.revokedAt ? "revoked" : "active";
+                if (status && keyStatus !== status) return false;
+                if (q) {
+                    const haystack = [key.name, key.keyPrefix, key.ownerUsername].join(" ").toLowerCase();
+                    if (!haystack.includes(q)) return false;
+                }
+                return true;
+            });
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({ success: true, keys: filtered, total: filtered.length, page: 1, limit: 50 })
+            });
+            return;
+        }
+        if (request.method() === "DELETE" && url.pathname.startsWith("/api/admin/api-keys/")) {
+            const publicId = decodeURIComponent(url.pathname.split("/").pop());
+            let found = null;
+            for (const account of accounts) {
+                const key = keysFor(account).find((entry) => entry.publicId === publicId);
+                if (key) {
+                    found = { account, key };
+                    break;
+                }
+            }
+            if (!found) {
+                await route.fulfill({
+                    status: 404,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, message: "API key not found." })
+                });
+                return;
+            }
+            if (!found.key.revokedAt) {
+                found.key.revokedAt = new Date().toISOString();
+                addAudit("admin_api_key_revoked", "api_key", publicId, {
+                    name: found.key.name,
+                    keyPrefix: found.key.keyPrefix,
+                    ownerUsername: found.account.username
+                });
+            }
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({ success: true, message: "API key revoked." })
+            });
+            return;
+        }
+        await route.fulfill({ status: 404, body: "" });
+    });
+
+    page.route(/\/api\/admin\/audit-logs(?:\?.*)?$/, async (route) => {
+        if (!session.user) {
+            await route.fulfill({
+                status: 401,
+                contentType: "application/json",
+                body: JSON.stringify({ success: false, message: "Authentication required." })
+            });
+            return;
+        }
+        if (session.user.role !== "admin") {
+            await route.fulfill({
+                status: 403,
+                contentType: "application/json",
+                body: JSON.stringify({ success: false, code: "admin_forbidden", message: "Administrator access required." })
+            });
+            return;
+        }
+        const url = new URL(route.request().url());
+        const action = url.searchParams.get("action") || "";
+        const logs = adminAuditLogs
+            .filter((entry) => !action || entry.action === action)
+            .slice()
+            .sort((a, b) => b.id - a.id);
+        await route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({ success: true, logs, total: logs.length, page: 1, limit: 50 })
+        });
+    });
+
+    page.route("**/api/admin/health", async (route) => {
+        if (!session.user) {
+            await route.fulfill({
+                status: 401,
+                contentType: "application/json",
+                body: JSON.stringify({ success: false, message: "Authentication required." })
+            });
+            return;
+        }
+        if (session.user.role !== "admin") {
+            await route.fulfill({
+                status: 403,
+                contentType: "application/json",
+                body: JSON.stringify({ success: false, code: "admin_forbidden", message: "Administrator access required." })
+            });
+            return;
+        }
+        await route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+                success: true,
+                health: {
+                    status: "online",
+                    version: "1.4.0-beta.3",
+                    uptimeSeconds: 3725,
+                    authEnabled: true,
+                    db: { status: "ok", latencyMs: 3 },
+                    memory: { rssBytes: 157286400, heapUsedBytes: 62914560, heapTotalBytes: 104857600 },
+                    workerPool: { size: 2, workers: 2, idle: 1, active: 1, queued: 0, closed: false },
+                    queues: {
+                        conversion: { active: 1, queued: 2, maxConcurrent: 2 },
+                        parts: { active: 0, queued: 0, maxConcurrent: 2 },
+                        downloads: { active: 0, queued: 1, maxConcurrent: 2 }
+                    },
+                    profileCache: { entries: 5, ttlMs: 90000, maxEntries: 200 }
+                }
+            })
+        });
+    });
+
     page.route("**/api/users/**", async (route) => {
         const username = decodeURIComponent(route.request().url().split("/api/users/")[1].split(/[?#]/)[0]);
         const account = findAccount(username);
@@ -2174,7 +2582,16 @@ function installAuthMocks(page, { users = [], session = { user: null } } = {}) {
         if (account) ensureSessions(account);
     }
 
-    return { accounts, session, prefsByUser, prefsPuts, profilePatches, passwordPosts };
+    return {
+        accounts,
+        session,
+        prefsByUser,
+        prefsPuts,
+        profilePatches,
+        passwordPosts,
+        apiKeysByUser,
+        adminAuditLogs
+    };
 }
 
 test.describe("v1.4.0-beta.1 accounts", () => {
@@ -2414,11 +2831,11 @@ test.describe("v1.4.0-beta.2 account security and sync", () => {
         await expect(page).toHaveURL(`${BASE}/u/demo`);
         await expect(page.locator("#accountPanel")).toContainText("This is your account");
 
-        // Owner tabs: Security + Preferences present, admin absent for role user.
-        for (const tab of ["overview", "security", "preferences"]) {
+        // Owner tabs: Security + Preferences + API Keys present, admin absent for role user.
+        for (const tab of ["overview", "security", "preferences", "api-keys"]) {
             await expect(page.locator(`[data-account-tab="${tab}"]`)).toBeVisible();
         }
-        await expect(page.locator("[data-account-tab]")).toHaveCount(3);
+        await expect(page.locator("[data-account-tab]")).toHaveCount(4);
         await expect(page.locator("#accountPanel")).toContainText("Published Assets");
         await expect(page.locator("#accountPanel")).toContainText("API Keys");
         await expect(page.locator("#accountPanel")).not.toContainText("Admin");
@@ -3646,4 +4063,364 @@ test.describe("user lookup 360px mobile overflow", () => {
         expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
         expect(consoleErrors).toEqual([]);
     }, 60000);
+});
+
+// ---- v1.4.0-beta.3: API Keys and Admin panel ----
+
+test.describe("v1.4.0-beta.3 API keys and Admin", () => {
+    async function signInWithModal(page, identifier, password) {
+        await page.locator("#openAuthModalBtn").click();
+        await expect(page.locator("#authModal")).toBeVisible();
+        await page.locator("#authIdentifier").fill(identifier);
+        await page.locator("#authPassword").fill(password);
+        await page.locator("#authSubmit").click();
+        await expect(page.locator("#authModal")).toBeHidden();
+        await expect(page.locator("#sidebarAccountUser")).toBeVisible();
+    }
+
+    async function openOwnerAccount(page, username) {
+        await page.locator("#sidebarAccountLink").click();
+        await expect(page).toHaveURL(`${BASE}/u/${username}`);
+        await expect(page.locator("#accountPanel")).toContainText("This is your account");
+    }
+
+    test("API Keys tab: create with copy-once reveal, list, copy, dismiss, revoke, validation, zero CSP errors", async ({ page }) => {
+        await trackCspViolations(page);
+        const consoleErrors = [];
+        page.on("console", (msg) => {
+            if (msg.type() === "error" && !isApiError(msg.text())) {
+                consoleErrors.push(msg.text());
+            }
+        });
+        page.on("pageerror", (err) => consoleErrors.push(err.message));
+        await page.addInitScript(() => {
+            window.__copiedText = null;
+            try {
+                Object.defineProperty(navigator, "clipboard", {
+                    value: {
+                        writeText: async (text) => {
+                            window.__copiedText = text;
+                        }
+                    },
+                    configurable: true
+                });
+            } catch {
+                // ignore
+            }
+        });
+
+        installAuthMocks(page, {
+            users: [{
+                publicId: "pubdemo000000000",
+                username: "demo",
+                displayName: "Demo User",
+                email: "demo@example.com",
+                password: "demo-password",
+                bio: "Demo bio",
+                role: "user"
+            }]
+        });
+
+        await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        await dismissChangelog(page);
+        await signInWithModal(page, "demo", "demo-password");
+        await openOwnerAccount(page, "demo");
+
+        const apiKeysTab = page.locator('[data-account-tab="api-keys"]');
+        await expect(apiKeysTab).toBeVisible();
+        await expect(apiKeysTab.locator(".nav-badge")).toHaveCount(0);
+        await apiKeysTab.click();
+
+        await expect(page.locator("#accountApiKeyForm")).toBeVisible();
+        await expect(page.locator("#accountApiKeysList")).toContainText("No API keys yet.");
+
+        // Empty name validation.
+        await page.locator("#accountApiKeyCreate").click();
+        await expect(page.locator("#accountApiKeyError")).toBeVisible();
+        await expect(page.locator("#accountApiKeyError")).toContainText("Key name must be 1–64 characters.");
+
+        // Create key with expiry -> copy-once reveal warning + raw key + Copy button.
+        await page.locator("#accountApiKeyName").fill("Blender script");
+        await page.locator("#accountApiKeyExpiry").selectOption("30");
+        await page.locator("#accountApiKeyCreate").click();
+        const reveal = page.locator("#accountApiKeyReveal");
+        await expect(reveal).toBeVisible();
+        await expect(reveal).toContainText("Copy this key now. It will not be shown again");
+        const rawKey = await page.locator("#accountApiKeyRaw").textContent();
+        expect(rawKey).toMatch(/^aae_live_/);
+
+        await page.locator('[data-account-action="copy-api-key"]').click();
+        await expect.poll(() => page.evaluate(() => window.__copiedText)).toBe(rawKey);
+        await expect(page.locator("#toasts .toast").last()).toContainText("API key copied.");
+
+        // List shows masked prefix, Active pill, usage, and Revoke button.
+        const item = page.locator(".api-key-item").first();
+        await expect(item).toContainText("Blender script");
+        await expect(item.locator(".api-key-item-prefix")).toContainText("…");
+        await expect(item.locator(".api-key-pill")).toHaveText("Active");
+        await expect(item).toContainText("Requests: 0");
+        await expect(item.locator("[data-api-key-revoke]")).toBeVisible();
+
+        // Dismissing hides the raw key permanently.
+        await page.locator('[data-account-action="dismiss-api-key"]').click();
+        await expect(page.locator("#accountApiKeyReveal")).toHaveCount(0);
+        await expect(page.locator("#accountPanel")).not.toContainText(rawKey);
+
+        // Revoke.
+        await item.locator("[data-api-key-revoke]").click();
+        await expect(page.locator(".api-key-item .api-key-pill")).toHaveText("Revoked");
+        await expect(page.locator(".api-key-item [data-api-key-revoke]")).toHaveCount(0);
+        await expect(page.locator("#toasts .toast").last()).toContainText("API key revoked.");
+
+        // Leaving the tab clears any pending reveal state.
+        await page.locator('[data-account-tab="overview"]').click();
+        await expect(page.locator("#accountApiKeyReveal")).toHaveCount(0);
+
+        await page.waitForTimeout(300);
+        expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
+        expect(consoleErrors).toEqual([]);
+    }, 45000);
+
+    test("Admin sidebar visibility, /admin direct navigation unauthorized for non-admin, admin panel flows", async ({ page }) => {
+        await trackCspViolations(page);
+        const consoleErrors = [];
+        page.on("console", (msg) => {
+            if (msg.type() === "error" && !isApiError(msg.text())) {
+                consoleErrors.push(msg.text());
+            }
+        });
+        page.on("pageerror", (err) => consoleErrors.push(err.message));
+
+        const mocks = installAuthMocks(page, {
+            users: [
+                {
+                    publicId: "pubdemo000000000",
+                    username: "demo",
+                    displayName: "Demo User",
+                    email: "demo@example.com",
+                    password: "demo-password",
+                    bio: "Demo bio",
+                    role: "user"
+                },
+                {
+                    publicId: "pubtarget0000000",
+                    username: "target",
+                    displayName: "Target User",
+                    email: "target@example.com",
+                    password: "target-password",
+                    role: "user"
+                },
+                {
+                    publicId: "pubadmin00000000",
+                    username: "admin",
+                    displayName: "Site Admin",
+                    email: "admin@example.com",
+                    password: "admin-password",
+                    role: "admin"
+                }
+            ]
+        });
+
+        // Seed a key owned by target for the global Admin API Keys view.
+        mocks.apiKeysByUser.set("target", [{
+            publicId: "keypubseed000001",
+            name: "Target key",
+            keyPrefix: "aae_live_seed",
+            scopes: ["roblox:read"],
+            rateLimitMax: 60,
+            requestCount: 4,
+            lastUsedAt: "2026-01-02T03:04:00.000Z",
+            expiresAt: null,
+            revokedAt: null,
+            createdAt: "2026-01-01T00:00:00.000Z"
+        }]);
+
+        await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        await dismissChangelog(page);
+
+        // Guest: sidebar Admin nav is hidden and direct /admin is unauthorized.
+        await expect(page.locator("#navAdmin")).toBeHidden();
+        await page.goto(`${BASE}/admin`, { waitUntil: "domcontentloaded" });
+        await expect(page.locator("#view-account")).toBeVisible();
+        await expect(page.locator(".admin-denied")).toContainText("Administrator access required");
+        await expect(page.locator(".account-admin")).toHaveCount(0);
+        await page.locator('[data-account-action="back"]').click();
+        await expect(page.locator("#view-exporter")).toBeVisible();
+
+        // Normal user: Admin nav stays hidden; direct /admin shows clean unauthorized state.
+        await signInWithModal(page, "demo", "demo-password");
+        await expect(page.locator("#navAdmin")).toBeHidden();
+        await page.goto(`${BASE}/admin`, { waitUntil: "domcontentloaded" });
+        await expect(page.locator(".admin-denied")).toContainText("Administrator access required");
+        await page.locator('[data-account-action="back"]').click();
+        await expect(page.locator("#view-exporter")).toBeVisible();
+        await page.locator("#sidebarSignOutBtn").click();
+        await expect(page.locator("#sidebarAccountGuest")).toBeVisible();
+
+        // Admin: sidebar Admin nav visible; clicking opens /admin with full panel.
+        await signInWithModal(page, "admin", "admin-password");
+        await expect(page.locator("#navAdmin")).toBeVisible();
+        await page.locator("#navAdmin").click();
+        await expect(page).toHaveURL(`${BASE}/admin`);
+        await expect(page.locator(".account-admin")).toBeVisible();
+        await expect(page.locator('[data-admin-tab="users"]')).toBeVisible();
+        await expect(page.locator('[data-admin-tab="api-keys"]')).toBeVisible();
+        await expect(page.locator('[data-admin-tab="audit-logs"]')).toBeVisible();
+        await expect(page.locator('[data-admin-tab="health"]')).toBeVisible();
+
+        // Users tab: search, self actions disabled, role update + suspend + force logout.
+        const targetCard = page.locator('.admin-user-card[data-admin-user="pubtarget0000000"]');
+        await expect(targetCard).toContainText("Target User");
+        await expect(targetCard).toContainText("@target");
+        await targetCard.locator('[data-admin-action="toggle-role"]').click();
+        await expect(page.locator('.admin-user-card[data-admin-user="pubtarget0000000"] .admin-pill.is-admin')).toBeVisible();
+        await expect(page.locator('.admin-user-card[data-admin-user="pubtarget0000000"] [data-admin-action="toggle-role"]')).toContainText("Demote");
+        await page.locator('.admin-user-card[data-admin-user="pubtarget0000000"] [data-admin-action="toggle-status"]').click();
+        await expect(page.locator('.admin-user-card[data-admin-user="pubtarget0000000"] .admin-pill.is-suspended')).toBeVisible();
+        await expect(page.locator('.admin-user-card[data-admin-user="pubtarget0000000"] [data-admin-action="toggle-status"]')).toContainText("Unsuspend");
+
+        await page.locator('.admin-user-card[data-admin-user="pubtarget0000000"] [data-admin-action="revoke-user-sessions"]').click();
+        await expect(page.locator("#toasts .toast").last()).toContainText("User sessions revoked.");
+
+        const selfCard = page.locator('.admin-user-card[data-admin-user="pubadmin00000000"]');
+        await expect(selfCard.locator('[data-admin-action="toggle-role"]')).toBeDisabled();
+        await expect(selfCard.locator('[data-admin-action="toggle-status"]')).toBeDisabled();
+        await expect(selfCard).toContainText("You cannot suspend or demote your own account.");
+
+        // Filter users by search.
+        await page.locator("#adminUserSearch").fill("target");
+        await page.locator("#adminUserFilters button[type=submit]").click();
+        await expect(page.locator(".admin-user-card")).toHaveCount(1);
+        await expect(page.locator(".admin-user-card")).toContainText("Target User");
+
+        // Admin API Keys tab: global list + revoke.
+        await page.locator('[data-admin-tab="api-keys"]').click();
+        await expect(page.locator("#adminApiKeySearch")).toBeVisible();
+        const keyCard = page.locator('.admin-key-card[data-admin-key="keypubseed000001"]');
+        await expect(keyCard).toContainText("Target key");
+        await expect(keyCard).toContainText("target");
+        await keyCard.locator('[data-admin-action="revoke-admin-key"]').click();
+        await expect(page.locator('.admin-key-card[data-admin-key="keypubseed000001"] .api-key-pill')).toHaveText("Revoked");
+
+        // Audit Log tab: table rows with formatted metadata + action filter.
+        await page.locator('[data-admin-tab="audit-logs"]').click();
+        await expect(page.locator(".admin-table")).toBeVisible();
+        await expect(page.locator(".admin-table")).toContainText("admin_user_updated");
+        await expect(page.locator(".admin-table")).toContainText("admin_api_key_revoked");
+        await expect(page.locator(".admin-table")).toContainText("username=target");
+        await page.locator("#adminAuditActionFilter").selectOption("admin_user_updated");
+        await expect(page.locator(".admin-table tbody tr")).toHaveCount(2);
+        await expect(page.locator(".admin-table tbody")).toContainText("admin_user_updated");
+        await expect(page.locator(".admin-table tbody")).not.toContainText("admin_api_key_revoked");
+
+        // System Health tab: stat cards + refresh.
+        await page.locator('[data-admin-tab="health"]').click();
+        await expect(page.locator(".admin-health-grid")).toContainText("1.4.0-beta.3");
+        await expect(page.locator(".admin-health-grid")).toContainText("1h 2m 5s");
+        await expect(page.locator(".admin-health-grid")).toContainText("OK (3 ms)");
+        await expect(page.locator(".admin-health-grid")).toContainText("150 MB");
+        await expect(page.locator(".admin-health-grid")).toContainText("5 Entries / 200");
+        await expect(page.locator(".admin-health-queues")).toContainText("Conversion");
+        await page.locator('[data-admin-action="refresh-health"]').click();
+        await expect(page.locator(".admin-health-grid")).toContainText("1.4.0-beta.3");
+
+        await page.waitForTimeout(300);
+        expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
+        expect(consoleErrors).toEqual([]);
+    }, 60000);
+
+    test.describe("mobile 360px", () => {
+        test.use({ viewport: { width: 360, height: 740 } });
+
+        test("API keys and Admin panel fit at 360px across all themes with zero CSP errors", async ({ page }) => {
+            await trackCspViolations(page);
+            const consoleErrors = [];
+            page.on("console", (msg) => {
+                if (msg.type() === "error" && !isApiError(msg.text())) {
+                    consoleErrors.push(msg.text());
+                }
+            });
+            page.on("pageerror", (err) => consoleErrors.push(err.message));
+
+            installAuthMocks(page, {
+                users: [
+                    {
+                        publicId: "pubdemo000000000",
+                        username: "demo",
+                        displayName: "Demo User",
+                        email: "demo@example.com",
+                        password: "demo-password",
+                        role: "user"
+                    },
+                    {
+                        publicId: "pubtarget0000000",
+                        username: "target",
+                        displayName: "Target User",
+                        email: "target@example.com",
+                        password: "target-password",
+                        role: "user"
+                    },
+                    {
+                        publicId: "pubadmin00000000",
+                        username: "admin",
+                        displayName: "Site Admin",
+                        email: "admin@example.com",
+                        password: "admin-password",
+                        role: "admin"
+                    }
+                ]
+            });
+
+            const assertNoOverflow = async (label) => {
+                const metrics = await page.evaluate(() => ({
+                    scrollWidth: document.documentElement.scrollWidth,
+                    bodyScrollWidth: document.body.scrollWidth,
+                    innerWidth: window.innerWidth
+                }));
+                expect(metrics.scrollWidth, `${label} document scrollWidth`).toBeLessThanOrEqual(metrics.innerWidth);
+                expect(metrics.bodyScrollWidth, `${label} body scrollWidth`).toBeLessThanOrEqual(metrics.innerWidth);
+            };
+
+            await page.goto(BASE, { waitUntil: "domcontentloaded" });
+            await dismissChangelog(page);
+            await page.locator("#sidebarOpenBtn").click();
+            await page.waitForTimeout(200);
+            await signInWithModal(page, "demo", "demo-password");
+
+            // Owner API Keys tab at 360px with reveal banner.
+            await page.locator("#sidebarAccountLink").click();
+            await expect(page.locator("#accountPanel")).toContainText("This is your account");
+            await page.locator('[data-account-tab="api-keys"]').click();
+            await page.locator("#accountApiKeyName").fill("Mobile key");
+            await page.locator("#accountApiKeyCreate").click();
+            await expect(page.locator("#accountApiKeyReveal")).toBeVisible();
+            await assertNoOverflow("owner api-keys reveal");
+
+            await page.locator("#sidebarOpenBtn").click();
+            await page.waitForTimeout(200);
+            await page.locator("#sidebarSignOutBtn").click();
+            await expect(page.locator("#sidebarAccountGuest")).toBeVisible();
+
+            // Admin /admin across all tabs and themes.
+            await page.locator("#sidebarOpenBtn").click();
+            await page.waitForTimeout(200);
+            await signInWithModal(page, "admin", "admin-password");
+            await page.goto(`${BASE}/admin`, { waitUntil: "domcontentloaded" });
+            await expect(page.locator(".account-admin")).toBeVisible();
+
+            for (const tab of ["users", "api-keys", "audit-logs", "health"]) {
+                await page.locator(`[data-admin-tab="${tab}"]`).click();
+                for (const theme of ["dark", "light", "blue"]) {
+                    await page.evaluate((value) => {
+                        document.documentElement.setAttribute("data-theme", value);
+                    }, theme);
+                    await assertNoOverflow(`admin ${tab} ${theme}`);
+                }
+            }
+
+            await page.waitForTimeout(300);
+            expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
+            expect(consoleErrors).toEqual([]);
+        }, 60000);
+    });
 });

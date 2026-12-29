@@ -29,6 +29,10 @@ import {
     catalogItemUrl,
     formatAssetType,
     filterEquipped,
+    formatBytesCompact,
+    formatUptimeCompact,
+    apiKeyDisplayStatus,
+    formatAuditMetadata,
     escapeHTML,
     explorerNode,
     disposeMaterial,
@@ -358,6 +362,30 @@ test("group filtering matches group and role names case-insensitively", () => {
     assert.deepEqual(filterGroups(groups, "MODERATOR").map((g) => g.id), [2]);
     assert.equal(filterGroups(groups, "nope").length, 0);
     assert.deepEqual(filterGroups(null, "x"), []);
+});
+
+test("API key status and admin display helpers format safely", () => {
+    const now = Date.UTC(2026, 0, 10);
+    assert.equal(apiKeyDisplayStatus({ revokedAt: "2026-01-01T00:00:00Z" }, now), "revoked");
+    assert.equal(apiKeyDisplayStatus({ expiresAt: "2026-01-09T00:00:00Z" }, now), "expired");
+    assert.equal(apiKeyDisplayStatus({ expiresAt: "2026-02-01T00:00:00Z" }, now), "active");
+    assert.equal(apiKeyDisplayStatus(null, now), "active");
+
+    assert.equal(formatBytesCompact(512), "512 B");
+    assert.equal(formatBytesCompact(157286400), "150 MB");
+    assert.equal(formatBytesCompact(104857600), "100 MB");
+    assert.equal(formatBytesCompact(62914560), "60.0 MB");
+    assert.equal(formatBytesCompact(-1), "—");
+    assert.equal(formatBytesCompact("bad"), "—");
+
+    assert.equal(formatUptimeCompact(3725), "1h 2m 5s");
+    assert.equal(formatUptimeCompact(90061), "1d 1h 1m 1s");
+    assert.equal(formatUptimeCompact(42), "42s");
+
+    assert.equal(formatAuditMetadata(null), "—");
+    assert.equal(formatAuditMetadata({ username: "demo", role: "admin" }), "username=demo, role=admin");
+    assert.equal(formatAuditMetadata({ nested: { a: 1 } }), 'nested={"a":1}');
+    assert.equal(formatAuditMetadata("plain"), "plain");
 });
 
 test("partial failure detection and hostile profile text escaping", () => {

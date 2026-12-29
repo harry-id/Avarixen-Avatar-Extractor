@@ -51,6 +51,28 @@ test("accent color tile and preset labels are localized in both languages", () =
     setLang("en");
 });
 
+test("API key and Admin strings are localized in English and Indonesian", () => {
+    setLang("en");
+    assert.equal(t("navAdmin"), "Admin");
+    assert.equal(t("accountCreateApiKey"), "Create API key");
+    assert.equal(t("accountApiKeyCreatedTitle"), "API key created");
+    assert.equal(t("adminUnauthorizedTitle"), "Administrator access required");
+    assert.equal(t("adminAuditLogTab"), "Audit Log");
+    assert.equal(t("adminSystemHealthTab"), "System Health");
+    setLang("id");
+    for (const key of [
+        "navAdmin",
+        "accountCreateApiKey",
+        "accountApiKeyCreatedTitle",
+        "adminUnauthorizedTitle",
+        "adminAuditLogTab",
+        "adminSystemHealthTab"
+    ]) {
+        assert.notEqual(t(key), key, `expected Indonesian translation for ${key}`);
+    }
+    setLang("en");
+});
+
 test("missing translation keys fall back to the key itself", () => {
     assert.equal(t("definitelyMissingKey"), "definitelyMissingKey");
 });
