@@ -509,3 +509,77 @@ export function explorerNode(name, meta, cls, depth, warning = null, targetName 
         + eyeHtml
         + `</div>`;
 }
+
+// ---- API keys and Admin display helpers ----
+
+export function formatBytesCompact(bytes) {
+    const value = Number(bytes);
+    if (!Number.isFinite(value) || value < 0) {
+        return "—";
+    }
+    if (value < 1024) {
+        return `${value} B`;
+    }
+    const units = ["KB", "MB", "GB", "TB"];
+    let size = value / 1024;
+    let index = 0;
+    while (size >= 1024 && index < units.length - 1) {
+        size /= 1024;
+        index += 1;
+    }
+    return `${size.toFixed(size >= 100 ? 0 : 1)} ${units[index]}`;
+}
+
+export function formatUptimeCompact(totalSeconds) {
+    const seconds = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+    const days = Math.floor(seconds / 86400);
+    const hours = Math.floor((seconds % 86400) / 3600);
+    const minutes = Math.floor((seconds % 3600) / 60);
+    const secs = seconds % 60;
+    const parts = [];
+    if (days) parts.push(`${days}d`);
+    if (hours || days) parts.push(`${hours}h`);
+    if (minutes || hours || days) parts.push(`${minutes}m`);
+    parts.push(`${secs}s`);
+    return parts.join(" ");
+}
+
+export function apiKeyDisplayStatus(key, now = Date.now()) {
+    if (key && key.revokedAt) {
+        return "revoked";
+    }
+    if (key && key.expiresAt && new Date(key.expiresAt).getTime() <= now) {
+        return "expired";
+    }
+    return "active";
+}
+
+export function formatAuditMetadata(metadata) {
+    if (metadata === null || metadata === undefined || metadata === "") {
+        return "—";
+    }
+    if (typeof metadata === "string") {
+        return metadata;
+    }
+    if (typeof metadata === "object" && !Array.isArray(metadata)) {
+        const entries = Object.entries(metadata);
+        if (!entries.length) {
+            return "—";
+        }
+        return entries
+            .map(([key, value]) => {
+                const rendered = value === null || value === undefined
+                    ? "null"
+                    : typeof value === "object"
+                        ? JSON.stringify(value)
+                        : String(value);
+                return `${key}=${rendered}`;
+            })
+            .join(", ");
+    }
+    try {
+        return JSON.stringify(metadata);
+    } catch {
+        return String(metadata);
+    }
+}

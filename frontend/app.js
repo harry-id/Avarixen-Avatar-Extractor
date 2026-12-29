@@ -46,6 +46,10 @@ import {
     filterEquipped,
     isValidAssetId,
     catalogItemUrl,
+    formatBytesCompact,
+    formatUptimeCompact,
+    apiKeyDisplayStatus,
+    formatAuditMetadata,
     escapeHTML,
     explorerNode,
     disposeMaterialCreator,
@@ -3557,8 +3561,14 @@ let onLocalPrefsChanged = null;
     setSidebarOpenExternal = setSidebarOpen;
     document.querySelectorAll(".nav-item[data-view]").forEach((item) => {
         item.addEventListener("click", () => {
-            if (parseAccountPath(location.pathname)) {
+            if (item.dataset.view === "admin") {
+                navigateToAdmin();
+                return;
+            }
+            if (parseAccountPath(location.pathname) || isAdminPath()) {
                 history.pushState({}, "", "/");
+                adminState.routeActive = false;
+                adminState.routeDenied = false;
             }
             activateView(item.dataset.view);
         });
@@ -3982,7 +3992,46 @@ const accountState = {
     activeTab: "overview",
     sessions: [],
     sessionsLoading: false,
-    sessionsError: null
+    sessionsError: null,
+    apiKeys: [],
+    apiKeysLoading: false,
+    apiKeysError: null,
+    createdApiKey: null
+};
+const adminState = {
+    routeActive: false,
+    routeDenied: false,
+    tab: "users",
+    users: {
+        items: [],
+        loading: false,
+        loaded: false,
+        error: null,
+        q: "",
+        role: "",
+        status: ""
+    },
+    keys: {
+        items: [],
+        loading: false,
+        loaded: false,
+        error: null,
+        q: "",
+        status: ""
+    },
+    logs: {
+        items: [],
+        loading: false,
+        loaded: false,
+        error: null,
+        action: ""
+    },
+    health: {
+        data: null,
+        loading: false,
+        loaded: false,
+        error: null
+    }
 };
 let prefsSyncTimer = null;
 let prefsHydratedUserKey = null;
@@ -4100,15 +4149,22 @@ function renderSidebarAccount() {
         return;
     }
 
+    const adminNav = document.getElementById("navAdmin");
     const user = currentAuthUser;
     if (!user) {
         guestEl.hidden = false;
         userEl.hidden = true;
+        if (adminNav) {
+            adminNav.hidden = true;
+        }
         return;
     }
 
     guestEl.hidden = true;
     userEl.hidden = false;
+    if (adminNav) {
+        adminNav.hidden = user.role !== "admin";
+    }
 
     const label = user.displayName || user.username || "?";
     const avatarEl = document.getElementById("sidebarAccountAvatar");
@@ -4266,9 +4322,15 @@ async function signOutCurrentUser() {
     accountState.activeTab = "overview";
     accountState.sessions = [];
     accountState.sessionsError = null;
+    accountState.apiKeys = [];
+    accountState.createdApiKey = null;
+    adminState.routeActive = false;
+    adminState.routeDenied = false;
     renderSidebarAccount();
     showToast("success", t("authSignedOutToast"));
-    if (accountState.username) {
+    if (isAdminPath()) {
+        await handleAdminRoute();
+    } else if (accountState.username) {
         await loadAccountProfile(accountState.username);
     }
 }
@@ -4322,16 +4384,25 @@ function navigateToAccount(username) {
     if (location.pathname !== target) {
         history.pushState({}, "", target);
     }
+    adminState.routeActive = false;
+    adminState.routeDenied = false;
     loadAccountProfile(username);
 }
 
-async function loadAccountProfile(username) {
+async function loadAccountProfile(username, options = {}) {
+    const adminRoute = Boolean(options.adminRoute);
+    adminState.routeActive = adminRoute;
+    adminState.routeDenied = false;
     const seq = ++accountRequestSeq;
     if (accountState.username !== username) {
         accountState.activeTab = "overview";
         accountState.sessions = [];
         accountState.sessionsError = null;
         accountState.sessionsLoading = false;
+        accountState.apiKeys = [];
+        accountState.apiKeysError = null;
+        accountState.apiKeysLoading = false;
+        accountState.createdApiKey = null;
     }
     accountState.username = username;
     accountState.loading = true;
@@ -4391,6 +4462,22 @@ async function loadAccountProfile(username) {
         accountState.loading = false;
         accountState.profile = profileData.user;
         renderAccountPanel();
+        if (
+            !adminRoute &&
+            currentAuthUser &&
+            currentAuthUser.role === "admin" &&
+            isOwnProfile(currentAuthUser, profileData.user)
+        ) {
+            if (adminState.tab === "users" && !adminState.users.loaded && !adminState.users.loading) {
+                loadAdminUsers();
+            } else if (adminState.tab === "api-keys" && !adminState.keys.loaded && !adminState.keys.loading) {
+                loadAdminApiKeys();
+            } else if (adminState.tab === "audit-logs" && !adminState.logs.loaded && !adminState.logs.loading) {
+                loadAdminAuditLogs();
+            } else if (adminState.tab === "health" && !adminState.health.loaded && !adminState.health.loading) {
+                loadAdminHealth();
+            }
+        }
     } catch {
         if (seq !== accountRequestSeq) {
             return;
@@ -4537,9 +4624,461 @@ function renderOwnerPreferencesContent() {
     );
 }
 
+function formatAccountDateTime(value) {
+    if (!value) {
+        return "—";
+    }
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) {
+        return "—";
+    }
+    try {
+        return new Intl.DateTimeFormat(getCurrentLang() === "id" ? "id-ID" : "en-US", {
+            year: "numeric",
+            month: "short",
+            day: "numeric",
+            hour: "2-digit",
+            minute: "2-digit"
+        }).format(date);
+    } catch {
+        return date.toISOString();
+    }
+}
+
+function apiKeyStatusLabel(status) {
+    if (status === "revoked") {
+        return t("accountApiKeyStatusRevoked");
+    }
+    if (status === "expired") {
+        return t("accountApiKeyStatusExpired");
+    }
+    return t("accountApiKeyStatusActive");
+}
+
+function renderApiKeyStatusPill(key) {
+    const status = apiKeyDisplayStatus(key);
+    return `<span class="api-key-pill is-${status}">${escapeHTML(apiKeyStatusLabel(status))}</span>`;
+}
+
+function renderAccountApiKeysList() {
+    if (accountState.apiKeysLoading) {
+        return `<p class="account-hint">${escapeHTML(t("accountApiKeyLoading"))}</p>`;
+    }
+    if (accountState.apiKeysError) {
+        return `<p class="auth-error" role="alert">${escapeHTML(accountState.apiKeysError)}</p>`;
+    }
+    if (!accountState.apiKeys.length) {
+        return `<p class="account-hint">${escapeHTML(t("accountApiKeyEmpty"))}</p>`;
+    }
+
+    const items = accountState.apiKeys.map((key) => {
+        const status = apiKeyDisplayStatus(key);
+        const prefix = key.keyPrefix ? `${key.keyPrefix}…` : "—";
+        const lastUsed = key.lastUsedAt
+            ? formatAccountDateTime(key.lastUsedAt)
+            : t("accountApiKeyNeverUsed");
+        const expires = key.expiresAt
+            ? formatAccountDateTime(key.expiresAt)
+            : t("accountApiKeyNeverExpires");
+        const meta = [
+            `${t("accountApiKeyUsage")}: ${Number(key.requestCount) || 0}`,
+            `${t("accountApiKeyLastUsed")}: ${lastUsed}`,
+            `${t("accountApiKeyExpires")}: ${expires}`
+        ].join(" · ");
+        const revokeBtn = status === "active"
+            ? `<button type="button" class="account-danger-btn" data-api-key-revoke="${escapeHTML(key.publicId)}">${escapeHTML(t("accountRevoke"))}</button>`
+            : "";
+        return (
+            `<li class="api-key-item" data-api-key-public-id="${escapeHTML(key.publicId)}">` +
+            `<div class="api-key-item-main">` +
+            `<div class="api-key-item-title">${escapeHTML(key.name || "—")} ${renderApiKeyStatusPill(key)}</div>` +
+            `<div class="api-key-item-prefix account-mono">${escapeHTML(prefix)}</div>` +
+            `<div class="api-key-item-meta">${escapeHTML(meta)}</div>` +
+            `</div>` +
+            revokeBtn +
+            `</li>`
+        );
+    }).join("");
+    return `<ul class="api-key-list">${items}</ul>`;
+}
+
+function renderOwnerApiKeysContent() {
+    const reveal = accountState.createdApiKey
+        ? (
+            `<div class="api-key-reveal" id="accountApiKeyReveal" role="status">` +
+            `<h3>${escapeHTML(t("accountApiKeyCreatedTitle"))}</h3>` +
+            `<p class="api-key-reveal-warning">${escapeHTML(t("accountApiKeyCreatedWarning"))}</p>` +
+            `<div class="api-key-reveal-value"><code id="accountApiKeyRaw">${escapeHTML(accountState.createdApiKey.raw)}</code></div>` +
+            `<div class="account-form-actions">` +
+            `<button type="button" class="primary-button" data-account-action="copy-api-key">${escapeHTML(t("accountApiKeyCopy"))}</button>` +
+            `<button type="button" class="account-back-btn" data-account-action="dismiss-api-key">${escapeHTML(t("accountApiKeyDismiss"))}</button>` +
+            `</div>` +
+            `</div>`
+        )
+        : "";
+    const expiryOptions = [
+        ["", t("accountApiKeyExpiryNever")],
+        ["7", t("accountApiKeyExpiryDays", { count: 7 })],
+        ["30", t("accountApiKeyExpiryDays", { count: 30 })],
+        ["90", t("accountApiKeyExpiryDays", { count: 90 })],
+        ["365", t("accountApiKeyExpiryDays", { count: 365 })]
+    ].map(([value, label]) =>
+        `<option value="${escapeHTML(value)}">${escapeHTML(label)}</option>`
+    ).join("");
+
+    return (
+        `<div class="account-overview" role="tabpanel">` +
+        `<p class="account-hint">${escapeHTML(t("accountApiKeysHint"))}</p>` +
+        reveal +
+        `<form id="accountApiKeyForm" class="account-form" novalidate>` +
+        `<h3>${escapeHTML(t("accountCreateApiKey"))}</h3>` +
+        `<label class="auth-field"><span>${escapeHTML(t("accountApiKeyName"))}</span>` +
+        `<input type="text" id="accountApiKeyName" maxlength="64" autocomplete="off" placeholder="${escapeHTML(t("accountApiKeyNamePlaceholder"))}"></label>` +
+        `<label class="auth-field"><span>${escapeHTML(t("accountApiKeyExpiry"))}</span>` +
+        `<select id="accountApiKeyExpiry">${expiryOptions}</select></label>` +
+        `<p id="accountApiKeyError" class="auth-error" role="alert" hidden></p>` +
+        `<div class="account-form-actions"><button type="submit" id="accountApiKeyCreate" class="primary-button">${escapeHTML(t("accountApiKeyCreate"))}</button></div>` +
+        `</form>` +
+        `<div class="account-api-keys" id="accountApiKeysList">${renderAccountApiKeysList()}</div>` +
+        `</div>`
+    );
+}
+
+function adminHealthCard(labelKey, value) {
+    return (
+        `<div class="admin-health-card">` +
+        `<span class="admin-health-label">${escapeHTML(t(labelKey))}</span>` +
+        `<strong class="admin-health-value">${escapeHTML(value === null || value === undefined || value === "" ? "—" : String(value))}</strong>` +
+        `</div>`
+    );
+}
+
+function renderAdminUsersContent() {
+    const state = adminState.users;
+    const roleOptions = [
+        ["", t("adminFilterAllRoles")],
+        ["user", t("accountRoleUser")],
+        ["admin", t("accountRoleAdmin")]
+    ].map(([value, label]) =>
+        `<option value="${escapeHTML(value)}"${state.role === value ? " selected" : ""}>${escapeHTML(label)}</option>`
+    ).join("");
+    const statusOptions = [
+        ["", t("adminFilterAllStatuses")],
+        ["active", t("accountStatusActive")],
+        ["suspended", t("accountStatusSuspended")]
+    ].map(([value, label]) =>
+        `<option value="${escapeHTML(value)}"${state.status === value ? " selected" : ""}>${escapeHTML(label)}</option>`
+    ).join("");
+
+    let body;
+    if (state.loading) {
+        body = `<p class="account-hint">${escapeHTML(t("adminLoading"))}</p>`;
+    } else if (state.error) {
+        body = `<p class="auth-error" role="alert">${escapeHTML(state.error)}</p>`;
+    } else if (!state.items.length) {
+        body = `<p class="account-hint">${escapeHTML(t("adminNoUsers"))}</p>`;
+    } else {
+        const selfPublicId = currentAuthUser ? currentAuthUser.publicId : null;
+        body = `<div class="admin-card-list">` + state.items.map((user) => {
+            const isSelf = Boolean(selfPublicId && user.publicId === selfPublicId);
+            const isAdmin = user.role === "admin";
+            const isSuspended = user.status === "suspended";
+            const nextRole = isAdmin ? "user" : "admin";
+            const nextStatus = isSuspended ? "active" : "suspended";
+            const disableDemote = isSelf && nextRole !== "admin";
+            const disableSuspend = isSelf && nextStatus !== "active";
+            return (
+                `<div class="admin-card admin-user-card" data-admin-user="${escapeHTML(user.publicId)}">` +
+                `<div class="admin-card-head">` +
+                `<div class="admin-card-title">${escapeHTML(user.displayName || user.username || "—")} <span class="admin-handle">@${escapeHTML(user.username || "")}</span></div>` +
+                `<div class="admin-card-pills">` +
+                `<span class="admin-pill ${isAdmin ? "is-admin" : ""}">${escapeHTML(isAdmin ? t("accountRoleAdmin") : t("accountRoleUser"))}</span>` +
+                `<span class="admin-pill ${isSuspended ? "is-suspended" : "is-active"}">${escapeHTML(isSuspended ? t("accountStatusSuspended") : t("accountStatusActive"))}</span>` +
+                `</div>` +
+                `</div>` +
+                `<div class="admin-card-meta">` +
+                `${escapeHTML(user.email || "—")} · ${escapeHTML(user.publicId || "—")}` +
+                `</div>` +
+                `<div class="admin-card-meta">` +
+                `${escapeHTML(t("adminActiveKeys"))}: ${Number(user.activeKeyCount) || 0} · ` +
+                `${escapeHTML(t("adminActiveSessions"))}: ${Number(user.activeSessionCount) || 0} · ` +
+                `${escapeHTML(t("accountJoinedLabel"))}: ${escapeHTML(formatAccountDate(user.createdAt))}` +
+                `</div>` +
+                (isSelf ? `<p class="admin-self-hint">${escapeHTML(t("adminSelfActionHint"))}</p>` : "") +
+                `<div class="admin-card-actions">` +
+                `<button type="button" class="account-back-btn" data-admin-action="toggle-role" data-user-public-id="${escapeHTML(user.publicId)}" data-next-role="${escapeHTML(nextRole)}"${disableDemote ? " disabled" : ""}>${escapeHTML(isAdmin ? t("adminDemote") : t("adminPromote"))}</button>` +
+                `<button type="button" class="account-back-btn" data-admin-action="toggle-status" data-user-public-id="${escapeHTML(user.publicId)}" data-next-status="${escapeHTML(nextStatus)}"${disableSuspend ? " disabled" : ""}>${escapeHTML(isSuspended ? t("adminUnsuspend") : t("adminSuspend"))}</button>` +
+                `<button type="button" class="account-danger-btn" data-admin-action="revoke-user-sessions" data-user-public-id="${escapeHTML(user.publicId)}">${escapeHTML(t("adminForceLogout"))}</button>` +
+                `</div>` +
+                `</div>`
+            );
+        }).join("") + `</div>`;
+    }
+
+    return (
+        `<div class="account-overview admin-tab-content" role="tabpanel">` +
+        `<form id="adminUserFilters" class="admin-toolbar">` +
+        `<input type="text" id="adminUserSearch" placeholder="${escapeHTML(t("adminSearchUsersPlaceholder"))}" value="${escapeHTML(state.q)}" autocomplete="off">` +
+        `<select id="adminUserRoleFilter" aria-label="${escapeHTML(t("accountRoleLabel"))}">${roleOptions}</select>` +
+        `<select id="adminUserStatusFilter" aria-label="${escapeHTML(t("accountStatusLabel"))}">${statusOptions}</select>` +
+        `<button type="submit" class="account-back-btn">${escapeHTML(t("adminApply"))}</button>` +
+        `<button type="button" class="account-back-btn" data-admin-action="refresh-users">${escapeHTML(t("adminRefresh"))}</button>` +
+        `</form>` +
+        `<div id="adminUsersList">${body}</div>` +
+        `</div>`
+    );
+}
+
+function renderAdminApiKeysContent() {
+    const state = adminState.keys;
+    const statusOptions = [
+        ["", t("adminFilterAllStatuses")],
+        ["active", t("accountApiKeyStatusActive")],
+        ["revoked", t("accountApiKeyStatusRevoked")],
+        ["expired", t("accountApiKeyStatusExpired")]
+    ].map(([value, label]) =>
+        `<option value="${escapeHTML(value)}"${state.status === value ? " selected" : ""}>${escapeHTML(label)}</option>`
+    ).join("");
+
+    let body;
+    if (state.loading) {
+        body = `<p class="account-hint">${escapeHTML(t("adminLoading"))}</p>`;
+    } else if (state.error) {
+        body = `<p class="auth-error" role="alert">${escapeHTML(state.error)}</p>`;
+    } else if (!state.items.length) {
+        body = `<p class="account-hint">${escapeHTML(t("adminNoApiKeys"))}</p>`;
+    } else {
+        body = `<div class="admin-card-list">` + state.items.map((key) => {
+            const status = apiKeyDisplayStatus(key);
+            const prefix = key.keyPrefix ? `${key.keyPrefix}…` : "—";
+            const lastUsed = key.lastUsedAt
+                ? formatAccountDateTime(key.lastUsedAt)
+                : t("accountApiKeyNeverUsed");
+            const expires = key.expiresAt
+                ? formatAccountDateTime(key.expiresAt)
+                : t("accountApiKeyNeverExpires");
+            const revokeBtn = status === "revoked"
+                ? ""
+                : `<button type="button" class="account-danger-btn" data-admin-action="revoke-admin-key" data-key-public-id="${escapeHTML(key.publicId)}">${escapeHTML(t("accountRevoke"))}</button>`;
+            return (
+                `<div class="admin-card admin-key-card" data-admin-key="${escapeHTML(key.publicId)}">` +
+                `<div class="admin-card-head">` +
+                `<div class="admin-card-title">${escapeHTML(key.name || "—")}</div>` +
+                `<div class="admin-card-pills">${renderApiKeyStatusPill(key)}</div>` +
+                `</div>` +
+                `<div class="admin-card-meta">` +
+                `<span class="account-mono">${escapeHTML(prefix)}</span> · ` +
+                `${escapeHTML(key.ownerUsername || "—")} · ${escapeHTML(key.publicId || "—")}` +
+                `</div>` +
+                `<div class="admin-card-meta">` +
+                `${escapeHTML(t("accountApiKeyUsage"))}: ${Number(key.requestCount) || 0} · ` +
+                `${escapeHTML(t("accountApiKeyLastUsed"))}: ${escapeHTML(lastUsed)} · ` +
+                `${escapeHTML(t("accountApiKeyExpires"))}: ${escapeHTML(expires)}` +
+                `</div>` +
+                `<div class="admin-card-actions">${revokeBtn}</div>` +
+                `</div>`
+            );
+        }).join("") + `</div>`;
+    }
+
+    return (
+        `<div class="account-overview admin-tab-content" role="tabpanel">` +
+        `<form id="adminApiKeyFilters" class="admin-toolbar">` +
+        `<input type="text" id="adminApiKeySearch" placeholder="${escapeHTML(t("adminSearchKeysPlaceholder"))}" value="${escapeHTML(state.q)}" autocomplete="off">` +
+        `<select id="adminApiKeyStatusFilter" aria-label="${escapeHTML(t("accountStatusLabel"))}">${statusOptions}</select>` +
+        `<button type="submit" class="account-back-btn">${escapeHTML(t("adminApply"))}</button>` +
+        `<button type="button" class="account-back-btn" data-admin-action="refresh-keys">${escapeHTML(t("adminRefresh"))}</button>` +
+        `</form>` +
+        `<div id="adminApiKeysList">${body}</div>` +
+        `</div>`
+    );
+}
+
+const ADMIN_AUDIT_ACTIONS = [
+    "auth.register",
+    "auth.login",
+    "auth.logout",
+    "profile_updated",
+    "password_changed",
+    "prefs_updated",
+    "session_revoked",
+    "api_key_created",
+    "api_key_revoked",
+    "admin_user_updated",
+    "admin_sessions_revoked",
+    "admin_api_key_revoked",
+    "admin_promoted"
+];
+
+function renderAdminAuditLogsContent() {
+    const state = adminState.logs;
+    const actionList = [...ADMIN_AUDIT_ACTIONS];
+    if (state.action && !actionList.includes(state.action)) {
+        actionList.push(state.action);
+    }
+    const actionOptions = [
+        ["", t("adminFilterAnyAction")],
+        ...actionList.map((action) => [action, action])
+    ].map(([value, label]) =>
+        `<option value="${escapeHTML(value)}"${state.action === value ? " selected" : ""}>${escapeHTML(label)}</option>`
+    ).join("");
+
+    let body;
+    if (state.loading) {
+        body = `<p class="account-hint">${escapeHTML(t("adminLoading"))}</p>`;
+    } else if (state.error) {
+        body = `<p class="auth-error" role="alert">${escapeHTML(state.error)}</p>`;
+    } else if (!state.items.length) {
+        body = `<p class="account-hint">${escapeHTML(t("adminNoAuditLogs"))}</p>`;
+    } else {
+        const rows = state.items.map((entry) => {
+            const target = entry.targetType || entry.targetId
+                ? `${entry.targetType || ""}:${entry.targetId || ""}`
+                : "—";
+            return (
+                `<tr>` +
+                `<td data-label="${escapeHTML(t("adminAuditTime"))}">${escapeHTML(formatAccountDateTime(entry.createdAt))}</td>` +
+                `<td data-label="${escapeHTML(t("adminAuditActor"))}">${escapeHTML(entry.actorUsername || "—")}</td>` +
+                `<td data-label="${escapeHTML(t("adminAuditAction"))}"><code>${escapeHTML(entry.action || "—")}</code></td>` +
+                `<td data-label="${escapeHTML(t("adminAuditTarget"))}">${escapeHTML(target)}</td>` +
+                `<td data-label="${escapeHTML(t("adminAuditMetadata"))}">${escapeHTML(formatAuditMetadata(entry.metadata))}</td>` +
+                `</tr>`
+            );
+        }).join("");
+        body =
+            `<div class="admin-table-wrap">` +
+            `<table class="admin-table">` +
+            `<thead><tr>` +
+            `<th>${escapeHTML(t("adminAuditTime"))}</th>` +
+            `<th>${escapeHTML(t("adminAuditActor"))}</th>` +
+            `<th>${escapeHTML(t("adminAuditAction"))}</th>` +
+            `<th>${escapeHTML(t("adminAuditTarget"))}</th>` +
+            `<th>${escapeHTML(t("adminAuditMetadata"))}</th>` +
+            `</tr></thead>` +
+            `<tbody>${rows}</tbody>` +
+            `</table>` +
+            `</div>`;
+    }
+
+    return (
+        `<div class="account-overview admin-tab-content" role="tabpanel">` +
+        `<form id="adminAuditFilters" class="admin-toolbar">` +
+        `<select id="adminAuditActionFilter" aria-label="${escapeHTML(t("adminAuditAction"))}">${actionOptions}</select>` +
+        `<button type="submit" class="account-back-btn">${escapeHTML(t("adminApply"))}</button>` +
+        `<button type="button" class="account-back-btn" data-admin-action="refresh-logs">${escapeHTML(t("adminRefresh"))}</button>` +
+        `</form>` +
+        `<div id="adminAuditLogsList">${body}</div>` +
+        `</div>`
+    );
+}
+
+function renderAdminHealthContent() {
+    const state = adminState.health;
+    let body;
+    if (state.loading) {
+        body = `<p class="account-hint">${escapeHTML(t("adminLoading"))}</p>`;
+    } else if (state.error) {
+        body = `<p class="auth-error" role="alert">${escapeHTML(state.error)}</p>`;
+    } else if (!state.data) {
+        body = `<p class="account-hint">${escapeHTML(t("adminHealthUnavailable"))}</p>`;
+    } else {
+        const health = state.data;
+        const db = health.db || {};
+        const memory = health.memory || {};
+        const workers = health.workerPool;
+        const queues = health.queues || {};
+        const cache = health.profileCache;
+        const dbStatusKey = db.status === "ok"
+            ? "adminHealthDbOk"
+            : db.status === "error"
+                ? "adminHealthDbError"
+                : "adminHealthDbUnavailable";
+        const dbText = `${t(dbStatusKey)}${Number.isFinite(db.latencyMs) ? ` (${db.latencyMs} ms)` : ""}`;
+        const workerText = workers
+            ? `${workers.active ?? 0} ${t("adminQueueActive")} / ${workers.idle ?? 0} idle / ${workers.size ?? 0} ${t("adminQueueMax")} / ${workers.queued ?? 0} ${t("adminQueueQueued")}`
+            : "—";
+        const queueLabels = {
+            conversion: "adminQueueConversion",
+            parts: "adminQueueParts",
+            downloads: "adminQueueDownloads"
+        };
+        const queueText = Object.entries(queueLabels)
+            .map(([name, labelKey]) => {
+                const q = queues[name] || {};
+                return `${t(labelKey)}: ${q.active ?? 0} ${t("adminQueueActive")}, ${q.queued ?? 0} ${t("adminQueueQueued")}, ${q.maxConcurrent ?? "—"} ${t("adminQueueMax")}`;
+            })
+            .join(" · ");
+        const cacheText = cache
+            ? `${cache.entries ?? 0} ${t("adminHealthEntries")} / ${cache.maxEntries ?? "—"} · ${t("adminHealthTtl")}: ${Math.round((Number(cache.ttlMs) || 0) / 1000)}s`
+            : "—";
+
+        body =
+            `<div class="admin-health-grid">` +
+            adminHealthCard("adminHealthVersion", health.version || "—") +
+            adminHealthCard("adminHealthUptime", formatUptimeCompact(health.uptimeSeconds)) +
+            adminHealthCard("adminHealthAuth", health.authEnabled ? t("accountEnabled") : t("accountDisabled")) +
+            adminHealthCard("adminHealthDb", dbText) +
+            adminHealthCard("adminHealthRss", formatBytesCompact(memory.rssBytes)) +
+            adminHealthCard("adminHealthHeap", `${formatBytesCompact(memory.heapUsedBytes)} / ${formatBytesCompact(memory.heapTotalBytes)}`) +
+            adminHealthCard("adminHealthWorkers", workerText) +
+            adminHealthCard("adminHealthProfileCache", cacheText) +
+            `</div>` +
+            `<div class="admin-health-queues"><span class="admin-health-label">${escapeHTML(t("adminHealthQueues"))}</span>` +
+            `<span class="admin-health-queue-text">${escapeHTML(queueText)}</span></div>`;
+    }
+
+    return (
+        `<div class="account-overview admin-tab-content" role="tabpanel">` +
+        `<div class="admin-toolbar">` +
+        `<button type="button" class="account-back-btn" data-admin-action="refresh-health">${escapeHTML(t("adminRefresh"))}</button>` +
+        `</div>` +
+        `<div id="adminHealthContent">${body}</div>` +
+        `</div>`
+    );
+}
+
+function renderAdminSection() {
+    const tabs = [
+        ["users", "accountUsers"],
+        ["api-keys", "adminApiKeysTab"],
+        ["audit-logs", "adminAuditLogTab"],
+        ["health", "adminSystemHealthTab"]
+    ];
+    const subnav = tabs.map(([tab, labelKey]) =>
+        `<button type="button" class="account-subnav-item${adminState.tab === tab ? " is-active" : ""}" role="tab" aria-selected="${adminState.tab === tab}" data-admin-tab="${tab}">${escapeHTML(t(labelKey))}</button>`
+    ).join("");
+    let content;
+    if (adminState.tab === "api-keys") {
+        content = renderAdminApiKeysContent();
+    } else if (adminState.tab === "audit-logs") {
+        content = renderAdminAuditLogsContent();
+    } else if (adminState.tab === "health") {
+        content = renderAdminHealthContent();
+    } else {
+        content = renderAdminUsersContent();
+    }
+    return (
+        `<details class="account-section account-admin" open>` +
+        `<summary>${escapeHTML(t("accountAdmin"))}</summary>` +
+        `<div class="account-subnav" role="tablist" aria-label="${escapeHTML(t("accountAdmin"))}">${subnav}</div>` +
+        content +
+        `</details>`
+    );
+}
+
 function renderAccountPanel() {
     const container = document.getElementById("accountPanel");
     if (!container) {
+        return;
+    }
+
+    if (adminState.routeDenied) {
+        container.innerHTML =
+            `<div class="account-shell"><div class="placeholder-card account-message admin-denied">` +
+            `<h2>${escapeHTML(t("adminUnauthorizedTitle"))}</h2>` +
+            `<p>${escapeHTML(t("adminUnauthorizedBody"))}</p>` +
+            `<button type="button" class="primary-button" data-account-action="back">` +
+            `${escapeHTML(t("accountBackToExporter"))}</button></div></div>`;
         return;
     }
 
@@ -4597,48 +5136,52 @@ function renderAccountPanel() {
 
     let sectionsHtml = "";
     if (owner) {
-        const selfEmail = (currentAuthUser && currentAuthUser.email) || "—";
-        const statusKey = profile.status === "suspended" || (currentAuthUser && currentAuthUser.status === "suspended")
-            ? "accountStatusSuspended"
-            : "accountStatusActive";
-        const ownerFacts = [
-            accountFact(t("accountEmailLabel"), selfEmail, { mono: true }),
-            accountFact(t("accountRoleLabel"), roleLabel),
-            accountFact(t("accountStatusLabel"), t(statusKey)),
-            accountFact(t("accountJoinedLabel"), formatAccountDate(profile.createdAt)),
-            accountFact(
-                t("accountLastLoginLabel"),
-                formatAccountDate(currentAuthUser && currentAuthUser.lastLoginAt)
-            ),
-            accountFact(t("accountPublicIdLabel"), profile.publicId, { mono: true }),
-            accountFact(t("accountRobloxIdLabel"), profile.robloxUserId, { mono: true })
-        ].join("");
+        if (!adminState.routeActive) {
+            const selfEmail = (currentAuthUser && currentAuthUser.email) || "—";
+            const statusKey = profile.status === "suspended" || (currentAuthUser && currentAuthUser.status === "suspended")
+                ? "accountStatusSuspended"
+                : "accountStatusActive";
+            const ownerFacts = [
+                accountFact(t("accountEmailLabel"), selfEmail, { mono: true }),
+                accountFact(t("accountRoleLabel"), roleLabel),
+                accountFact(t("accountStatusLabel"), t(statusKey)),
+                accountFact(t("accountJoinedLabel"), formatAccountDate(profile.createdAt)),
+                accountFact(
+                    t("accountLastLoginLabel"),
+                    formatAccountDate(currentAuthUser && currentAuthUser.lastLoginAt)
+                ),
+                accountFact(t("accountPublicIdLabel"), profile.publicId, { mono: true }),
+                accountFact(t("accountRobloxIdLabel"), profile.robloxUserId, { mono: true })
+            ].join("");
 
-        const activeTab = accountState.activeTab;
-        const tabButton = (tab, labelKey) =>
-            `<button type="button" class="account-subnav-item${activeTab === tab ? " is-active" : ""}" role="tab" aria-selected="${activeTab === tab}" data-account-tab="${tab}">${escapeHTML(t(labelKey))}</button>`;
+            const activeTab = accountState.activeTab;
+            const tabButton = (tab, labelKey) =>
+                `<button type="button" class="account-subnav-item${activeTab === tab ? " is-active" : ""}" role="tab" aria-selected="${activeTab === tab}" data-account-tab="${tab}">${escapeHTML(t(labelKey))}</button>`;
 
-        let tabContent;
-        if (activeTab === "security") {
-            tabContent = renderOwnerSecurityContent();
-        } else if (activeTab === "preferences") {
-            tabContent = renderOwnerPreferencesContent();
-        } else {
-            tabContent = renderOwnerOverviewContent(profile, ownerFacts);
+            let tabContent;
+            if (activeTab === "security") {
+                tabContent = renderOwnerSecurityContent();
+            } else if (activeTab === "preferences") {
+                tabContent = renderOwnerPreferencesContent();
+            } else if (activeTab === "api-keys") {
+                tabContent = renderOwnerApiKeysContent();
+            } else {
+                tabContent = renderOwnerOverviewContent(profile, ownerFacts);
+            }
+
+            sectionsHtml +=
+                `<details class="account-section" open>` +
+                `<summary>${escapeHTML(t("accountGeneral"))}</summary>` +
+                `<div class="account-subnav" role="tablist" aria-label="${escapeHTML(t("accountGeneral"))}">` +
+                tabButton("overview", "accountOverview") +
+                tabButton("security", "accountSecurity") +
+                tabButton("preferences", "accountPreferences") +
+                tabButton("api-keys", "accountApiKeys") +
+                `<button type="button" class="account-subnav-item is-wip" role="tab" aria-selected="false" disabled>${escapeHTML(t("accountPublishedAssets"))} <span class="nav-badge">${escapeHTML(t("wipBadge"))}</span></button>` +
+                `</div>` +
+                tabContent +
+                `</details>`;
         }
-
-        sectionsHtml +=
-            `<details class="account-section" open>` +
-            `<summary>${escapeHTML(t("accountGeneral"))}</summary>` +
-            `<div class="account-subnav" role="tablist" aria-label="${escapeHTML(t("accountGeneral"))}">` +
-            tabButton("overview", "accountOverview") +
-            tabButton("security", "accountSecurity") +
-            tabButton("preferences", "accountPreferences") +
-            `<button type="button" class="account-subnav-item is-wip" role="tab" aria-selected="false" disabled>${escapeHTML(t("accountPublishedAssets"))} <span class="nav-badge">${escapeHTML(t("wipBadge"))}</span></button>` +
-            `<button type="button" class="account-subnav-item is-wip" role="tab" aria-selected="false" disabled>${escapeHTML(t("accountApiKeys"))} <span class="nav-badge">${escapeHTML(t("wipBadge"))}</span></button>` +
-            `</div>` +
-            tabContent +
-            `</details>`;
     } else {
         sectionsHtml +=
             `<details class="account-section" open>` +
@@ -4651,16 +5194,7 @@ function renderAccountPanel() {
     }
 
     if (isAdmin) {
-        sectionsHtml +=
-            `<details class="account-section account-admin" open>` +
-            `<summary>${escapeHTML(t("accountAdmin"))}</summary>` +
-            `<div class="account-subnav" role="tablist" aria-label="${escapeHTML(t("accountAdmin"))}">` +
-            `<button type="button" class="account-subnav-item is-wip" role="tab" aria-selected="false" disabled>${escapeHTML(t("accountUsers"))} <span class="nav-badge">${escapeHTML(t("wipBadge"))}</span></button>` +
-            `</div>` +
-            `<div class="account-overview">` +
-            `<p class="account-hint">${escapeHTML(t("accountAdminPlaceholder"))}</p>` +
-            `</div>` +
-            `</details>`;
+        sectionsHtml += renderAdminSection();
     }
 
     container.innerHTML =
@@ -4723,12 +5257,17 @@ async function loadAccountSessions() {
 }
 
 async function setAccountTab(tab) {
-    if (!["overview", "security", "preferences"].includes(tab)) {
+    if (!["overview", "security", "preferences", "api-keys"].includes(tab)) {
         return;
+    }
+    if (accountState.activeTab === "api-keys" && tab !== "api-keys") {
+        accountState.createdApiKey = null;
     }
     accountState.activeTab = tab;
     if (tab === "security") {
         await loadAccountSessions();
+    } else if (tab === "api-keys") {
+        await loadAccountApiKeys();
     } else {
         renderAccountPanel();
     }
@@ -4882,6 +5421,359 @@ async function syncAccountPrefsNow() {
     renderAccountPanel();
 }
 
+function copyPlainText(text, onDone, onFail) {
+    const fallback = () => {
+        try {
+            const textarea = document.createElement("textarea");
+            textarea.value = text;
+            textarea.setAttribute("readonly", "");
+            textarea.style.position = "fixed";
+            textarea.style.opacity = "0";
+            document.body.appendChild(textarea);
+            textarea.select();
+            const ok = document.execCommand("copy");
+            textarea.remove();
+            if (ok) {
+                onDone();
+            } else if (onFail) {
+                onFail();
+            }
+        } catch {
+            if (onFail) {
+                onFail();
+            }
+        }
+    };
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        navigator.clipboard.writeText(text).then(onDone, fallback);
+    } else {
+        fallback();
+    }
+}
+
+async function loadAccountApiKeys() {
+    accountState.apiKeysLoading = true;
+    accountState.apiKeysError = null;
+    renderAccountPanel();
+    try {
+        const response = await authApiFetch("/api/account/api-keys");
+        const data = await readJsonSafe(response);
+        if (!response.ok || !data || !data.success) {
+            accountState.apiKeys = [];
+            accountState.apiKeysError =
+                (data && data.message) || t("accountApiKeyListUnavailable");
+        } else {
+            const list = Array.isArray(data.keys)
+                ? data.keys
+                : Array.isArray(data.apiKeys)
+                    ? data.apiKeys
+                    : [];
+            accountState.apiKeys = list;
+        }
+    } catch {
+        accountState.apiKeys = [];
+        accountState.apiKeysError = t("authOffline");
+    } finally {
+        accountState.apiKeysLoading = false;
+        renderAccountPanel();
+    }
+}
+
+async function handleCreateApiKey(form) {
+    const nameInput = document.getElementById("accountApiKeyName");
+    const expiryInput = document.getElementById("accountApiKeyExpiry");
+    const name = (nameInput?.value || "").trim();
+    const expiryRaw = expiryInput?.value || "";
+
+    if (name.length < 1 || name.length > 64) {
+        setAccountFormMessage("accountApiKeyError", t("accountApiKeyErrorName"));
+        return;
+    }
+    let expiresInDays = null;
+    if (expiryRaw !== "") {
+        const numeric = Number(expiryRaw);
+        if (!Number.isInteger(numeric) || numeric < 1 || numeric > 365) {
+            setAccountFormMessage("accountApiKeyError", t("accountApiKeyErrorExpiry"));
+            return;
+        }
+        expiresInDays = numeric;
+    }
+
+    setAccountFormMessage("accountApiKeyError", "");
+    const submitBtn = form.querySelector('button[type="submit"]');
+    if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = t("accountApiKeyCreating");
+    }
+    try {
+        const response = await authApiFetch("/api/account/api-keys", {
+            method: "POST",
+            body: JSON.stringify({ name, expiresInDays })
+        });
+        const data = await readJsonSafe(response);
+        if (!response.ok || !data || !data.success || !data.apiKey) {
+            setAccountFormMessage(
+                "accountApiKeyError",
+                (data && data.message) || t("authGenericError")
+            );
+            return;
+        }
+        accountState.createdApiKey = { raw: data.apiKey, key: data.key || null };
+        form.reset();
+        showToast("success", data.message || t("accountApiKeyCreatedToast"));
+        await loadAccountApiKeys();
+    } catch {
+        setAccountFormMessage("accountApiKeyError", t("authOffline"));
+    } finally {
+        if (submitBtn && submitBtn.isConnected) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = t("accountApiKeyCreate");
+        }
+    }
+}
+
+async function revokeAccountApiKey(publicId) {
+    if (!publicId) {
+        return;
+    }
+    try {
+        const response = await authApiFetch(
+            `/api/account/api-keys/${encodeURIComponent(publicId)}`,
+            { method: "DELETE" }
+        );
+        const data = await readJsonSafe(response);
+        if (!response.ok || !data || !data.success) {
+            showToast("error", (data && data.message) || t("authGenericError"));
+            await loadAccountApiKeys();
+            return;
+        }
+        showToast("success", data.message || t("accountApiKeyRevokedToast"));
+        await loadAccountApiKeys();
+    } catch {
+        showToast("error", t("authOffline"));
+    }
+}
+
+function isAdminPath(pathname = location.pathname) {
+    return pathname === "/admin" || pathname === "/admin/";
+}
+
+async function loadAdminUsers() {
+    const state = adminState.users;
+    state.loading = true;
+    state.error = null;
+    renderAccountPanel();
+    try {
+        const params = new URLSearchParams({ page: "1", limit: "50" });
+        if (state.q) params.set("q", state.q);
+        if (state.role) params.set("role", state.role);
+        if (state.status) params.set("status", state.status);
+        const response = await authApiFetch(`/api/admin/users?${params.toString()}`);
+        const data = await readJsonSafe(response);
+        if (!response.ok || !data || !data.success) {
+            state.items = [];
+            state.error = (data && data.message) || t("adminUsersUnavailable");
+        } else {
+            state.items = Array.isArray(data.users) ? data.users : [];
+        }
+    } catch {
+        state.items = [];
+        state.error = t("authOffline");
+    } finally {
+        state.loading = false;
+        state.loaded = true;
+        renderAccountPanel();
+    }
+}
+
+async function loadAdminApiKeys() {
+    const state = adminState.keys;
+    state.loading = true;
+    state.error = null;
+    renderAccountPanel();
+    try {
+        const params = new URLSearchParams({ page: "1", limit: "50" });
+        if (state.q) params.set("q", state.q);
+        if (state.status) params.set("status", state.status);
+        const response = await authApiFetch(`/api/admin/api-keys?${params.toString()}`);
+        const data = await readJsonSafe(response);
+        if (!response.ok || !data || !data.success) {
+            state.items = [];
+            state.error = (data && data.message) || t("adminApiKeysUnavailable");
+        } else {
+            state.items = Array.isArray(data.keys) ? data.keys : [];
+        }
+    } catch {
+        state.items = [];
+        state.error = t("authOffline");
+    } finally {
+        state.loading = false;
+        state.loaded = true;
+        renderAccountPanel();
+    }
+}
+
+async function loadAdminAuditLogs() {
+    const state = adminState.logs;
+    state.loading = true;
+    state.error = null;
+    renderAccountPanel();
+    try {
+        const params = new URLSearchParams({ page: "1", limit: "50" });
+        if (state.action) params.set("action", state.action);
+        const response = await authApiFetch(`/api/admin/audit-logs?${params.toString()}`);
+        const data = await readJsonSafe(response);
+        if (!response.ok || !data || !data.success) {
+            state.items = [];
+            state.error = (data && data.message) || t("adminAuditLogsUnavailable");
+        } else {
+            state.items = Array.isArray(data.logs) ? data.logs : [];
+        }
+    } catch {
+        state.items = [];
+        state.error = t("authOffline");
+    } finally {
+        state.loading = false;
+        state.loaded = true;
+        renderAccountPanel();
+    }
+}
+
+async function loadAdminHealth() {
+    const state = adminState.health;
+    state.loading = true;
+    state.error = null;
+    renderAccountPanel();
+    try {
+        const response = await authApiFetch("/api/admin/health");
+        const data = await readJsonSafe(response);
+        if (!response.ok || !data || !data.success) {
+            state.data = null;
+            state.error = (data && data.message) || t("adminHealthUnavailable");
+        } else {
+            state.data = data.health || null;
+        }
+    } catch {
+        state.data = null;
+        state.error = t("authOffline");
+    } finally {
+        state.loading = false;
+        state.loaded = true;
+        renderAccountPanel();
+    }
+}
+
+async function setAdminTab(tab) {
+    if (!["users", "api-keys", "audit-logs", "health"].includes(tab)) {
+        return;
+    }
+    adminState.tab = tab;
+    renderAccountPanel();
+    if (tab === "users") {
+        await loadAdminUsers();
+    } else if (tab === "api-keys") {
+        await loadAdminApiKeys();
+    } else if (tab === "audit-logs") {
+        await loadAdminAuditLogs();
+    } else {
+        await loadAdminHealth();
+    }
+}
+
+async function adminUpdateUser(publicId, payload) {
+    try {
+        const response = await authApiFetch(
+            `/api/admin/users/${encodeURIComponent(publicId)}`,
+            { method: "PATCH", body: JSON.stringify(payload) }
+        );
+        const data = await readJsonSafe(response);
+        if (!response.ok || !data || !data.success) {
+            showToast("error", (data && data.message) || t("adminUserUpdateFailed"));
+            return;
+        }
+        showToast("success", data.message || t("adminUserUpdatedToast"));
+        await loadAdminUsers();
+    } catch {
+        showToast("error", t("authOffline"));
+    }
+}
+
+async function adminRevokeUserSessions(publicId) {
+    try {
+        const response = await authApiFetch(
+            `/api/admin/users/${encodeURIComponent(publicId)}/revoke-sessions`,
+            { method: "POST", body: "{}" }
+        );
+        const data = await readJsonSafe(response);
+        if (!response.ok || !data || !data.success) {
+            showToast("error", (data && data.message) || t("adminActionFailed"));
+            return;
+        }
+        showToast("success", data.message || t("adminSessionsRevokedToast"));
+        await loadAdminUsers();
+    } catch {
+        showToast("error", t("authOffline"));
+    }
+}
+
+async function adminRevokeApiKey(publicId) {
+    try {
+        const response = await authApiFetch(
+            `/api/admin/api-keys/${encodeURIComponent(publicId)}`,
+            { method: "DELETE" }
+        );
+        const data = await readJsonSafe(response);
+        if (!response.ok || !data || !data.success) {
+            showToast("error", (data && data.message) || t("adminActionFailed"));
+            return;
+        }
+        showToast("success", data.message || t("adminKeyRevokedToast"));
+        await loadAdminApiKeys();
+    } catch {
+        showToast("error", t("authOffline"));
+    }
+}
+
+async function handleAdminRoute() {
+    if (!isAdminPath()) {
+        return false;
+    }
+    showAccountPanelView();
+    if (!currentAuthUser) {
+        await refreshAuthMe();
+    }
+    if (!currentAuthUser || currentAuthUser.role !== "admin") {
+        adminState.routeDenied = true;
+        adminState.routeActive = false;
+        accountState.username = null;
+        accountState.profile = null;
+        accountState.loading = false;
+        accountState.errorKey = null;
+        renderAccountPanel();
+        return true;
+    }
+    adminState.routeDenied = false;
+    adminState.routeActive = true;
+    await loadAccountProfile(currentAuthUser.username, { adminRoute: true });
+    if (adminState.tab === "users") {
+        await loadAdminUsers();
+    } else if (adminState.tab === "api-keys") {
+        await loadAdminApiKeys();
+    } else if (adminState.tab === "audit-logs") {
+        await loadAdminAuditLogs();
+    } else {
+        await loadAdminHealth();
+    }
+    return true;
+}
+
+function navigateToAdmin() {
+    if (!isAdminPath()) {
+        history.pushState({}, "", "/admin");
+    }
+    handleAdminRoute();
+}
+
 function initAuthAndAccount() {
     const modalEl = document.getElementById("authModal");
     const formEl = document.getElementById("authForm");
@@ -4972,7 +5864,9 @@ function initAuthAndAccount() {
                     ? t("authRegisteredToast", { username })
                     : t("authWelcome", { username })
             );
-            if (accountState.username) {
+            if (isAdminPath()) {
+                await handleAdminRoute();
+            } else if (accountState.username) {
                 await loadAccountProfile(accountState.username);
             }
         } catch {
@@ -5003,10 +5897,52 @@ function initAuthAndAccount() {
             return;
         }
 
+        const adminTabEl = event.target.closest("[data-admin-tab]");
+        if (adminTabEl) {
+            event.preventDefault();
+            setAdminTab(adminTabEl.dataset.adminTab);
+            return;
+        }
+
         const revokeEl = event.target.closest("[data-session-revoke]");
         if (revokeEl) {
             event.preventDefault();
             revokeAccountSession(revokeEl.dataset.sessionRevoke);
+            return;
+        }
+
+        const apiKeyRevokeEl = event.target.closest("[data-api-key-revoke]");
+        if (apiKeyRevokeEl) {
+            event.preventDefault();
+            revokeAccountApiKey(apiKeyRevokeEl.dataset.apiKeyRevoke);
+            return;
+        }
+
+        const adminActionEl = event.target.closest("[data-admin-action]");
+        if (adminActionEl) {
+            event.preventDefault();
+            const action = adminActionEl.dataset.adminAction;
+            if (action === "toggle-role") {
+                adminUpdateUser(adminActionEl.dataset.userPublicId, {
+                    role: adminActionEl.dataset.nextRole
+                });
+            } else if (action === "toggle-status") {
+                adminUpdateUser(adminActionEl.dataset.userPublicId, {
+                    status: adminActionEl.dataset.nextStatus
+                });
+            } else if (action === "revoke-user-sessions") {
+                adminRevokeUserSessions(adminActionEl.dataset.userPublicId);
+            } else if (action === "revoke-admin-key") {
+                adminRevokeApiKey(adminActionEl.dataset.keyPublicId);
+            } else if (action === "refresh-users") {
+                loadAdminUsers();
+            } else if (action === "refresh-keys") {
+                loadAdminApiKeys();
+            } else if (action === "refresh-logs") {
+                loadAdminAuditLogs();
+            } else if (action === "refresh-health") {
+                loadAdminHealth();
+            }
             return;
         }
 
@@ -5018,9 +5954,11 @@ function initAuthAndAccount() {
         if (action === "signout") {
             signOutCurrentUser();
         } else if (action === "back") {
-            if (parseAccountPath(location.pathname)) {
+            if (parseAccountPath(location.pathname) || isAdminPath()) {
                 history.pushState({}, "", "/");
             }
+            adminState.routeActive = false;
+            adminState.routeDenied = false;
             if (typeof activateViewExternal === "function") {
                 activateViewExternal("exporter");
             }
@@ -5028,6 +5966,18 @@ function initAuthAndAccount() {
             revokeOtherAccountSessions();
         } else if (action === "sync-prefs") {
             syncAccountPrefsNow();
+        } else if (action === "copy-api-key") {
+            const raw = accountState.createdApiKey && accountState.createdApiKey.raw;
+            if (raw) {
+                copyPlainText(
+                    raw,
+                    () => showToast("success", t("accountApiKeyCopied")),
+                    () => showToast("error", t("authGenericError"))
+                );
+            }
+        } else if (action === "dismiss-api-key") {
+            accountState.createdApiKey = null;
+            renderAccountPanel();
         }
     });
 
@@ -5042,10 +5992,55 @@ function initAuthAndAccount() {
         } else if (form.id === "accountPasswordForm") {
             event.preventDefault();
             handlePasswordChange(form);
+        } else if (form.id === "accountApiKeyForm") {
+            event.preventDefault();
+            handleCreateApiKey(form);
+        } else if (form.id === "adminUserFilters") {
+            event.preventDefault();
+            adminState.users.q = (document.getElementById("adminUserSearch")?.value || "").trim();
+            adminState.users.role = document.getElementById("adminUserRoleFilter")?.value || "";
+            adminState.users.status = document.getElementById("adminUserStatusFilter")?.value || "";
+            loadAdminUsers();
+        } else if (form.id === "adminApiKeyFilters") {
+            event.preventDefault();
+            adminState.keys.q = (document.getElementById("adminApiKeySearch")?.value || "").trim();
+            adminState.keys.status = document.getElementById("adminApiKeyStatusFilter")?.value || "";
+            loadAdminApiKeys();
+        } else if (form.id === "adminAuditFilters") {
+            event.preventDefault();
+            adminState.logs.action = document.getElementById("adminAuditActionFilter")?.value || "";
+            loadAdminAuditLogs();
+        }
+    });
+
+    accountPanelEl?.addEventListener("change", (event) => {
+        const target = event.target;
+        if (!target || !target.id) {
+            return;
+        }
+        if (
+            target.id === "adminUserRoleFilter" ||
+            target.id === "adminUserStatusFilter"
+        ) {
+            adminState.users.q = (document.getElementById("adminUserSearch")?.value || "").trim();
+            adminState.users.role = document.getElementById("adminUserRoleFilter")?.value || "";
+            adminState.users.status = document.getElementById("adminUserStatusFilter")?.value || "";
+            loadAdminUsers();
+        } else if (target.id === "adminApiKeyStatusFilter") {
+            adminState.keys.q = (document.getElementById("adminApiKeySearch")?.value || "").trim();
+            adminState.keys.status = target.value || "";
+            loadAdminApiKeys();
+        } else if (target.id === "adminAuditActionFilter") {
+            adminState.logs.action = target.value || "";
+            loadAdminAuditLogs();
         }
     });
 
     window.addEventListener("popstate", () => {
+        if (isAdminPath()) {
+            handleAdminRoute();
+            return;
+        }
         const routeUsername = parseAccountPath(location.pathname);
         if (routeUsername) {
             loadAccountProfile(routeUsername);
@@ -5053,6 +6048,11 @@ function initAuthAndAccount() {
             activateViewExternal("exporter");
         }
     });
+
+    if (isAdminPath()) {
+        handleAdminRoute();
+        return;
+    }
 
     const initialRouteUsername = parseAccountPath(location.pathname);
     if (initialRouteUsername) {

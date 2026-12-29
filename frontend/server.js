@@ -51,9 +51,10 @@ app.get(["/", "/index.html"], (req, res) => {
     res.sendFile(path.join(__dirname, "index.html"));
 });
 
-// SPA fallback for account panel routes (/u/:username). index.html references
-// its assets with root-relative URLs so nested routes load cleanly.
-app.get("/u/:username", (req, res) => {
+// SPA fallback for account panel routes (/u/:username) and the admin route.
+// index.html references its assets with root-relative URLs so nested routes
+// load cleanly.
+app.get(["/u/:username", "/admin"], (req, res) => {
     res.setHeader("Cache-Control", "no-cache");
     res.sendFile(path.join(__dirname, "index.html"));
 });
