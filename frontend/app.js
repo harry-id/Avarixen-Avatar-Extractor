@@ -54,6 +54,10 @@ import {
     normalizeWebAuthnRequestOptions,
     serializeRegistrationCredential,
     serializeAuthenticationCredential,
+    isAllowedAssetThumbnailUrl,
+    parseTagInput,
+    presetFromPrefs,
+    buildCommunityQuery,
     escapeHTML,
     explorerNode,
     disposeMaterialCreator,
@@ -147,6 +151,13 @@ function setLanguage(lang) {
     // User Lookup renders dynamic profile cards, so re-render its labels too.
     if (typeof refreshLookupLanguage === "function") {
         refreshLookupLanguage();
+    }
+    // Community assets and the publish modal are dynamic as well.
+    if (typeof refreshCommunityLanguage === "function") {
+        refreshCommunityLanguage();
+    }
+    if (typeof updateAssetModalTexts === "function") {
+        updateAssetModalTexts();
     }
 }
 
@@ -549,6 +560,13 @@ function refreshControls() {
     if (reloadButton) {
         reloadButton.disabled = !hasAvatar;
     }
+    const publishPresetBtn = document.getElementById("publishPresetBtn");
+    if (publishPresetBtn) {
+        publishPresetBtn.hidden = !hasAvatar;
+    }
+    if (typeof syncPublishPresetButton === "function") {
+        syncPublishPresetButton();
+    }
     refreshDownloadReadyState();
 }
 
@@ -927,6 +945,7 @@ let currentUsername = null;
 let currentRigType = null;
 let currentCompatibility = null;
 let currentAssetFiles = null;
+let currentHeadshotUrl = null;
 let currentFlippedNormals = new Set();
 let backfaceCullingEnabled = true;
 
@@ -1393,6 +1412,7 @@ function clearPreview() {
     currentCompatibility = null;
 
     currentAssetFiles = null;
+    currentHeadshotUrl = null;
 
     currentUsername = null;
 
@@ -2161,6 +2181,7 @@ searchButton.addEventListener(
         }
 
         clearPreview();
+        currentHeadshotUrl = null;
 
         const requestToken = ++operationToken;
         // A new search supersedes any in-flight user lookup, download, and export.
@@ -3494,6 +3515,7 @@ updateViewerDiagnostics();
 let activateViewExternal = null;
 let setSidebarOpenExternal = null;
 let applyRemoteAccountPrefs = null;
+let applyExporterPresetExternal = null;
 let getCurrentPrefsSnapshot = null;
 let onLocalPrefsChanged = null;
 {
@@ -3563,6 +3585,9 @@ let onLocalPrefsChanged = null;
             setSidebarOpen(false);
         }
         window.scrollTo({ top: 0 });
+        if (viewName === "community" && typeof onCommunityViewActivated === "function") {
+            onCommunityViewActivated();
+        }
     };
     activateViewExternal = activateView;
     setSidebarOpenExternal = setSidebarOpen;
@@ -3843,6 +3868,52 @@ let onLocalPrefsChanged = null;
         return true;
     }
     applyRemoteAccountPrefs = applyRemotePrefsToLocal;
+
+    // Apply a saved community asset preset to the live exporter controls and
+    // local preferences (kept local so opening a preset does not echo a sync).
+    function applyExporterPreset(preset) {
+        if (!preset || typeof preset !== "object" || Array.isArray(preset)) {
+            return false;
+        }
+        const next = { ...prefs };
+        if (["glb", "obj", "gltf", "fbx"].includes(preset.format)) {
+            next.format = preset.format;
+        }
+        if (["0", "1", "2", "3", "4"].includes(String(preset.subdivision))) {
+            next.subdivision = String(preset.subdivision);
+        }
+        if (preset.rigVersion === "classic" || preset.rigVersion === "standard") {
+            next.rigVersion = preset.rigVersion;
+        }
+        if (preset.bendAll !== undefined) {
+            next.bendAllByDefault = String(
+                preset.bendAll === true || preset.bendAll === "true"
+            );
+        }
+        if (preset.autoRig !== undefined) {
+            next.autoRigByDefault = String(
+                preset.autoRig === true || preset.autoRig === "true"
+            );
+        }
+        prefs = next;
+        try { localStorage.setItem(PREF_KEY, JSON.stringify(prefs)); } catch { /* session-only */ }
+        if (formatSelect) formatSelect.value = next.format;
+        if (subdivisionSelect) subdivisionSelect.value = next.subdivision;
+        if (rigVersionSelect) rigVersionSelect.value = next.rigVersion;
+        if (bendAllCheckbox) bendAllCheckbox.checked = next.bendAllByDefault === "true";
+        if (autoRigCheckbox) autoRigCheckbox.checked = next.autoRigByDefault === "true";
+        if (meshQualityEl) meshQualityEl.value = next.subdivision;
+        if (rigVersionEl) rigVersionEl.value = next.rigVersion;
+        if (autoRigEl) autoRigEl.checked = next.autoRigByDefault === "true";
+        if (bendAccessoriesEl) bendAccessoriesEl.checked = next.bendAllByDefault === "true";
+        if (typeof setSelectedFormat === "function") setSelectedFormat(next.format);
+        updateOptionVisibility();
+        updateExtPill();
+        updateFilenamePreview();
+        return true;
+    }
+    applyExporterPresetExternal = applyExporterPreset;
+
     getCurrentPrefsSnapshot = () => ({ ...prefs });
 
     updateExtPill();
@@ -4013,8 +4084,27 @@ const accountState = {
     apiKeys: [],
     apiKeysLoading: false,
     apiKeysError: null,
-    createdApiKey: null
+    createdApiKey: null,
+    assets: [],
+    assetsLoading: false,
+    assetsError: null,
+    assetsLoaded: false
 };
+const communityState = {
+    assets: [],
+    total: 0,
+    loading: false,
+    loaded: false,
+    error: null,
+    q: "",
+    tag: "",
+    rig: "",
+    sort: "newest",
+    page: 1,
+    limit: 12,
+    availableTags: []
+};
+let assetModalState = { mode: "create", publicId: null };
 const adminState = {
     routeActive: false,
     routeDenied: false,
@@ -4042,6 +4132,14 @@ const adminState = {
         loaded: false,
         error: null,
         action: ""
+    },
+    assets: {
+        items: [],
+        loading: false,
+        loaded: false,
+        error: null,
+        q: "",
+        status: ""
     },
     health: {
         data: null,
@@ -4164,6 +4262,9 @@ function renderSidebarAccount() {
     const userEl = document.getElementById("sidebarAccountUser");
     if (!guestEl || !userEl) {
         return;
+    }
+    if (typeof syncPublishPresetButton === "function") {
+        syncPublishPresetButton();
     }
 
     const adminNav = document.getElementById("navAdmin");
@@ -4342,6 +4443,10 @@ async function signOutCurrentUser() {
     accountState.sessionsError = null;
     accountState.apiKeys = [];
     accountState.createdApiKey = null;
+    accountState.assets = [];
+    accountState.assetsError = null;
+    accountState.assetsLoading = false;
+    accountState.assetsLoaded = false;
     accountState.passkeys = [];
     accountState.passkeysError = null;
     accountState.passkeysLoading = false;
@@ -4429,6 +4534,10 @@ async function loadAccountProfile(username, options = {}) {
         accountState.apiKeysError = null;
         accountState.apiKeysLoading = false;
         accountState.createdApiKey = null;
+        accountState.assets = [];
+        accountState.assetsError = null;
+        accountState.assetsLoading = false;
+        accountState.assetsLoaded = false;
         accountState.passkeys = [];
         accountState.passkeysError = null;
         accountState.passkeysLoading = false;
@@ -4496,6 +4605,9 @@ async function loadAccountProfile(username, options = {}) {
         accountState.loading = false;
         accountState.profile = profileData.user;
         renderAccountPanel();
+        if (accountState.activeTab === "published-assets" && !accountState.assetsLoaded) {
+            loadAccountAssets();
+        }
         if (
             !adminRoute &&
             currentAuthUser &&
@@ -4508,6 +4620,8 @@ async function loadAccountProfile(username, options = {}) {
                 loadAdminApiKeys();
             } else if (adminState.tab === "audit-logs" && !adminState.logs.loaded && !adminState.logs.loading) {
                 loadAdminAuditLogs();
+            } else if (adminState.tab === "assets" && !adminState.assets.loaded && !adminState.assets.loading) {
+                loadAdminAssets();
             } else if (adminState.tab === "health" && !adminState.health.loaded && !adminState.health.loading) {
                 loadAdminHealth();
             }
@@ -5428,7 +5542,11 @@ const ADMIN_AUDIT_ACTIONS = [
     "admin_user_updated",
     "admin_sessions_revoked",
     "admin_api_key_revoked",
-    "admin_promoted"
+    "admin_promoted",
+    "asset_published",
+    "asset_updated",
+    "asset_deleted",
+    "admin_asset_moderated"
 ];
 
 function renderAdminAuditLogsContent() {
@@ -5558,10 +5676,82 @@ function renderAdminHealthContent() {
     );
 }
 
+function renderAdminAssetsContent() {
+    const state = adminState.assets;
+    const statusOptions = [
+        ["", t("adminFilterAllStatuses")],
+        ["active", t("accountStatusActive")],
+        ["hidden", t("adminAssetStatusHidden")]
+    ].map(([value, label]) =>
+        `<option value="${escapeHTML(value)}"${state.status === value ? " selected" : ""}>${escapeHTML(label)}</option>`
+    ).join("");
+
+    let body;
+    if (state.loading) {
+        body = `<p class="account-hint">${escapeHTML(t("adminLoading"))}</p>`;
+    } else if (state.error) {
+        body = `<p class="auth-error" role="alert">${escapeHTML(state.error)}</p>`;
+    } else if (!state.items.length) {
+        body = `<p class="account-hint">${escapeHTML(t("adminNoAssets"))}</p>`;
+    } else {
+        const rows = state.items.map((asset) => {
+            const isHidden = asset.moderationStatus === "hidden";
+            const nextStatus = isHidden ? "active" : "hidden";
+            const author = asset.author || {};
+            const statusLabel = isHidden ? t("adminAssetStatusHidden") : t("accountStatusActive");
+            const reason = asset.moderationReason
+                ? `<div class="admin-asset-reason">${escapeHTML(t("accountAssetHiddenReason", { reason: asset.moderationReason }))}</div>`
+                : "";
+            return (
+                `<tr data-admin-asset="${escapeHTML(asset.publicId)}">` +
+                `<td data-label="${escapeHTML(t("adminAssetTitle"))}"><strong>${escapeHTML(asset.title || "—")}</strong><div class="admin-card-meta account-mono">${escapeHTML(asset.publicId || "")}</div>${reason}</td>` +
+                `<td data-label="${escapeHTML(t("adminAssetAuthor"))}">@${escapeHTML(author.username || "—")}</td>` +
+                `<td data-label="${escapeHTML(t("adminAssetVisibility"))}">${escapeHTML(asset.visibility === "unlisted" ? t("accountAssetStatusUnlisted") : t("accountAssetStatusPublic"))}</td>` +
+                `<td data-label="${escapeHTML(t("adminAssetStatus"))}"><span class="asset-status-pill ${isHidden ? "is-hidden" : "is-public"}">${escapeHTML(statusLabel)}</span></td>` +
+                `<td data-label="${escapeHTML(t("adminAssetLikes"))}">${Number(asset.likeCount) || 0}</td>` +
+                `<td data-label="${escapeHTML(t("adminAssetActions"))}">` +
+                `<div class="admin-moderation-controls">` +
+                `<input type="text" id="adminAssetReason_${escapeHTML(asset.publicId)}" class="admin-moderation-reason" maxlength="200" placeholder="${escapeHTML(t("adminAssetModerationReasonPlaceholder"))}" autocomplete="off" aria-label="${escapeHTML(t("adminAssetModerationReason"))}">` +
+                `<button type="button" class="${isHidden ? "account-back-btn" : "account-danger-btn"}" data-admin-action="moderate-asset" data-asset-public-id="${escapeHTML(asset.publicId)}" data-next-status="${nextStatus}">${escapeHTML(isHidden ? t("adminAssetRestore") : t("adminAssetHide"))}</button>` +
+                `</div>` +
+                `</td>` +
+                `</tr>`
+            );
+        }).join("");
+        body =
+            `<div class="admin-table-wrap">` +
+            `<table class="admin-table admin-assets-table">` +
+            `<thead><tr>` +
+            `<th>${escapeHTML(t("adminAssetTitle"))}</th>` +
+            `<th>${escapeHTML(t("adminAssetAuthor"))}</th>` +
+            `<th>${escapeHTML(t("adminAssetVisibility"))}</th>` +
+            `<th>${escapeHTML(t("adminAssetStatus"))}</th>` +
+            `<th>${escapeHTML(t("adminAssetLikes"))}</th>` +
+            `<th>${escapeHTML(t("adminAssetActions"))}</th>` +
+            `</tr></thead>` +
+            `<tbody>${rows}</tbody>` +
+            `</table>` +
+            `</div>`;
+    }
+
+    return (
+        `<div class="account-overview admin-tab-content" role="tabpanel">` +
+        `<form id="adminAssetFilters" class="admin-toolbar">` +
+        `<input type="text" id="adminAssetSearch" placeholder="${escapeHTML(t("adminSearchAssetsPlaceholder"))}" value="${escapeHTML(state.q)}" autocomplete="off">` +
+        `<select id="adminAssetStatusFilter" aria-label="${escapeHTML(t("adminAssetStatus"))}">${statusOptions}</select>` +
+        `<button type="submit" class="account-back-btn">${escapeHTML(t("adminApply"))}</button>` +
+        `<button type="button" class="account-back-btn" data-admin-action="refresh-assets">${escapeHTML(t("adminRefresh"))}</button>` +
+        `</form>` +
+        `<div id="adminAssetsList">${body}</div>` +
+        `</div>`
+    );
+}
+
 function renderAdminSection() {
     const tabs = [
         ["users", "accountUsers"],
         ["api-keys", "adminApiKeysTab"],
+        ["assets", "adminAssetsTab"],
         ["audit-logs", "adminAuditLogTab"],
         ["health", "adminSystemHealthTab"]
     ];
@@ -5571,6 +5761,8 @@ function renderAdminSection() {
     let content;
     if (adminState.tab === "api-keys") {
         content = renderAdminApiKeysContent();
+    } else if (adminState.tab === "assets") {
+        content = renderAdminAssetsContent();
     } else if (adminState.tab === "audit-logs") {
         content = renderAdminAuditLogsContent();
     } else if (adminState.tab === "health") {
@@ -5585,6 +5777,162 @@ function renderAdminSection() {
         content +
         `</details>`
     );
+}
+
+function assetRigLabel(asset) {
+    const rig = asset && asset.preset && asset.preset.rigVersion;
+    if (rig === "standard") {
+        return t("rigVersionStandard");
+    }
+    if (rig === "classic") {
+        return t("rigVersionClassic");
+    }
+    return "—";
+}
+
+function assetThumbnailMarkup(asset, className = "published-asset-thumb") {
+    const title = (asset && asset.title) || "";
+    if (asset && isAllowedAssetThumbnailUrl(asset.thumbnailUrl)) {
+        return (
+            `<div class="${className}">` +
+            `<img class="asset-thumb-img" src="${escapeHTML(asset.thumbnailUrl)}" alt="${escapeHTML(t("communityThumbnailAlt", { title }))}" loading="lazy" decoding="async" referrerpolicy="no-referrer">` +
+            `</div>`
+        );
+    }
+    return (
+        `<div class="${className} published-asset-thumb-fallback" aria-label="${escapeHTML(t("communityNoThumbnail"))}">` +
+        `<span aria-hidden="true">▣</span>` +
+        `</div>`
+    );
+}
+
+function assetTagsMarkup(tags) {
+    if (!Array.isArray(tags) || !tags.length) {
+        return "";
+    }
+    return (
+        `<div class="asset-tags">` +
+        tags.map((tag) => `<span class="asset-tag">${escapeHTML(tag)}</span>`).join("") +
+        `</div>`
+    );
+}
+
+function renderOwnerPublishedAssetsContent() {
+    let body;
+    if (accountState.assetsLoading) {
+        body = `<p class="account-hint">${escapeHTML(t("accountAssetsLoading"))}</p>`;
+    } else if (accountState.assetsError) {
+        body = `<p class="auth-error" role="alert">${escapeHTML(accountState.assetsError)}</p>`;
+    } else if (!accountState.assets.length) {
+        body = `<p class="account-hint">${escapeHTML(t("accountAssetsEmpty"))}</p>`;
+    } else {
+        body = `<div class="published-asset-list">` + accountState.assets.map((asset) => {
+            const isHidden = asset.moderationStatus === "hidden";
+            const statusLabel = isHidden
+                ? t("accountAssetStatusHidden")
+                : asset.visibility === "unlisted"
+                    ? t("accountAssetStatusUnlisted")
+                    : t("accountAssetStatusPublic");
+            const statusClass = isHidden
+                ? "is-hidden"
+                : asset.visibility === "unlisted"
+                    ? "is-unlisted"
+                    : "is-public";
+            const reason = isHidden && asset.moderationReason
+                ? `<p class="asset-moderation-reason">${escapeHTML(t("accountAssetHiddenReason", { reason: asset.moderationReason }))}</p>`
+                : "";
+            return (
+                `<article class="published-asset-card" data-owner-asset="${escapeHTML(asset.publicId)}">` +
+                assetThumbnailMarkup(asset) +
+                `<div class="published-asset-body">` +
+                `<div class="published-asset-head">` +
+                `<h4 class="published-asset-title">${escapeHTML(asset.title || "—")}</h4>` +
+                `<span class="asset-status-pill ${statusClass}">${escapeHTML(statusLabel)}</span>` +
+                `</div>` +
+                `<div class="published-asset-meta">${escapeHTML(assetRigLabel(asset))} · ${escapeHTML(t("accountAssetLikes"))}: ${Number(asset.likeCount) || 0} · ${escapeHTML(formatAccountDate(asset.createdAt))}</div>` +
+                (asset.description ? `<p class="published-asset-desc">${escapeHTML(asset.description)}</p>` : "") +
+                assetTagsMarkup(asset.tags) +
+                reason +
+                `<div class="published-asset-actions">` +
+                `<button type="button" class="account-back-btn" data-asset-edit="${escapeHTML(asset.publicId)}">${escapeHTML(t("accountAssetEdit"))}</button>` +
+                `<button type="button" class="account-danger-btn" data-asset-delete="${escapeHTML(asset.publicId)}">${escapeHTML(t("accountAssetDelete"))}</button>` +
+                `</div>` +
+                `</div>` +
+                `</article>`
+            );
+        }).join("") + `</div>`;
+    }
+    return (
+        `<div class="account-overview account-assets" role="tabpanel">` +
+        `<div class="account-sessions-header">` +
+        `<h3>${escapeHTML(t("accountPublishedAssets"))}</h3>` +
+        `<button type="button" class="primary-button" data-account-action="new-asset">${escapeHTML(t("accountAssetNew"))}</button>` +
+        `</div>` +
+        `<p class="account-hint">${escapeHTML(t("accountPublishedAssetsHint"))}</p>` +
+        `<div id="accountAssetsList">${body}</div>` +
+        `</div>`
+    );
+}
+
+function renderVisitorPublishedAssetsContent() {
+    let body;
+    if (accountState.assetsLoading) {
+        body = `<p class="account-hint">${escapeHTML(t("accountAssetsLoading"))}</p>`;
+    } else if (accountState.assetsError) {
+        body = `<p class="auth-error" role="alert">${escapeHTML(accountState.assetsError)}</p>`;
+    } else if (!accountState.assets.length) {
+        body = `<p class="account-hint">${escapeHTML(t("accountAssetsEmpty"))}</p>`;
+    } else {
+        body = `<div class="published-asset-list">` + accountState.assets.map((asset) => {
+            return (
+                `<article class="published-asset-card is-readonly" data-public-asset="${escapeHTML(asset.publicId)}">` +
+                assetThumbnailMarkup(asset) +
+                `<div class="published-asset-body">` +
+                `<div class="published-asset-head">` +
+                `<h4 class="published-asset-title">${escapeHTML(asset.title || "—")}</h4>` +
+                `<span class="asset-status-pill is-public">${escapeHTML(t("accountAssetStatusPublic"))}</span>` +
+                `</div>` +
+                `<div class="published-asset-meta">${escapeHTML(assetRigLabel(asset))} · ${escapeHTML(t("accountAssetLikes"))}: ${Number(asset.likeCount) || 0}</div>` +
+                (asset.description ? `<p class="published-asset-desc">${escapeHTML(asset.description)}</p>` : "") +
+                assetTagsMarkup(asset.tags) +
+                `</div>` +
+                `</article>`
+            );
+        }).join("") + `</div>`;
+    }
+    return (
+        `<div class="account-overview account-assets" role="tabpanel">` +
+        `<p class="account-hint">${escapeHTML(t("accountPublishedAssetsHint"))}</p>` +
+        `<div id="accountAssetsList">${body}</div>` +
+        `</div>`
+    );
+}
+
+async function loadAccountAssets() {
+    const owner = isOwnProfile(currentAuthUser, accountState.profile);
+    const pathName = owner
+        ? "/api/account/assets"
+        : `/api/users/${encodeURIComponent(accountState.username || "")}/assets`;
+    accountState.assetsLoading = true;
+    accountState.assetsError = null;
+    renderAccountPanel();
+    try {
+        const response = await authApiFetch(pathName);
+        const data = await readJsonSafe(response);
+        if (!response.ok || !data || !data.success) {
+            accountState.assets = [];
+            accountState.assetsError = (data && data.message) || t("accountAssetsError");
+        } else {
+            accountState.assets = Array.isArray(data.assets) ? data.assets : [];
+        }
+    } catch {
+        accountState.assets = [];
+        accountState.assetsError = t("authOffline");
+    } finally {
+        accountState.assetsLoading = false;
+        accountState.assetsLoaded = true;
+        renderAccountPanel();
+    }
 }
 
 function renderAccountPanel() {
@@ -5686,6 +6034,8 @@ function renderAccountPanel() {
                 tabContent = renderOwnerPreferencesContent();
             } else if (activeTab === "api-keys") {
                 tabContent = renderOwnerApiKeysContent();
+            } else if (activeTab === "published-assets") {
+                tabContent = renderOwnerPublishedAssetsContent();
             } else {
                 tabContent = renderOwnerOverviewContent(profile, ownerFacts);
             }
@@ -5698,19 +6048,31 @@ function renderAccountPanel() {
                 tabButton("security", "accountSecurity") +
                 tabButton("preferences", "accountPreferences") +
                 tabButton("api-keys", "accountApiKeys") +
-                `<button type="button" class="account-subnav-item is-wip" role="tab" aria-selected="false" disabled>${escapeHTML(t("accountPublishedAssets"))} <span class="nav-badge">${escapeHTML(t("wipBadge"))}</span></button>` +
+                tabButton("published-assets", "accountPublishedAssets") +
                 `</div>` +
                 tabContent +
                 `</details>`;
         }
     } else {
+        const activeTab = accountState.activeTab;
+        const tabButton = (tab, labelKey) =>
+            `<button type="button" class="account-subnav-item${activeTab === tab ? " is-active" : ""}" role="tab" aria-selected="${activeTab === tab}" data-account-tab="${tab}">${escapeHTML(t(labelKey))}</button>`;
+        const tabContent = activeTab === "published-assets"
+            ? renderVisitorPublishedAssetsContent()
+            : (
+                `<div class="account-overview">` +
+                `<p class="account-hint">${escapeHTML(t("accountVisitorNote"))}</p>` +
+                `<dl class="account-facts">${publicFacts}</dl>` +
+                `</div>`
+            );
         sectionsHtml +=
             `<details class="account-section" open>` +
             `<summary>${escapeHTML(t("accountPublicProfile"))}</summary>` +
-            `<div class="account-overview">` +
-            `<p class="account-hint">${escapeHTML(t("accountVisitorNote"))}</p>` +
-            `<dl class="account-facts">${publicFacts}</dl>` +
+            `<div class="account-subnav" role="tablist" aria-label="${escapeHTML(t("accountPublicProfile"))}">` +
+            tabButton("overview", "accountOverview") +
+            tabButton("published-assets", "accountPublishedAssets") +
             `</div>` +
+            tabContent +
             `</details>`;
     }
 
@@ -5778,7 +6140,7 @@ async function loadAccountSessions() {
 }
 
 async function setAccountTab(tab) {
-    if (!["overview", "security", "preferences", "api-keys"].includes(tab)) {
+    if (!["overview", "security", "preferences", "api-keys", "published-assets"].includes(tab)) {
         return;
     }
     if (accountState.activeTab === "api-keys" && tab !== "api-keys") {
@@ -5789,6 +6151,8 @@ async function setAccountTab(tab) {
         await loadSecurityData();
     } else if (tab === "api-keys") {
         await loadAccountApiKeys();
+    } else if (tab === "published-assets") {
+        await loadAccountAssets();
     } else {
         renderAccountPanel();
     }
@@ -6075,6 +6439,694 @@ async function revokeAccountApiKey(publicId) {
     }
 }
 
+// ===== Published Assets: Community view, publish modal, and owner tools =====
+
+function syncPublishPresetButton() {
+    const btn = document.getElementById("publishPresetBtn");
+    if (!btn) {
+        return;
+    }
+    btn.title = currentAuthUser ? t("exporterPublishPreset") : t("exporterPublishSignInHint");
+    btn.setAttribute("aria-label", btn.title);
+}
+
+function findPublishedAsset(publicId) {
+    if (!publicId) {
+        return null;
+    }
+    const pools = [
+        communityState.assets,
+        accountState.assets,
+        adminState.assets.items
+    ];
+    for (const pool of pools) {
+        const found = (pool || []).find((asset) => asset && asset.publicId === publicId);
+        if (found) {
+            return found;
+        }
+    }
+    return null;
+}
+
+function renderCommunityTagChips() {
+    const container = document.getElementById("communityTagChips");
+    if (!container) {
+        return;
+    }
+    container.replaceChildren();
+    const makeChip = (label, value, active) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = `community-tag-chip${active ? " is-active" : ""}`;
+        button.dataset.communityTag = value;
+        button.setAttribute("aria-pressed", String(active));
+        button.textContent = label;
+        return button;
+    };
+    container.append(makeChip(t("communityFilterAllTags"), "", !communityState.tag));
+    for (const tag of communityState.availableTags) {
+        container.append(makeChip(tag, tag, communityState.tag === tag));
+    }
+}
+
+function createCommunityAssetCard(asset) {
+    const card = document.createElement("article");
+    card.className = "community-card";
+    card.dataset.communityCard = asset.publicId;
+
+    const thumb = document.createElement("div");
+    thumb.className = "community-card-thumb";
+    const fallback = document.createElement("div");
+    fallback.className = "community-thumb-fallback";
+    fallback.setAttribute("aria-label", t("communityNoThumbnail"));
+    fallback.title = t("communityNoThumbnail");
+    const glyph = document.createElement("span");
+    glyph.setAttribute("aria-hidden", "true");
+    glyph.textContent = "▣";
+    fallback.append(glyph);
+    if (isAllowedAssetThumbnailUrl(asset.thumbnailUrl)) {
+        const img = document.createElement("img");
+        img.className = "asset-thumb-img";
+        img.loading = "lazy";
+        img.decoding = "async";
+        img.referrerPolicy = "no-referrer";
+        img.alt = t("communityThumbnailAlt", { title: asset.title || "" });
+        img.src = asset.thumbnailUrl;
+        img.addEventListener("error", () => {
+            img.remove();
+            if (!thumb.querySelector(".community-thumb-fallback")) {
+                thumb.append(fallback);
+            }
+        });
+        thumb.append(img);
+    } else {
+        thumb.append(fallback);
+    }
+    card.append(thumb);
+
+    const body = document.createElement("div");
+    body.className = "community-card-body";
+
+    const head = document.createElement("div");
+    head.className = "community-card-head";
+    const title = document.createElement("h3");
+    title.className = "community-card-title";
+    title.textContent = asset.title || "—";
+    head.append(title);
+    const author = asset.author;
+    if (author && author.username) {
+        const authorLink = document.createElement("a");
+        authorLink.className = "community-card-author";
+        authorLink.href = `/u/${encodeURIComponent(author.username)}`;
+        authorLink.dataset.communityAuthor = author.username;
+        authorLink.textContent = `@${author.username}`;
+        head.append(authorLink);
+    }
+    body.append(head);
+
+    const meta = document.createElement("div");
+    meta.className = "community-card-meta";
+    const rig = document.createElement("span");
+    rig.className = "asset-rig-pill";
+    rig.textContent = assetRigLabel(asset);
+    meta.append(rig);
+    if (Array.isArray(asset.tags) && asset.tags.length) {
+        const tags = document.createElement("div");
+        tags.className = "asset-tags";
+        for (const tag of asset.tags) {
+            const chip = document.createElement("span");
+            chip.className = "asset-tag";
+            chip.textContent = String(tag);
+            tags.append(chip);
+        }
+        meta.append(tags);
+    }
+    body.append(meta);
+
+    if (asset.description) {
+        const description = document.createElement("p");
+        description.className = "community-card-desc";
+        description.textContent = asset.description;
+        body.append(description);
+    }
+
+    const actions = document.createElement("div");
+    actions.className = "community-card-actions";
+    const likeBtn = document.createElement("button");
+    likeBtn.type = "button";
+    likeBtn.className = `community-like-btn${asset.likedByMe ? " is-liked" : ""}`;
+    likeBtn.dataset.communityLike = asset.publicId;
+    likeBtn.setAttribute("aria-pressed", String(Boolean(asset.likedByMe)));
+    likeBtn.setAttribute("aria-label", t("communityLike"));
+    likeBtn.textContent = `♥ ${Number(asset.likeCount) || 0}`;
+    actions.append(likeBtn);
+
+    const openBtn = document.createElement("button");
+    openBtn.type = "button";
+    openBtn.className = "primary-button community-open-btn";
+    openBtn.dataset.communityOpen = asset.publicId;
+    openBtn.textContent = t("communityOpenExporter");
+    actions.append(openBtn);
+
+    const lookupBtn = document.createElement("button");
+    lookupBtn.type = "button";
+    lookupBtn.className = "account-back-btn";
+    lookupBtn.dataset.communityLookup = asset.publicId;
+    lookupBtn.textContent = t("communityUserLookup");
+    actions.append(lookupBtn);
+    body.append(actions);
+
+    card.append(body);
+    return card;
+}
+
+function renderCommunity() {
+    const stateEl = document.getElementById("communityState");
+    const grid = document.getElementById("communityGrid");
+    if (grid) {
+        grid.replaceChildren();
+    }
+    renderCommunityTagChips();
+    let message = "";
+    if (communityState.loading) {
+        message = t("communityLoading");
+    } else if (communityState.error) {
+        message = communityState.error;
+    } else if (communityState.loaded && !communityState.assets.length) {
+        message = t("communityEmpty");
+    }
+    if (stateEl) {
+        stateEl.textContent = message;
+        stateEl.hidden = !message;
+        stateEl.classList.toggle("is-error", Boolean(communityState.error));
+    }
+    if (grid) {
+        for (const asset of communityState.assets) {
+            grid.append(createCommunityAssetCard(asset));
+        }
+    }
+}
+
+function refreshCommunityLanguage() {
+    if (document.getElementById("view-community")) {
+        renderCommunity();
+    }
+}
+
+async function loadCommunityAssets() {
+    communityState.loading = true;
+    communityState.error = null;
+    renderCommunity();
+    try {
+        const query = buildCommunityQuery({
+            q: communityState.q,
+            tag: communityState.tag,
+            rig: communityState.rig,
+            sort: communityState.sort,
+            page: communityState.page,
+            limit: communityState.limit
+        });
+        const response = await authApiFetch(`/api/community/assets?${query}`);
+        const data = await readJsonSafe(response);
+        if (!response.ok || !data || !data.success) {
+            communityState.assets = [];
+            communityState.total = 0;
+            communityState.error = (data && data.message) || t("communityError");
+        } else {
+            communityState.assets = Array.isArray(data.assets) ? data.assets : [];
+            communityState.total = Number(data.total) || communityState.assets.length;
+            const known = new Set(communityState.availableTags);
+            for (const asset of communityState.assets) {
+                for (const tag of asset.tags || []) {
+                    if (typeof tag === "string" && tag) {
+                        known.add(tag);
+                    }
+                }
+            }
+            communityState.availableTags = [...known].sort();
+        }
+    } catch {
+        communityState.assets = [];
+        communityState.total = 0;
+        communityState.error = t("authOffline");
+    } finally {
+        communityState.loading = false;
+        communityState.loaded = true;
+        renderCommunity();
+    }
+}
+
+function onCommunityViewActivated() {
+    if (!communityState.loaded && !communityState.loading) {
+        loadCommunityAssets();
+    } else {
+        renderCommunity();
+    }
+}
+
+async function toggleCommunityLike(publicId) {
+    if (!publicId) {
+        return;
+    }
+    if (!currentAuthUser) {
+        showToast("info", t("assetSignInRequired"));
+        openAuthModal("login");
+        return;
+    }
+    try {
+        const response = await authApiFetch(
+            `/api/community/assets/${encodeURIComponent(publicId)}/like`,
+            { method: "POST", body: "{}" }
+        );
+        const data = await readJsonSafe(response);
+        if (response.status === 401) {
+            currentAuthUser = null;
+            renderSidebarAccount();
+            showToast("info", t("assetSignInRequired"));
+            openAuthModal("login");
+            return;
+        }
+        if (!response.ok || !data || !data.success) {
+            showToast("error", (data && data.message) || t("assetLikeFailed"));
+            return;
+        }
+        const updatePool = (pool) => {
+            for (const asset of pool || []) {
+                if (asset && asset.publicId === publicId) {
+                    asset.likedByMe = Boolean(data.liked);
+                    asset.likeCount = Number(data.likeCount) || 0;
+                }
+            }
+        };
+        updatePool(communityState.assets);
+        updatePool(accountState.assets);
+        updatePool(adminState.assets.items);
+        renderCommunity();
+        if (accountState.username && accountState.activeTab === "published-assets") {
+            renderAccountPanel();
+        }
+    } catch {
+        showToast("error", t("authOffline"));
+    }
+}
+
+function openCommunityAssetInExporter(publicId) {
+    const asset = findPublishedAsset(publicId);
+    if (!asset) {
+        return;
+    }
+    if (typeof applyExporterPresetExternal === "function") {
+        applyExporterPresetExternal(asset.preset);
+    }
+    if (typeof activateViewExternal === "function") {
+        activateViewExternal("exporter");
+    } else {
+        activateView("exporter");
+    }
+    searchInput.value = String(asset.robloxUserId || "");
+    searchButton.disabled = false;
+    searchButton.click();
+}
+
+function openCommunityAssetInLookup(publicId) {
+    const asset = findPublishedAsset(publicId);
+    if (!asset) {
+        return;
+    }
+    const query = asset.robloxUsername || String(asset.robloxUserId || "");
+    if (!query) {
+        return;
+    }
+    if (typeof activateViewExternal === "function") {
+        activateViewExternal("lookup");
+    } else {
+        activateView("lookup");
+    }
+    if (lookupInput) {
+        lookupInput.value = query;
+    }
+    if (typeof runUserLookup === "function") {
+        runUserLookup(query);
+    }
+}
+
+function updateAssetModalTexts() {
+    const isEdit = assetModalState.mode === "edit";
+    const titleEl = document.getElementById("assetModalTitle");
+    const submitEl = document.getElementById("assetSubmit");
+    if (titleEl) {
+        titleEl.textContent = t(isEdit ? "assetModalTitleEdit" : "assetModalTitleCreate");
+    }
+    if (submitEl) {
+        submitEl.textContent = t(isEdit ? "assetSaveEdit" : "assetSave");
+    }
+}
+
+function setAssetFormError(message) {
+    const el = document.getElementById("assetFormError");
+    if (!el) {
+        return;
+    }
+    el.textContent = message || "";
+    el.hidden = !message;
+}
+
+function openAssetModal({ mode = "create", asset = {} } = {}) {
+    const modal = document.getElementById("assetModal");
+    if (!modal) {
+        return;
+    }
+    assetModalState = {
+        mode: mode === "edit" ? "edit" : "create",
+        publicId: mode === "edit" ? (asset.publicId || null) : null
+    };
+    const preset = asset.preset && typeof asset.preset === "object"
+        ? asset.preset
+        : presetFromPrefs(typeof getCurrentPrefsSnapshot === "function" ? getCurrentPrefsSnapshot() : {});
+    const setValue = (id, value) => {
+        const el = document.getElementById(id);
+        if (el) el.value = value;
+    };
+    const setChecked = (id, value) => {
+        const el = document.getElementById(id);
+        if (el) el.checked = Boolean(value);
+    };
+    setValue("assetTitle", asset.title || "");
+    setValue("assetDescription", asset.description || "");
+    setValue("assetTags", Array.isArray(asset.tags) ? asset.tags.join(", ") : "");
+    setValue("assetRobloxUserId", asset.robloxUserId !== undefined && asset.robloxUserId !== null ? String(asset.robloxUserId) : "");
+    setValue("assetRobloxUsername", asset.robloxUsername || "");
+    setValue("assetThumbnailUrl", asset.thumbnailUrl || "");
+    setValue("assetVisibility", asset.visibility === "unlisted" ? "unlisted" : "public");
+    setValue("assetPresetFormat", ["glb", "obj", "gltf", "fbx"].includes(preset.format) ? preset.format : "glb");
+    setValue("assetPresetSubdivision", ["0", "1", "2", "3", "4"].includes(String(preset.subdivision)) ? String(preset.subdivision) : "0");
+    setValue("assetPresetRigVersion", preset.rigVersion === "standard" ? "standard" : "classic");
+    setChecked("assetPresetBendAll", preset.bendAll);
+    setChecked("assetPresetAutoRig", preset.autoRig);
+    setAssetFormError("");
+    updateAssetModalTexts();
+    modal.hidden = false;
+    const focusTarget = document.getElementById("assetTitle");
+    if (focusTarget) {
+        setTimeout(() => focusTarget.focus(), 0);
+    }
+}
+
+function closeAssetModal() {
+    const modal = document.getElementById("assetModal");
+    if (modal) {
+        modal.hidden = true;
+    }
+    setAssetFormError("");
+}
+
+function readAssetModalPreset() {
+    return {
+        format: document.getElementById("assetPresetFormat")?.value || "glb",
+        subdivision: document.getElementById("assetPresetSubdivision")?.value || "0",
+        rigVersion: document.getElementById("assetPresetRigVersion")?.value || "classic",
+        bendAll: Boolean(document.getElementById("assetPresetBendAll")?.checked),
+        autoRig: Boolean(document.getElementById("assetPresetAutoRig")?.checked)
+    };
+}
+
+function openCommunityPublish() {
+    if (!currentAuthUser) {
+        showToast("info", t("assetSignInRequired"));
+        openAuthModal("login");
+        return;
+    }
+    openAssetModal({
+        mode: "create",
+        asset: {
+            title: "",
+            description: "",
+            tags: [],
+            robloxUserId: "",
+            robloxUsername: "",
+            thumbnailUrl: null,
+            visibility: "public",
+            preset: presetFromPrefs(typeof getCurrentPrefsSnapshot === "function" ? getCurrentPrefsSnapshot() : {})
+        }
+    });
+}
+
+function openPublishPresetModal() {
+    if (!currentUserId) {
+        return;
+    }
+    if (!currentAuthUser) {
+        showToast("info", t("assetSignInRequired"));
+        openAuthModal("login");
+        return;
+    }
+    const prefs = typeof getCurrentPrefsSnapshot === "function"
+        ? getCurrentPrefsSnapshot()
+        : {};
+    const preset = presetFromPrefs(prefs);
+    const title = `${currentDisplayName || currentUsername || "Roblox"} Avatar`.slice(0, 64);
+    openAssetModal({
+        mode: "create",
+        asset: {
+            title,
+            description: "",
+            tags: [],
+            robloxUserId: String(currentUserId),
+            robloxUsername: currentUsername || "",
+            thumbnailUrl: currentHeadshotUrl || null,
+            visibility: "public",
+            preset
+        }
+    });
+    if (!currentHeadshotUrl) {
+        const userId = String(currentUserId);
+        fetch(`${BACKEND_URL}/api/roblox/profile/${encodeURIComponent(userId)}`, {
+            headers: { Accept: "application/json" }
+        }).then((response) => (response.ok ? response.json() : null)).then((data) => {
+            const headshot = data && data.success && data.profile ? data.profile.headshotUrl : null;
+            if (!isAllowedAssetThumbnailUrl(headshot)) {
+                return;
+            }
+            currentHeadshotUrl = headshot;
+            const modal = document.getElementById("assetModal");
+            const input = document.getElementById("assetThumbnailUrl");
+            if (modal && !modal.hidden && assetModalState.mode === "create" && input && !input.value.trim()) {
+                input.value = headshot;
+            }
+        }).catch(() => {});
+    }
+}
+
+function openAssetEditModal(publicId) {
+    const asset = findPublishedAsset(publicId);
+    if (!asset) {
+        return;
+    }
+    openAssetModal({ mode: "edit", asset });
+}
+
+async function deleteAccountAsset(publicId) {
+    if (!publicId) {
+        return;
+    }
+    try {
+        const response = await authApiFetch(
+            `/api/account/assets/${encodeURIComponent(publicId)}`,
+            { method: "DELETE" }
+        );
+        const data = await readJsonSafe(response);
+        if (!response.ok || !data || !data.success) {
+            showToast("error", (data && data.message) || t("authGenericError"));
+            return;
+        }
+        showToast("success", data.message || t("assetDeletedToast"));
+        communityState.loaded = false;
+        accountState.assetsLoaded = false;
+        if (accountState.username && accountState.activeTab === "published-assets") {
+            await loadAccountAssets();
+        }
+        if (communityState.loaded === false && document.getElementById("view-community") && !document.getElementById("view-community").hidden) {
+            loadCommunityAssets();
+        }
+    } catch {
+        showToast("error", t("authOffline"));
+    }
+}
+
+async function handleAssetFormSubmit(form) {
+    const title = (document.getElementById("assetTitle")?.value || "").trim();
+    const description = (document.getElementById("assetDescription")?.value || "").trim();
+    const tagsRaw = document.getElementById("assetTags")?.value || "";
+    const robloxUserId = (document.getElementById("assetRobloxUserId")?.value || "").trim();
+    const robloxUsername = (document.getElementById("assetRobloxUsername")?.value || "").trim();
+    const thumbnailRaw = (document.getElementById("assetThumbnailUrl")?.value || "").trim();
+    const visibility = document.getElementById("assetVisibility")?.value || "public";
+    const tags = parseTagInput(tagsRaw);
+
+    if (title.length < 1 || title.length > 64) {
+        setAssetFormError(t("assetInvalidTitle"));
+        return;
+    }
+    if (description.length > 280) {
+        setAssetFormError(t("assetInvalidDescription"));
+        return;
+    }
+    if (!/^[1-9]\d{0,19}$/.test(robloxUserId)) {
+        setAssetFormError(t("assetInvalidRobloxId"));
+        return;
+    }
+    if (tags.length > 5 || tags.some((tag) => !/^[a-z0-9-]{1,20}$/.test(tag))) {
+        setAssetFormError(t("assetInvalidTags"));
+        return;
+    }
+    const payload = {
+        title,
+        description,
+        tags,
+        robloxUserId,
+        robloxUsername,
+        thumbnailUrl: thumbnailRaw || null,
+        visibility,
+        preset: readAssetModalPreset()
+    };
+    setAssetFormError("");
+    const submitBtn = document.getElementById("assetSubmit");
+    if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = t("assetSaving");
+    }
+    try {
+        const isEdit = assetModalState.mode === "edit" && assetModalState.publicId;
+        const pathName = isEdit
+            ? `/api/account/assets/${encodeURIComponent(assetModalState.publicId)}`
+            : "/api/account/assets";
+        const response = await authApiFetch(pathName, {
+            method: isEdit ? "PATCH" : "POST",
+            body: JSON.stringify(payload)
+        });
+        const data = await readJsonSafe(response);
+        if (!response.ok || !data || !data.success) {
+            if (response.status === 401) {
+                closeAssetModal();
+                showToast("info", t("assetSignInRequired"));
+                openAuthModal("login");
+                return;
+            }
+            setAssetFormError((data && data.message) || t("assetErrorGeneric"));
+            return;
+        }
+        closeAssetModal();
+        showToast("success", data.message || t(isEdit ? "assetUpdatedToast" : "assetPublishedToast"));
+        communityState.loaded = false;
+        accountState.assetsLoaded = false;
+        if (accountState.username) {
+            if (accountState.activeTab === "published-assets") {
+                await loadAccountAssets();
+            } else {
+                renderAccountPanel();
+            }
+        }
+        if (document.getElementById("view-community") && !document.getElementById("view-community").hidden) {
+            loadCommunityAssets();
+        }
+        if (adminState.routeActive && adminState.tab === "assets") {
+            adminState.assets.loaded = false;
+            loadAdminAssets();
+        }
+    } catch {
+        setAssetFormError(t("authOffline"));
+    } finally {
+        if (submitBtn && submitBtn.isConnected) {
+            submitBtn.disabled = false;
+            updateAssetModalTexts();
+        }
+    }
+}
+
+function initAssetsUI() {
+    const communityForm = document.getElementById("communityFilters");
+    const rigFilter = document.getElementById("communityRigFilter");
+    const sortFilter = document.getElementById("communitySort");
+    const searchInputEl = document.getElementById("communitySearch");
+    const tagChips = document.getElementById("communityTagChips");
+    const communityView = document.getElementById("view-community");
+    const publishPresetBtn = document.getElementById("publishPresetBtn");
+    const assetForm = document.getElementById("assetForm");
+    const assetModal = document.getElementById("assetModal");
+
+    communityForm?.addEventListener("submit", (event) => {
+        event.preventDefault();
+        communityState.q = (searchInputEl?.value || "").trim();
+        communityState.rig = rigFilter?.value || "";
+        communityState.sort = sortFilter?.value || "newest";
+        communityState.page = 1;
+        loadCommunityAssets();
+    });
+    rigFilter?.addEventListener("change", () => {
+        communityState.rig = rigFilter.value || "";
+        communityState.page = 1;
+        loadCommunityAssets();
+    });
+    sortFilter?.addEventListener("change", () => {
+        communityState.sort = sortFilter.value || "newest";
+        communityState.page = 1;
+        loadCommunityAssets();
+    });
+    tagChips?.addEventListener("click", (event) => {
+        const chip = event.target.closest("[data-community-tag]");
+        if (!chip) {
+            return;
+        }
+        const tag = chip.dataset.communityTag || "";
+        communityState.tag = communityState.tag === tag && tag !== "" ? "" : tag;
+        communityState.page = 1;
+        loadCommunityAssets();
+    });
+    document.getElementById("communityPublishBtn")?.addEventListener("click", openCommunityPublish);
+    communityView?.addEventListener("click", (event) => {
+        const likeEl = event.target.closest("[data-community-like]");
+        if (likeEl) {
+            event.preventDefault();
+            toggleCommunityLike(likeEl.dataset.communityLike);
+            return;
+        }
+        const openEl = event.target.closest("[data-community-open]");
+        if (openEl) {
+            event.preventDefault();
+            openCommunityAssetInExporter(openEl.dataset.communityOpen);
+            return;
+        }
+        const lookupEl = event.target.closest("[data-community-lookup]");
+        if (lookupEl) {
+            event.preventDefault();
+            openCommunityAssetInLookup(lookupEl.dataset.communityLookup);
+            return;
+        }
+        const authorEl = event.target.closest("[data-community-author]");
+        if (authorEl) {
+            event.preventDefault();
+            navigateToAccount(authorEl.dataset.communityAuthor);
+        }
+    });
+    publishPresetBtn?.addEventListener("click", openPublishPresetModal);
+    assetForm?.addEventListener("submit", (event) => {
+        event.preventDefault();
+        handleAssetFormSubmit(assetForm);
+    });
+    document.getElementById("assetModalClose")?.addEventListener("click", closeAssetModal);
+    document.getElementById("assetModalCancel")?.addEventListener("click", closeAssetModal);
+    assetModal?.addEventListener("click", (event) => {
+        if (event.target === assetModal) {
+            closeAssetModal();
+        }
+    });
+    document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape" && assetModal && !assetModal.hidden) {
+            closeAssetModal();
+        }
+    });
+}
+
 function isAdminPath(pathname = location.pathname) {
     return pathname === "/admin" || pathname === "/admin/";
 }
@@ -6160,6 +7212,62 @@ async function loadAdminAuditLogs() {
     }
 }
 
+async function loadAdminAssets() {
+    const state = adminState.assets;
+    state.loading = true;
+    state.error = null;
+    renderAccountPanel();
+    try {
+        const params = new URLSearchParams({ page: "1", limit: "50" });
+        if (state.q) params.set("q", state.q);
+        if (state.status) params.set("status", state.status);
+        const response = await authApiFetch(`/api/admin/assets?${params.toString()}`);
+        const data = await readJsonSafe(response);
+        if (!response.ok || !data || !data.success) {
+            state.items = [];
+            state.error = (data && data.message) || t("adminAssetsUnavailable");
+        } else {
+            state.items = Array.isArray(data.assets) ? data.assets : [];
+        }
+    } catch {
+        state.items = [];
+        state.error = t("authOffline");
+    } finally {
+        state.loading = false;
+        state.loaded = true;
+        renderAccountPanel();
+    }
+}
+
+async function adminModerateAsset(publicId, nextStatus) {
+    if (!publicId) {
+        return;
+    }
+    const reasonInput = document.getElementById(`adminAssetReason_${publicId}`);
+    const reason = (reasonInput?.value || "").trim();
+    const payload = { moderationStatus: nextStatus };
+    if (reason) {
+        payload.moderationReason = reason;
+    }
+    try {
+        const response = await authApiFetch(
+            `/api/admin/assets/${encodeURIComponent(publicId)}`,
+            { method: "PATCH", body: JSON.stringify(payload) }
+        );
+        const data = await readJsonSafe(response);
+        if (!response.ok || !data || !data.success) {
+            showToast("error", (data && data.message) || t("adminActionFailed"));
+            return;
+        }
+        showToast("success", data.message || t("adminAssetModeratedToast"));
+        communityState.loaded = false;
+        accountState.assetsLoaded = false;
+        await loadAdminAssets();
+    } catch {
+        showToast("error", t("authOffline"));
+    }
+}
+
 async function loadAdminHealth() {
     const state = adminState.health;
     state.loading = true;
@@ -6185,7 +7293,7 @@ async function loadAdminHealth() {
 }
 
 async function setAdminTab(tab) {
-    if (!["users", "api-keys", "audit-logs", "health"].includes(tab)) {
+    if (!["users", "api-keys", "assets", "audit-logs", "health"].includes(tab)) {
         return;
     }
     adminState.tab = tab;
@@ -6194,6 +7302,8 @@ async function setAdminTab(tab) {
         await loadAdminUsers();
     } else if (tab === "api-keys") {
         await loadAdminApiKeys();
+    } else if (tab === "assets") {
+        await loadAdminAssets();
     } else if (tab === "audit-logs") {
         await loadAdminAuditLogs();
     } else {
@@ -6280,6 +7390,8 @@ async function handleAdminRoute() {
         await loadAdminUsers();
     } else if (adminState.tab === "api-keys") {
         await loadAdminApiKeys();
+    } else if (adminState.tab === "assets") {
+        await loadAdminAssets();
     } else if (adminState.tab === "audit-logs") {
         await loadAdminAuditLogs();
     } else {
@@ -6456,6 +7568,20 @@ function initAuthAndAccount() {
             return;
         }
 
+        const assetEditEl = event.target.closest("[data-asset-edit]");
+        if (assetEditEl) {
+            event.preventDefault();
+            openAssetEditModal(assetEditEl.dataset.assetEdit);
+            return;
+        }
+
+        const assetDeleteEl = event.target.closest("[data-asset-delete]");
+        if (assetDeleteEl) {
+            event.preventDefault();
+            deleteAccountAsset(assetDeleteEl.dataset.assetDelete);
+            return;
+        }
+
         const adminActionEl = event.target.closest("[data-admin-action]");
         if (adminActionEl) {
             event.preventDefault();
@@ -6480,6 +7606,13 @@ function initAuthAndAccount() {
                 loadAdminAuditLogs();
             } else if (action === "refresh-health") {
                 loadAdminHealth();
+            } else if (action === "refresh-assets") {
+                loadAdminAssets();
+            } else if (action === "moderate-asset") {
+                adminModerateAsset(
+                    adminActionEl.dataset.assetPublicId,
+                    adminActionEl.dataset.nextStatus
+                );
             }
             return;
         }
@@ -6491,6 +7624,8 @@ function initAuthAndAccount() {
         const action = actionEl.dataset.accountAction;
         if (action === "signout") {
             signOutCurrentUser();
+        } else if (action === "new-asset") {
+            openCommunityPublish();
         } else if (action === "back") {
             if (parseAccountPath(location.pathname) || isAdminPath()) {
                 history.pushState({}, "", "/");
@@ -6559,6 +7694,11 @@ function initAuthAndAccount() {
             event.preventDefault();
             adminState.logs.action = document.getElementById("adminAuditActionFilter")?.value || "";
             loadAdminAuditLogs();
+        } else if (form.id === "adminAssetFilters") {
+            event.preventDefault();
+            adminState.assets.q = (document.getElementById("adminAssetSearch")?.value || "").trim();
+            adminState.assets.status = document.getElementById("adminAssetStatusFilter")?.value || "";
+            loadAdminAssets();
         }
     });
 
@@ -6582,6 +7722,10 @@ function initAuthAndAccount() {
         } else if (target.id === "adminAuditActionFilter") {
             adminState.logs.action = target.value || "";
             loadAdminAuditLogs();
+        } else if (target.id === "adminAssetStatusFilter") {
+            adminState.assets.q = (document.getElementById("adminAssetSearch")?.value || "").trim();
+            adminState.assets.status = target.value || "";
+            loadAdminAssets();
         }
     });
 
@@ -6615,6 +7759,7 @@ function initAuthAndAccount() {
 }
 
 initAuthAndAccount();
+initAssetsUI();
 
 setLanguage(getCurrentLang());
 

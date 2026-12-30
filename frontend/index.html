@@ -54,7 +54,6 @@
         </button>
         <button type="button" class="nav-item" data-view="community">
             <span data-i18n="navCommunity">Community Assets</span>
-            <span class="nav-badge" data-i18n="wipBadge">WIP</span>
         </button>
         <button type="button" class="nav-item" data-view="about">
             <span data-i18n="aboutWebsite">About Website</span>
@@ -174,6 +173,7 @@
 
         <div class="controls">
         <button id="reloadButton" data-i18n="reloadButton" disabled>Reload Model</button>
+        <button type="button" id="publishPresetBtn" class="publish-preset-btn" hidden data-i18n="exporterPublishPreset">Publish Preset</button>
 
         <div class="dropdown">
             <div class="split-button">
@@ -285,10 +285,30 @@
 </section>
 
 <section id="view-community" class="app-view" hidden>
-    <div class="placeholder-card">
-        <span class="nav-badge" data-i18n="wipBadge">WIP</span>
-        <h2 data-i18n="communityWipTitle">Community Assets — in development</h2>
-        <p data-i18n="communityWipBody">A community asset catalog (models, accessories, outfit presets) is being prepared for contributors.</p>
+    <div class="community-view">
+        <div class="community-header">
+            <div class="community-heading">
+                <h2 data-i18n="communityTitle">Community Assets</h2>
+                <p data-i18n="communitySubtitle">Browse community-published avatar presets and open them in the exporter.</p>
+            </div>
+            <button type="button" id="communityPublishBtn" class="primary-button" data-i18n="communityPublish">Publish Avatar</button>
+        </div>
+        <form id="communityFilters" class="community-toolbar" novalidate>
+            <input type="search" id="communitySearch" data-i18n-placeholder="communitySearchPlaceholder" placeholder="Search presets, tags, or Roblox users..." autocomplete="off">
+            <select id="communityRigFilter" aria-label="Rig version">
+                <option value="" data-i18n="communityRigAll">All rigs</option>
+                <option value="classic" data-i18n="rigVersionClassic">Classic</option>
+                <option value="standard" data-i18n="rigVersionStandard">Roblox Standard</option>
+            </select>
+            <select id="communitySort" aria-label="Sort">
+                <option value="newest" data-i18n="communitySortNewest">Newest</option>
+                <option value="popular" data-i18n="communitySortPopular">Popular</option>
+            </select>
+            <button type="submit" class="primary-button" data-i18n="communitySearchButton">Search</button>
+        </form>
+        <div id="communityTagChips" class="community-tag-chips" role="group" aria-label="Tags"></div>
+        <div id="communityState" class="community-state" role="status" aria-live="polite"></div>
+        <div id="communityGrid" class="community-grid"></div>
     </div>
 </section>
 
@@ -323,7 +343,7 @@
         </div>
         <div class="about-card about-version">
             <h2 data-i18n="aboutVersion">Version &amp; feedback</h2>
-            <p><strong data-i18n="aboutVersionLabel">Version:</strong> <span data-i18n="aboutVersionValue">v1.4.0-beta.4</span></p>
+            <p><strong data-i18n="aboutVersionLabel">Version:</strong> <span data-i18n="aboutVersionValue">v1.4.0-beta.5</span></p>
             <p data-i18n="aboutContact" data-i18n-html>Beta feedback: contact <strong>@furehe</strong> on Discord or open a GitHub Issue in the fork.</p>
             <p data-i18n="footerDisclaimer">Avarixen is not affiliated with Roblox Corporation. Roblox is a trademark of Roblox Corporation.</p>
         </div>
@@ -593,6 +613,90 @@
             </a>
             <p id="authPasskeyHint" class="auth-provider-hint" hidden data-i18n="authPasskeyUnsupported">Passkeys are not supported in this browser.</p>
         </div>
+    </div>
+</div>
+
+<div id="assetModal" class="modal-backdrop" hidden>
+    <div class="modal-card asset-modal-card" role="dialog" aria-modal="true" aria-labelledby="assetModalTitle">
+        <div class="auth-modal-header">
+            <h2 id="assetModalTitle" data-i18n="assetModalTitleCreate">Publish Avatar</h2>
+            <button type="button" id="assetModalClose" class="icon-button square" aria-label="Close" title="Close">×</button>
+        </div>
+        <form id="assetForm" class="auth-form asset-form" novalidate>
+            <label class="auth-field">
+                <span data-i18n="assetTitleLabel">Title</span>
+                <input type="text" id="assetTitle" maxlength="64" autocomplete="off" data-i18n-placeholder="assetTitlePlaceholder" placeholder="e.g. Blue R15 Classic">
+            </label>
+            <label class="auth-field">
+                <span data-i18n="assetDescriptionLabel">Description</span>
+                <textarea id="assetDescription" maxlength="280" rows="2" data-i18n-placeholder="assetDescriptionPlaceholder" placeholder="Optional description"></textarea>
+            </label>
+            <label class="auth-field">
+                <span data-i18n="assetTagsLabel">Tags (comma-separated)</span>
+                <input type="text" id="assetTags" maxlength="120" autocomplete="off" data-i18n-placeholder="assetTagsPlaceholder" placeholder="r15, blue, classic">
+            </label>
+            <div class="asset-form-row">
+                <label class="auth-field">
+                    <span data-i18n="assetRobloxIdLabel">Roblox User ID</span>
+                    <input type="text" id="assetRobloxUserId" maxlength="20" inputmode="numeric" autocomplete="off">
+                </label>
+                <label class="auth-field">
+                    <span data-i18n="assetRobloxUsernameLabel">Roblox username</span>
+                    <input type="text" id="assetRobloxUsername" maxlength="32" autocomplete="off">
+                </label>
+            </div>
+            <label class="auth-field">
+                <span data-i18n="assetThumbnailLabel">Thumbnail URL (*.rbxcdn.com HTTPS)</span>
+                <input type="url" id="assetThumbnailUrl" maxlength="512" autocomplete="off" placeholder="https://tr.rbxcdn.com/...">
+            </label>
+            <label class="auth-field">
+                <span data-i18n="assetVisibilityLabel">Visibility</span>
+                <select id="assetVisibility">
+                    <option value="public" data-i18n="assetVisibilityPublic">Public</option>
+                    <option value="unlisted" data-i18n="assetVisibilityUnlisted">Unlisted</option>
+                </select>
+            </label>
+            <fieldset class="asset-preset-fieldset">
+                <legend data-i18n="assetPresetLabel">Exporter preset</legend>
+                <div class="asset-preset-grid">
+                    <label class="auth-field">
+                        <span data-i18n="assetPresetFormat">Format</span>
+                        <select id="assetPresetFormat">
+                            <option value="glb" data-i18n="formatGlb">GLB</option>
+                            <option value="obj" data-i18n="formatObj">OBJ</option>
+                            <option value="gltf" data-i18n="formatGltf">glTF</option>
+                            <option value="fbx" data-i18n="formatFbx">FBX</option>
+                        </select>
+                    </label>
+                    <label class="auth-field">
+                        <span data-i18n="assetPresetSubdivision">Mesh quality</span>
+                        <select id="assetPresetSubdivision">
+                            <option value="0" data-i18n="meshQualityDefault">Minimal (Default)</option>
+                            <option value="1" data-i18n="meshQualityLow">Low (Subdivision 1)</option>
+                            <option value="2" data-i18n="meshQualityMedium">Medium (Subdivision 2)</option>
+                            <option value="3" data-i18n="meshQualityHigh">High (Subdivision 3)</option>
+                            <option value="4" data-i18n="meshQualityExtreme">Extreme (Subdivision 4)</option>
+                        </select>
+                    </label>
+                    <label class="auth-field">
+                        <span data-i18n="assetPresetRigVersion">Rig version</span>
+                        <select id="assetPresetRigVersion">
+                            <option value="classic" data-i18n="rigVersionClassic">Classic</option>
+                            <option value="standard" data-i18n="rigVersionStandard">Roblox Standard</option>
+                        </select>
+                    </label>
+                </div>
+                <div class="asset-preset-checks">
+                    <label class="option-checkbox"><input type="checkbox" id="assetPresetBendAll"><span data-i18n="assetPresetBendAll">Bend accessories</span></label>
+                    <label class="option-checkbox"><input type="checkbox" id="assetPresetAutoRig"><span data-i18n="assetPresetAutoRig">Auto-rig</span></label>
+                </div>
+            </fieldset>
+            <p id="assetFormError" class="auth-error" role="alert" hidden></p>
+            <div class="account-form-actions">
+                <button type="button" id="assetModalCancel" class="account-back-btn" data-i18n="assetCancel">Cancel</button>
+                <button type="submit" id="assetSubmit" class="primary-button" data-i18n="assetSave">Publish</button>
+            </div>
+        </form>
     </div>
 </div>
 

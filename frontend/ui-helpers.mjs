@@ -731,3 +731,78 @@ export function serializeAuthenticationCredential(credential) {
         }
     };
 }
+
+// ---- Published Assets / Community helpers ----
+
+export function isAllowedAssetThumbnailUrl(rawUrl) {
+    if (typeof rawUrl !== "string" || !rawUrl) {
+        return false;
+    }
+    let url;
+    try {
+        url = new URL(rawUrl);
+    } catch {
+        return false;
+    }
+    if (url.protocol !== "https:" || url.username || url.password) {
+        return false;
+    }
+    if (url.port && url.port !== "443") {
+        return false;
+    }
+    const hostname = url.hostname.toLowerCase();
+    return hostname === "rbxcdn.com" || hostname.endsWith(".rbxcdn.com");
+}
+
+export function parseTagInput(value) {
+    const raw = typeof value === "string" ? value : "";
+    const tags = [];
+    const seen = new Set();
+    for (const part of raw.split(",")) {
+        const tag = part.trim().toLowerCase();
+        if (!tag || seen.has(tag)) {
+            continue;
+        }
+        seen.add(tag);
+        tags.push(tag);
+    }
+    return tags;
+}
+
+export function presetFromPrefs(prefs = {}) {
+    const source = prefs && typeof prefs === "object" ? prefs : {};
+    const format = ["glb", "obj", "gltf", "fbx"].includes(source.format)
+        ? source.format
+        : "glb";
+    const subdivision = ["0", "1", "2", "3", "4"].includes(String(source.subdivision))
+        ? String(source.subdivision)
+        : "0";
+    const rigVersion = source.rigVersion === "standard" ? "standard" : "classic";
+    return {
+        format,
+        subdivision,
+        rigVersion,
+        bendAll: source.bendAllByDefault === true || source.bendAllByDefault === "true",
+        autoRig: source.autoRigByDefault === true || source.autoRigByDefault === "true"
+    };
+}
+
+export function buildCommunityQuery(params = {}) {
+    const source = params && typeof params === "object" ? params : {};
+    const query = new URLSearchParams();
+    const q = typeof source.q === "string" ? source.q.trim() : "";
+    const tag = typeof source.tag === "string" ? source.tag.trim().toLowerCase() : "";
+    const rig = typeof source.rig === "string" ? source.rig.trim().toLowerCase() : "";
+    const sort = source.sort === "popular" ? "popular" : "newest";
+    if (q) query.set("q", q);
+    if (tag) query.set("tag", tag);
+    if (rig) query.set("rig", rig);
+    query.set("sort", sort);
+    const page = Number.parseInt(String(source.page ?? ""), 10);
+    const limit = Number.parseInt(String(source.limit ?? ""), 10);
+    query.set("page", String(Number.isFinite(page) && page >= 1 ? page : 1));
+    if (Number.isFinite(limit) && limit >= 1) {
+        query.set("limit", String(Math.min(50, limit)));
+    }
+    return query.toString();
+}
