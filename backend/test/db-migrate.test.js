@@ -148,6 +148,38 @@ test("004_published_assets.sql defines published_assets and published_asset_like
     assert.doesNotMatch(sql, /preset_json JSON[^,\n]*DEFAULT/i);
 });
 
+test("006_roles_site_controls.sql expands roles and seeds site_settings portably", () => {
+    const files = listMigrationFiles();
+    assert.ok(files.includes("006_roles_site_controls.sql"));
+    assert.ok(files.indexOf("006_roles_site_controls.sql") > files.indexOf("005_uploads_review_queue.sql"));
+    const sql = fs.readFileSync(
+        path.join(MIGRATIONS_DIR, "006_roles_site_controls.sql"),
+        "utf8"
+    );
+    assert.match(sql, /ALTER TABLE users/);
+    assert.match(sql, /MODIFY COLUMN role ENUM\('user', 'trusted', 'admin'\) NOT NULL DEFAULT 'user'/);
+    assert.match(sql, /CREATE TABLE IF NOT EXISTS site_settings/);
+    assert.match(sql, /setting_key VARCHAR\(64\) NOT NULL/);
+    assert.match(sql, /value_json JSON NULL/);
+    assert.match(sql, /updated_by_user_id BIGINT UNSIGNED NULL/);
+    assert.match(sql, /updated_at DATETIME NOT NULL/);
+    assert.match(sql, /FOREIGN KEY \(updated_by_user_id\) REFERENCES users \(id\) ON DELETE SET NULL/);
+    assert.match(sql, /INSERT IGNORE INTO site_settings/);
+    for (const key of [
+        "registrations_paused",
+        "api_keys_frozen",
+        "uploads_paused",
+        "queues_paused",
+        "maintenance_mode",
+        "announcement"
+    ]) {
+        assert.match(sql, new RegExp(`'${key}'`));
+    }
+    assert.doesNotMatch(sql, /ADD COLUMN IF NOT EXISTS/i);
+    assert.doesNotMatch(sql, /value_json JSON[^,\n]*DEFAULT/i);
+    assert.doesNotMatch(sql, /ALTER TABLE users[^;]*DROP|DELETE FROM/i);
+});
+
 test("mapPublishedAsset parses tags_json/preset_json and hides internal fields", () => {
     const fromStrings = mapPublishedAsset({
         id: 7,
@@ -355,14 +387,16 @@ test("runMigrations applies each file once and records it in schema_migrations",
         "002_api_keys.sql",
         "003_passkeys_oauth.sql",
         "004_published_assets.sql",
-        "005_uploads_review_queue.sql"
+        "005_uploads_review_queue.sql",
+        "006_roles_site_controls.sql"
     ]);
-    assert.equal(appliedRows.length, 5);
+    assert.equal(appliedRows.length, 6);
     assert.equal(appliedRows[0], "001_init_accounts.sql");
     assert.equal(appliedRows[1], "002_api_keys.sql");
     assert.equal(appliedRows[2], "003_passkeys_oauth.sql");
     assert.equal(appliedRows[3], "004_published_assets.sql");
     assert.equal(appliedRows[4], "005_uploads_review_queue.sql");
+    assert.equal(appliedRows[5], "006_roles_site_controls.sql");
 
     const countAfterFirst = executed.length;
     const second = await runMigrations(fakePool);
