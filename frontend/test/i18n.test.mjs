@@ -114,6 +114,18 @@ test("Published Assets and Community strings are localized in English and Indone
     setLang("en");
 });
 
+test("Batch 1 removes the unused GENERAL key and keeps Edit profile localized", () => {
+    setLang("en");
+    assert.equal(t("settingsGeneral"), "settingsGeneral");
+    assert.equal(t("accountEditProfile"), "Edit profile");
+    assert.equal(t("accountProfilePicture"), "Profile Picture");
+    setLang("id");
+    assert.equal(t("settingsGeneral"), "settingsGeneral");
+    assert.equal(t("accountEditProfile"), "Ubah profil");
+    assert.notEqual(t("accountAvatarUpload"), "accountAvatarUpload");
+    setLang("en");
+});
+
 test("beta.6 upload, avatar, preview, and review queue strings are localized", () => {
     setLang("en");
     assert.equal(t("accountProfilePicture"), "Profile Picture");

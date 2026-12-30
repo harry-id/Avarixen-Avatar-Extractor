@@ -185,7 +185,7 @@ test.describe("frontend refactor verification", () => {
             expect(frontendErrors).toEqual([]);
         }, 30000);
 
-        test("Settings tiles render across Theme/General/Preferences/Advanced with Apply+Unset", async ({ page }) => {
+        test("Settings tiles render across Theme/Preferences/Advanced with Apply+Unset", async ({ page }) => {
             const frontendErrors = [];
             page.on("console", (msg) => {
                 if (msg.type() === "error" && !isApiError(msg.text())) {
@@ -201,9 +201,12 @@ test.describe("frontend refactor verification", () => {
 
             // Section headings (use h3 for the heading to avoid conflict with strong)
             await expect(page.locator("h3:text('Theme')")).toBeVisible();
-            await expect(page.locator("h3:text('General')")).toBeVisible();
             await expect(page.locator("h3:text('Preferences')")).toBeVisible();
             await expect(page.locator("h3:text('Advanced')")).toBeVisible();
+            // The empty GENERAL placeholder was removed from Settings.
+            await expect(page.locator("#view-settings")).not.toContainText("No general settings yet.");
+            await expect(page.locator("#view-settings .settings-placeholder")).toHaveCount(0);
+            await expect(page.locator("#view-settings .settings-section h3", { hasText: /^General$/ })).toHaveCount(0);
 
             // Tiles
             await expect(page.locator("#settingsTheme")).toBeVisible();
@@ -2081,6 +2084,7 @@ function installAuthMocks(page, {
                 options: {
                     challenge: "YXV0aENoYWxsZW5nZQ",
                     rpId: "rblx.harrycore.web.id",
+                    userVerification: "preferred",
                     ...(body.identifier ? { allowCredentials: [{ id: "Y3JlZC1kZW1v" }] } : {})
                 }
             })
@@ -2141,7 +2145,7 @@ function installAuthMocks(page, {
                 body: JSON.stringify({
                     success: true,
                     options: {
-                        challenge: "regChallenge",
+                        challenge: "cmVnQ2hhbGxlbmdl",
                         rp: { name: "Avarixen Avatar Extractor", id: "rblx.harrycore.web.id" },
                         user: {
                             id: "dXNlcg",
@@ -2149,6 +2153,10 @@ function installAuthMocks(page, {
                             displayName: account.displayName || account.username
                         },
                         pubKeyCredParams: [{ alg: -7, type: "public-key" }],
+                        authenticatorSelection: {
+                            residentKey: "preferred",
+                            userVerification: "preferred"
+                        },
                         excludeCredentials: passkeys.map((passkey) => ({ id: passkey.publicId }))
                     }
                 })
@@ -2168,7 +2176,7 @@ function installAuthMocks(page, {
             };
             nextPasskeyIndex += 1;
             passkeys.unshift(passkey);
-            passkeyAdds.push({ label: body.label || "", passkey });
+            passkeyAdds.push({ label: body.label || "", passkey, response: body.response });
             await route.fulfill({
                 status: 201,
                 contentType: "application/json",
@@ -2917,6 +2925,21 @@ function installAuthMocks(page, {
                     status: 413,
                     contentType: "application/json",
                     body: JSON.stringify({ success: false, code: "upload_too_large", message: "Upload exceeds the size limit." })
+                });
+                return;
+            }
+            if (filename.includes("corrupt")) {
+                await route.fulfill({
+                    status: 422,
+                    contentType: "application/json",
+                    body: JSON.stringify({
+                        success: false,
+                        code: "avatar_corrupt",
+                        message: "The image could not be processed.",
+                        errors: [
+                            { code: "avatar_corrupt", message: "The image could not be processed." }
+                        ]
+                    })
                 });
                 return;
             }
@@ -3853,9 +3876,9 @@ test.describe("v1.4.0-beta.1 accounts", () => {
         // General section is collapsible.
         const generalSection = page.locator(".account-section").first();
         await expect(generalSection).toHaveAttribute("open", "");
-        await generalSection.locator("summary").click();
+        await generalSection.locator(":scope > summary").click();
         await expect(generalSection).not.toHaveAttribute("open", "");
-        await generalSection.locator("summary").click();
+        await generalSection.locator(":scope > summary").click();
         await expect(generalSection).toHaveAttribute("open", "");
 
         // Sign out from owner panel -> public visitor view.
@@ -3973,7 +3996,13 @@ test.describe("v1.4.0-beta.2 account security and sync", () => {
         await expect(page.locator("#accountPanel")).toContainText("API Keys");
         await expect(page.locator("#accountPanel")).not.toContainText("Admin");
 
-        // Overview inline profile edit + validation.
+        // Overview inline profile edit + validation (Edit profile is collapsed by default).
+        await expect(page.locator("#accountEditProfile")).toBeVisible();
+        await expect(page.locator("#accountEditProfile")).not.toHaveAttribute("open", "");
+        await expect(page.locator("#accountProfileForm")).toBeHidden();
+        await page.locator("#accountEditProfile > summary").click();
+        await expect(page.locator("#accountEditProfile")).toHaveAttribute("open", "");
+        await expect(page.locator("#accountProfileForm")).toBeVisible();
         await page.locator("#accountDisplayName").fill("");
         await page.locator("#accountProfileSave").click();
         await expect(page.locator("#accountProfileError")).toBeVisible();
@@ -4191,6 +4220,10 @@ test.describe("v1.4.0-beta.2 account security and sync", () => {
         await expect(page.locator("#accountPanel")).toContainText("This is your account");
         await expect(page.locator('[data-account-tab="security"]')).toBeVisible();
         await expect(page.locator('[data-account-tab="preferences"]')).toBeVisible();
+        await expect(page.locator("#accountEditProfile")).toBeVisible();
+        await expect(page.locator("#accountEditProfile")).not.toHaveAttribute("open", "");
+        await expect(page.locator("#accountProfileForm")).toBeHidden();
+        await page.locator("#accountEditProfile > summary").click();
         await expect(page.locator("#accountProfileForm")).toBeVisible();
         await expect(page.locator("#accountSignOutBtn")).toBeVisible();
 
@@ -5400,6 +5433,10 @@ test.describe("v1.4.0-beta.3 API keys and Admin", () => {
         await expect(page.locator('[data-admin-tab="api-keys"]')).toBeVisible();
         await expect(page.locator('[data-admin-tab="audit-logs"]')).toBeVisible();
         await expect(page.locator('[data-admin-tab="health"]')).toBeVisible();
+        await expect(page.locator("#navAdmin")).toHaveClass(/is-active/);
+        await expect(page.locator("#navAdmin")).toHaveAttribute("aria-current", "page");
+        await expect(page.locator('button.nav-item[data-view="exporter"]')).not.toHaveClass(/is-active/);
+        await expect(page.locator('button.nav-item[data-view="exporter"]')).not.toHaveAttribute("aria-current", "page");
 
         // Users tab: search, self actions disabled, role update + suspend + force logout.
         const targetCard = page.locator('.admin-user-card[data-admin-user="pubtarget0000000"]');
@@ -5456,6 +5493,19 @@ test.describe("v1.4.0-beta.3 API keys and Admin", () => {
         await expect(page.locator(".admin-health-queues")).toContainText("Conversion");
         await page.locator('[data-admin-action="refresh-health"]').click();
         await expect(page.locator(".admin-health-grid")).toContainText("1.4.0-beta.3");
+
+        // Direct /admin reload keeps Admin highlighted; leaving clears it.
+        await page.reload({ waitUntil: "domcontentloaded" });
+        await dismissChangelog(page);
+        await expect(page.locator(".account-admin")).toBeVisible();
+        await expect(page.locator("#navAdmin")).toHaveClass(/is-active/);
+        await expect(page.locator("#navAdmin")).toHaveAttribute("aria-current", "page");
+        await page.locator('button.nav-item[data-view="settings"]').click();
+        await expect(page.locator("#view-settings")).toBeVisible();
+        await expect(page.locator("#navAdmin")).not.toHaveClass(/is-active/);
+        await expect(page.locator("#navAdmin")).not.toHaveAttribute("aria-current", "page");
+        await expect(page.locator('button.nav-item[data-view="settings"]')).toHaveClass(/is-active/);
+        await expect(page.locator('button.nav-item[data-view="settings"]')).toHaveAttribute("aria-current", "page");
 
         await page.waitForTimeout(300);
         expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
@@ -5678,14 +5728,25 @@ test.describe("v1.4.0-beta.4 passkeys and Discord OAuth", () => {
         expect(mocks.passkeyVerifyPosts[0].response.response.clientDataJSON).toBe("CAk");
         expect(mocks.passkeyVerifyPosts[0].response.response.signature).toBe("DA0");
         expect(mocks.passkeyVerifyPosts[0].response.response.userHandle).toBe("Dg");
-        const webauthnCall = await page.evaluate(() => ({
-            type: window.__webauthnCalls[0].type,
-            challengeLength: window.__webauthnCalls[0].options.publicKey.challenge.byteLength,
-            allowIdLength: window.__webauthnCalls[0].options.publicKey.allowCredentials[0].id.byteLength
-        }));
+        expect(mocks.passkeyVerifyPosts[0].response.response.authenticatorData).toBe("Cgs");
+        const webauthnCall = await page.evaluate(() => {
+            const pk = window.__webauthnCalls[0].options.publicKey;
+            const decode = (value) => new TextDecoder().decode(new Uint8Array(value));
+            return {
+                type: window.__webauthnCalls[0].type,
+                challengeIsBytes: pk.challenge instanceof ArrayBuffer || ArrayBuffer.isView(pk.challenge),
+                challengeText: decode(pk.challenge),
+                allowIdText: decode(pk.allowCredentials[0].id),
+                rpId: pk.rpId,
+                userVerification: pk.userVerification
+            };
+        });
         expect(webauthnCall.type).toBe("get");
-        expect(webauthnCall.challengeLength).toBeGreaterThan(0);
-        expect(webauthnCall.allowIdLength).toBeGreaterThan(0);
+        expect(webauthnCall.challengeIsBytes).toBe(true);
+        expect(webauthnCall.challengeText).toBe("authChallenge");
+        expect(webauthnCall.allowIdText).toBe("cred-demo");
+        expect(webauthnCall.rpId).toBe("rblx.harrycore.web.id");
+        expect(webauthnCall.userVerification).toBe("preferred");
 
         await page.waitForTimeout(300);
         expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
@@ -5800,11 +5861,32 @@ test.describe("v1.4.0-beta.4 passkeys and Discord OAuth", () => {
         expect(mocks.passkeyAdds.length).toBe(1);
         expect(mocks.passkeyAdds[0].label).toBe("My Laptop");
         expect(mocks.passkeyAdds[0].passkey.publicKey).toBeUndefined();
-        const createCall = await page.evaluate(() => window.__webauthnCalls.find((call) => call.type === "create"));
-        expect(createCall).toBeTruthy();
-        expect(createCall.options.publicKey.user.id).toBeTruthy();
+        const createShape = await page.evaluate(() => {
+            const call = window.__webauthnCalls.find((entry) => entry.type === "create");
+            if (!call) return null;
+            const pk = call.options.publicKey;
+            const decode = (value) => new TextDecoder().decode(new Uint8Array(value));
+            return {
+                challengeText: decode(pk.challenge),
+                userIdText: decode(pk.user.id),
+                rpId: pk.rp.id,
+                userVerification: pk.authenticatorSelection?.userVerification || null,
+                residentKey: pk.authenticatorSelection?.residentKey || null
+            };
+        });
+        expect(createShape).toBeTruthy();
+        expect(createShape.challengeText).toBe("regChallenge");
+        expect(createShape.userIdText).toBe("user");
+        expect(createShape.rpId).toBe("rblx.harrycore.web.id");
+        expect(createShape.userVerification).toBe("preferred");
+        expect(createShape.residentKey).toBe("preferred");
         const addVerifyPost = mocks.passkeyAdds[0];
         expect(addVerifyPost.label).toBe("My Laptop");
+        expect(addVerifyPost.response.id).toBe("cred-demo");
+        expect(addVerifyPost.response.rawId).toBe("AQID");
+        expect(addVerifyPost.response.response.clientDataJSON).toBe("BAU");
+        expect(addVerifyPost.response.response.attestationObject).toBe("Bgc");
+        expect(addVerifyPost.response.response.transports).toEqual(["internal"]);
 
         // Rename inline.
         const renameInput = page.locator(".passkey-item [data-passkey-label-input]");
@@ -6703,9 +6785,19 @@ test.describe("v1.4.0-beta.6 media uploads and review queue", () => {
         await expect(page).toHaveURL(`${BASE}/u/demo`);
         await expect(page.locator("#accountPanel")).toContainText("This is your account");
 
-        // Initials fallback before upload.
+        // Initials fallback in header/sidebar stays visible even while Edit profile is closed.
         await expect(page.locator(".account-avatar-large.avatar-fallback-only")).toHaveText("D");
         await expect(page.locator("#sidebarAccountAvatar")).toHaveText("D");
+        await expect(page.locator("#accountEditProfile")).toBeVisible();
+        await expect(page.locator("#accountEditProfile")).not.toHaveAttribute("open", "");
+        await expect(page.locator("#accountAvatarEditor")).toBeHidden();
+        await expect(page.locator("#accountProfileForm")).toBeHidden();
+
+        // Expand Edit profile to reveal grouped avatar + profile controls.
+        await page.locator("#accountEditProfile > summary").click();
+        await expect(page.locator("#accountEditProfile")).toHaveAttribute("open", "");
+        await expect(page.locator("#accountAvatarEditor")).toBeVisible();
+        await expect(page.locator("#accountProfileForm")).toBeVisible();
 
         // Client-side validation rejects SVG without hitting the API.
         await page.locator("#accountAvatarInput").setInputFiles({
@@ -6716,7 +6808,19 @@ test.describe("v1.4.0-beta.6 media uploads and review queue", () => {
         await expect(page.locator("#accountAvatarError")).toBeVisible();
         await expect(page.locator("#accountAvatarError")).toContainText("Only PNG, JPG, or WebP");
 
-        // Valid upload updates header and sidebar avatar.
+        // Server-side validation surfaces both the message and the validation list.
+        await page.locator("#accountAvatarInput").setInputFiles({
+            name: "corrupt.png",
+            mimeType: "image/png",
+            buffer: Buffer.from("not a real png")
+        });
+        await expect(page.locator("#accountAvatarError")).toBeVisible();
+        await expect(page.locator("#accountAvatarError")).toContainText("The image could not be processed.");
+        await expect(page.locator("#accountAvatarErrors")).toBeVisible();
+        await expect(page.locator("#accountAvatarErrors li")).toHaveCount(1);
+        await expect(page.locator("#accountAvatarErrors li")).toHaveText("The image could not be processed.");
+
+        // Valid upload updates header and sidebar avatar and clears errors.
         await page.locator("#accountAvatarInput").setInputFiles({
             name: "avatar.png",
             mimeType: "image/png",
@@ -6726,6 +6830,7 @@ test.describe("v1.4.0-beta.6 media uploads and review queue", () => {
         await expect(page.locator("#sidebarAccountAvatar img")).toHaveAttribute("src", /\/api\/media\/avatars\//);
         await expect(page.locator('[data-account-action="remove-avatar"]')).toBeVisible();
         await expect(page.locator("#accountAvatarError")).toBeHidden();
+        await expect(page.locator("#accountAvatarErrors")).toBeHidden();
 
         // Remove returns to initials fallback.
         await page.locator('[data-account-action="remove-avatar"]').click();
@@ -6733,6 +6838,13 @@ test.describe("v1.4.0-beta.6 media uploads and review queue", () => {
         await expect(page.locator("#sidebarAccountAvatar img")).toHaveCount(0);
         await expect(page.locator('[data-account-action="remove-avatar"]')).toHaveCount(0);
         await expect(page.locator('[data-account-action="upload-avatar"]')).toBeVisible();
+
+        // Reload resets Edit profile to collapsed by default.
+        await page.reload({ waitUntil: "domcontentloaded" });
+        await dismissChangelog(page);
+        await expect(page.locator("#accountPanel")).toContainText("This is your account");
+        await expect(page.locator("#accountEditProfile")).not.toHaveAttribute("open", "");
+        await expect(page.locator("#accountProfileForm")).toBeHidden();
 
         await page.waitForTimeout(300);
         expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
@@ -7235,6 +7347,9 @@ test.describe("v1.4.0-beta.6 media uploads and review queue", () => {
 
             await page.goto(`${BASE}/u/admin`, { waitUntil: "domcontentloaded" });
             await expect(page.locator("#accountPanel")).toContainText("Site Admin");
+            await expect(page.locator("#accountEditProfile")).not.toHaveAttribute("open", "");
+            await checkThemes("account overview collapsed");
+            await page.locator("#accountEditProfile > summary").click();
             await expect(page.locator("#accountAvatarEditor")).toBeVisible();
             await checkThemes("account overview avatar editor");
 
