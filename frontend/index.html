@@ -105,6 +105,11 @@
     </span>
 </div>
 
+<div id="siteAnnouncement" class="site-announcement" role="status" aria-live="polite" hidden>
+    <span id="siteAnnouncementText"></span>
+</div>
+<div id="siteMaintenanceNotice" class="site-maintenance-notice" role="alert" hidden></div>
+
 <section id="view-exporter" class="app-view">
     <div class="beta-notice" role="note">
         <span class="beta-badge" data-i18n="betaBadge">Beta</span>
@@ -343,7 +348,7 @@
         </div>
         <div class="about-card about-version">
             <h2 data-i18n="aboutVersion">Version &amp; feedback</h2>
-            <p><strong data-i18n="aboutVersionLabel">Version:</strong> <span data-i18n="aboutVersionValue">v1.4.0-beta.6</span></p>
+            <p><strong data-i18n="aboutVersionLabel">Version:</strong> <span data-i18n="aboutVersionValue">v1.4.0-beta.7</span></p>
             <p data-i18n="aboutContact" data-i18n-html>Beta feedback: contact <strong>@furehe</strong> on Discord or open a GitHub Issue in the fork.</p>
             <p data-i18n="footerDisclaimer">Avarixen is not affiliated with Roblox Corporation. Roblox is a trademark of Roblox Corporation.</p>
         </div>
@@ -572,6 +577,7 @@
             <button type="button" id="authModalClose" class="icon-button square" aria-label="Close" title="Close">×</button>
         </div>
         <h2 id="authModalTitle" data-i18n="authSignInTitle">Sign in to Avarixen</h2>
+        <p id="authSiteNotice" class="auth-site-notice" role="status" hidden></p>
         <form id="authForm" class="auth-form" novalidate>
             <label class="auth-field" id="authDisplayNameField" hidden>
                 <span data-i18n="authDisplayName">Display name</span>
@@ -621,6 +627,7 @@
                 <button type="button" class="asset-mode-btn" role="tab" aria-selected="false" data-asset-mode="uploaded_model" data-i18n="assetModeUpload">Upload 3D Model</button>
             </div>
             <div id="assetUploadNotice" class="asset-upload-notice" hidden data-i18n="assetUploadPendingNotice">Uploaded models enter the Pending Review queue before appearing publicly.</div>
+            <div id="assetUploadPausedNotice" class="asset-upload-notice asset-upload-paused-notice" hidden data-i18n="siteUploadsPaused">Uploads are temporarily paused. Existing assets remain available.</div>
             <label class="auth-field">
                 <span data-i18n="assetTitleLabel">Title</span>
                 <input type="text" id="assetTitle" maxlength="64" autocomplete="off" data-i18n-placeholder="assetTitlePlaceholder" placeholder="e.g. Blue R15 Classic">
