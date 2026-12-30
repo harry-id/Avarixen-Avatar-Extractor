@@ -18,6 +18,10 @@ All notable changes to Avarixen Avatar Extractor are documented here.
 ## [Unreleased]
 
 ### Added
+- Published Assets: `backend/migrations/004_published_assets.sql` (`published_assets`, `published_asset_likes`), lightweight metadata-only community presets with normalized tags, strict exporter preset allowlist, validated `*.rbxcdn.com` HTTPS thumbnails, likes, and per-user cap (50).
+- Community/asset APIs: public `GET /api/community/assets`, `GET /api/community/assets/:publicId`, `GET /api/users/:username/assets`, authenticated like toggle, owner `/api/account/assets` CRUD with audits (`asset_published`/`asset_updated`/`asset_deleted`), and admin moderation `/api/admin/assets` with `admin_asset_moderated` audit logs.
+- Frontend Community Assets view (no WIP badge): search, tag chips, rig filter, newest/popular sort, responsive cards with safe thumbnail fallback, likes, Open in Exporter preset handoff, User Lookup handoff, and Publish Avatar modal. Exporter Publish Preset convenience button prefills from the loaded avatar; `/u/:username` gains a Published Assets tab (owner CRUD + status pills, visitor read-only); `/admin` gains an Assets moderation tab with optional reasons.
+- Backend tests for `004_published_assets.sql`, validators, guest reads, filters, owner CRUD/cross-user 404/cap/hidden preservation, like toggle/recount, API-key rejection, and admin moderation; frontend unit/Playwright coverage for community filters/likes/XSS escaping, preset handoff, owner/visitor published assets, admin moderation, and 360px mobile themes.
 - WebAuthn passkeys: `backend/migrations/003_passkeys_oauth.sql`, `@simplewebauthn/server` registration/authentication with one-time hashed `auth_challenges` (5-minute TTL), discoverable sign-in, passkey list/rename/remove management, last-login-method protection, and `passkey_added` / `passkey_login` / `passkey_removed` audit logs.
 - Discord OAuth2 (Authorization Code + PKCE `S256`, hashed 10-minute state) with `GET /api/auth/providers`, `/api/auth/discord/start|callback`, linked-account list/unlink, `503` when unconfigured, `oauth_linked`/`oauth_unlinked` audit logs, and account-takeover protection (never auto-links matching emails; directs users to Security → Connected Accounts).
 - Frontend passkey and Discord login buttons driven by `/api/auth/providers`, native browser WebAuthn base64url helpers, Security tab Passkeys and Connected Accounts cards, OAuth callback query-flag toasts with query stripping, and 360px mobile-safe styling.
@@ -34,9 +38,9 @@ All notable changes to Avarixen Avatar Extractor are documented here.
 
 ### Changed
 - Requires Node.js `>=22` across root/backend/frontend manifests, CI, and documentation to match `@simplewebauthn/server@14.2.1`.
-- `backend/db/repository.js` adds defensive `parseJsonColumn()` normalization for `prefs_json`/`metadata`/`scopes`/`transports`/`payload_json` (parsed objects or raw JSON strings), plus new profile/password/session/prefs/API-key/admin/passkey/OAuth/challenge repository methods.
+- `backend/db/repository.js` adds defensive `parseJsonColumn()` normalization for `prefs_json`/`metadata`/`scopes`/`transports`/`payload_json`/`tags_json`/`preset_json` (parsed objects or raw JSON strings), plus new profile/password/session/prefs/API-key/admin/passkey/OAuth/challenge/published-asset repository methods.
 - `backend/db/migrate.js` resolves migrations relative to `__dirname` (supports nested and flattened layouts).
-- Bumped active version strings to `1.4.0-beta.4`; documented account, passkey, Discord OAuth, API key, and Admin endpoints in `docs/API.md`.
+- Bumped active version strings to `1.4.0-beta.5`; documented account, passkey, Discord OAuth, Published Assets, API key, and Admin endpoints in `docs/API.md`.
 
 ### Fixed
 - Live MySQL test cleanup hook ordering (`Pool is closed.`): row/audit cleanup and `pool.end()` now run in a single `t.after()` with `try/finally`; migration assertions tolerate empty or pre-migrated databases without dropping tables.

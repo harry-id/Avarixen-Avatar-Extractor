@@ -80,7 +80,7 @@ Service info.
 
 **200**
 ```json
-{ "status": "online", "name": "Avarixen Avatar Extractor", "version": "1.4.0-beta.4" }
+{ "status": "online", "name": "Avarixen Avatar Extractor", "version": "1.4.0-beta.5" }
 ```
 
 ---
@@ -90,7 +90,7 @@ Lightweight health probe.
 
 **200**
 ```json
-{ "status": "online", "version": "1.4.0-beta.4" }
+{ "status": "online", "version": "1.4.0-beta.5" }
 ```
 
 ---
@@ -133,6 +133,10 @@ Accounts are optional: when `AUTH_ENABLED=false` or MySQL (`DB_*`) is not config
 | `DELETE` | `/api/account/passkeys/:publicId` | Remove a caller-owned passkey. Blocked with `409` if it is the caller's last login method. Audit `passkey_removed`. |
 | `GET` | `/api/account/oauth` | List linked OAuth providers (`provider`, `providerUsername`, `createdAt`). |
 | `DELETE` | `/api/account/oauth/:provider` | Unlink a provider; blocked with `409` if it is the caller's last login method. Audit `oauth_unlinked`. |
+| `GET` | `/api/account/assets` | List the caller's published assets across `public`/`unlisted`/`hidden`, including `moderationReason` when hidden. Never exposes internal IDs or email. |
+| `POST` | `/api/account/assets` | Publish an avatar preset (`title` 1–64, `description` 0–280, `robloxUserId`, optional `robloxUsername`, `tags`, `preset`, `thumbnailUrl`, `visibility`). Max 50 assets per user (`409`). Audit `asset_published`. |
+| `PATCH` | `/api/account/assets/:publicId` | Owner-only update of `title`, `description`, `tags`, `preset`, `thumbnailUrl`, and `visibility` (`404` cross-user). Owners cannot clear `moderation_status='hidden'`. Audit `asset_updated`. |
+| `DELETE` | `/api/account/assets/:publicId` | Owner-only delete (`404` cross-user); likes cascade. Audit `asset_deleted`. |
 
 ### Passkeys (WebAuthn) & Discord OAuth2
 
@@ -148,6 +152,23 @@ Environment variables:
 | `DISCORD_CLIENT_ID` / `DISCORD_CLIENT_SECRET` / `DISCORD_REDIRECT_URI` | empty | Discord OAuth2 app credentials. All three are required; `/api/auth/discord*` returns `503` when unset. |
 
 Discord login never auto-links an unrecognized Discord identity to an existing account by matching email; users must sign in and link from Security → Connected Accounts. New Discord-only accounts are created with `password_hash = NULL` and `email_verified_at` set only when Discord reports `verified: true`. All `WEBAUTHN_*`, `DISCORD_*`, `DB_*`, and `SESSION_*` variables are excluded from the conversion worker environment allowlist.
+
+### Published Assets & Community
+
+Published assets are lightweight metadata rows (`backend/migrations/004_published_assets.sql`): Roblox user ID/username, title/description, normalized tags (up to 5 lowercase `[a-z0-9-]` tags, max 20 chars each), a strict allowlisted exporter preset (`format`, `subdivision`, `rigVersion`, `bendAll`, `autoRig`), and an optional HTTPS `*.rbxcdn.com` thumbnail URL. No uploaded `.glb`/`.fbx`/`.zip` binaries are accepted or stored on disk.
+
+| Method | Path | Auth | Description |
+|---|---|---|---|
+| `GET` | `/api/community/assets` | Guest | Paginated public active list (`?q=&tag=&rig=&sort=newest\|popular&page=&limit=`). Returns author `{ publicId, username, displayName }` only; `likedByMe` reflects a valid session cookie. |
+| `GET` | `/api/community/assets/:publicId` | Guest | Single asset; `404` when hidden unless the caller is the owner or an admin. |
+| `GET` | `/api/users/:username/assets` | Guest | Public active assets owned by `:username` (unlisted and hidden excluded). |
+| `POST` | `/api/community/assets/:publicId/like` | Session + Origin | Toggle like in a transaction/atomic recount; returns `{ liked, likeCount }`. `404` for hidden/missing assets. |
+
+Owner routes live under `/api/account/assets` and accept session cookies only (never API keys). Admin moderation routes:
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/api/admin/assets` | Paginated global moderation list (`?q=&status=active\|hidden&page=&limit=`) with author username, visibility, moderation status, and like count. |
+| `PATCH` | `/api/admin/assets/:publicId` | Set `moderationStatus` (`active`/`hidden`) and optional `moderationReason` (0–200 chars). Audit `admin_asset_moderated`. |
 
 ### Example — profile and preferences
 ```bash
@@ -190,6 +211,8 @@ Guests receive `401`; authenticated non-admins receive `403` (`code: "admin_forb
 | `POST` | `/api/admin/users/:publicId/revoke-sessions` | Force-logout a user (revoke all sessions). Audit-logged as `admin_sessions_revoked`. |
 | `GET` | `/api/admin/api-keys` | Paginated list across all users (prefix, owner username, usage, status; never `keyHash`). |
 | `DELETE` | `/api/admin/api-keys/:publicId` | Revoke any key. Audit-logged as `admin_api_key_revoked`. |
+| `GET` | `/api/admin/assets` | Paginated global published asset list (`?q=&status=active\|hidden&page=&limit=`) with author username, visibility, moderation status, and like count. |
+| `PATCH` | `/api/admin/assets/:publicId` | Hide or restore an asset (`moderationStatus`, optional `moderationReason` 0–200 chars). Audit-logged as `admin_asset_moderated`. |
 | `GET` | `/api/admin/audit-logs` | Paginated newest-first audit log with actor username, action, target, parsed metadata, timestamp; optional `?action=` filter. |
 | `GET` | `/api/admin/health` | Live non-secret runtime snapshot: uptime, version, auth flag, DB ping status, RSS/heap memory, worker pool stats, queue depths, and profile cache entries/TTL. |
 
