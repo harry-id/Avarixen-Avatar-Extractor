@@ -19,7 +19,8 @@ const {
     mapApiKey,
     mapPasskey,
     mapOauthAccount,
-    mapAuthChallenge
+    mapAuthChallenge,
+    mapPublishedAsset
 } = require("../db/repository");
 const { resolveDbConfig, resolveAuthConfig } = require("../config");
 const { promoteAdmin } = require("../db/promote-admin");
@@ -104,6 +105,102 @@ test("003_passkeys_oauth.sql defines passkeys, oauth_accounts, and auth_challeng
     assert.match(sql, /payload_json JSON NULL/);
     assert.doesNotMatch(sql, /transports JSON[^,\n]*DEFAULT/i);
     assert.doesNotMatch(sql, /payload_json JSON[^,\n]*DEFAULT/i);
+});
+
+test("004_published_assets.sql defines published_assets and published_asset_likes portably", () => {
+    const files = listMigrationFiles();
+    assert.ok(files.includes("004_published_assets.sql"));
+    assert.ok(files.indexOf("004_published_assets.sql") > files.indexOf("003_passkeys_oauth.sql"));
+
+    const sql = fs.readFileSync(
+        path.join(MIGRATIONS_DIR, "004_published_assets.sql"),
+        "utf8"
+    );
+    for (const table of ["published_assets", "published_asset_likes"]) {
+        assert.match(sql, new RegExp(`CREATE TABLE IF NOT EXISTS ${table}\\b`));
+    }
+    assert.match(sql, /utf8mb4_unicode_ci/);
+    assert.match(sql, /ENGINE=InnoDB/);
+    assert.match(sql, /public_id VARCHAR\(24\) NOT NULL/);
+    assert.match(sql, /roblox_user_id BIGINT UNSIGNED NOT NULL/);
+    assert.match(sql, /roblox_username VARCHAR\(32\) NOT NULL DEFAULT ''/);
+    assert.match(sql, /title VARCHAR\(64\) NOT NULL/);
+    assert.match(sql, /description VARCHAR\(280\) NOT NULL DEFAULT ''/);
+    assert.match(sql, /tags_json JSON NULL/);
+    assert.match(sql, /preset_json JSON NULL/);
+    assert.match(sql, /thumbnail_url VARCHAR\(512\) NULL/);
+    assert.match(sql, /visibility ENUM\('public', 'unlisted'\) NOT NULL DEFAULT 'public'/);
+    assert.match(sql, /moderation_status ENUM\('active', 'hidden'\) NOT NULL DEFAULT 'active'/);
+    assert.match(sql, /moderation_reason VARCHAR\(200\) NULL/);
+    assert.match(sql, /like_count INT UNSIGNED NOT NULL DEFAULT 0/);
+    assert.match(sql, /created_at DATETIME NOT NULL/);
+    assert.match(sql, /updated_at DATETIME NOT NULL/);
+    assert.match(sql, /UNIQUE KEY uq_published_assets_public_id/);
+    assert.match(sql, /idx_published_assets_browse \(moderation_status, visibility, created_at\)/);
+    assert.match(sql, /idx_published_assets_user \(user_id, created_at\)/);
+    assert.match(sql, /idx_published_assets_roblox \(roblox_user_id\)/);
+    assert.match(sql, /idx_published_assets_likes \(like_count\)/);
+    assert.match(sql, /FOREIGN KEY \(user_id\) REFERENCES users \(id\) ON DELETE CASCADE/);
+    assert.match(sql, /PRIMARY KEY \(asset_id, user_id\)/);
+    assert.match(sql, /FOREIGN KEY \(asset_id\) REFERENCES published_assets \(id\) ON DELETE CASCADE/);
+    assert.match(sql, /FOREIGN KEY \(user_id\) REFERENCES users \(id\) ON DELETE CASCADE/);
+    assert.doesNotMatch(sql, /tags_json JSON[^,\n]*DEFAULT/i);
+    assert.doesNotMatch(sql, /preset_json JSON[^,\n]*DEFAULT/i);
+});
+
+test("mapPublishedAsset parses tags_json/preset_json and hides internal fields", () => {
+    const fromStrings = mapPublishedAsset({
+        id: 7,
+        public_id: "assetpub1",
+        user_id: 3,
+        roblox_user_id: 4437958744,
+        roblox_username: "0xHarry",
+        title: "Cool avatar",
+        description: "desc",
+        tags_json: '["r15","blue"]',
+        preset_json: '{"format":"glb","subdivision":"2","rigVersion":"standard","bendAll":true,"autoRig":false}',
+        thumbnail_url: "https://tr.rbxcdn.com/a.png",
+        visibility: "public",
+        moderation_status: "active",
+        moderation_reason: null,
+        like_count: 4,
+        liked_by_me: 1,
+        author_public_id: "pubauthor",
+        author_username: "demo",
+        author_display_name: "Demo",
+        created_at: null,
+        updated_at: null
+    });
+    assert.deepEqual(fromStrings.tags, ["r15", "blue"]);
+    assert.deepEqual(fromStrings.preset, {
+        format: "glb",
+        subdivision: "2",
+        rigVersion: "standard",
+        bendAll: true,
+        autoRig: false
+    });
+    assert.equal(fromStrings.likeCount, 4);
+    assert.equal(fromStrings.likedByMe, true);
+    assert.equal(fromStrings.robloxUserId, "4437958744");
+    assert.deepEqual(fromStrings.author, {
+        publicId: "pubauthor",
+        username: "demo",
+        displayName: "Demo"
+    });
+
+    const parsedObjects = mapPublishedAsset({
+        public_id: "assetpub2",
+        title: "Parsed",
+        tags_json: ["already", "array"],
+        preset_json: { format: "obj" },
+        visibility: "unlisted",
+        moderation_status: "hidden",
+        moderation_reason: "spam",
+        like_count: 0
+    });
+    assert.deepEqual(parsedObjects.tags, ["already", "array"]);
+    assert.deepEqual(parsedObjects.preset, { format: "obj" });
+    assert.equal(parsedObjects.moderationReason, "spam");
 });
 
 test("passkey, oauth account, and challenge mappers normalize driver values", () => {
@@ -248,12 +345,14 @@ test("runMigrations applies each file once and records it in schema_migrations",
     assert.deepEqual(first.newlyApplied, [
         "001_init_accounts.sql",
         "002_api_keys.sql",
-        "003_passkeys_oauth.sql"
+        "003_passkeys_oauth.sql",
+        "004_published_assets.sql"
     ]);
-    assert.equal(appliedRows.length, 3);
+    assert.equal(appliedRows.length, 4);
     assert.equal(appliedRows[0], "001_init_accounts.sql");
     assert.equal(appliedRows[1], "002_api_keys.sql");
     assert.equal(appliedRows[2], "003_passkeys_oauth.sql");
+    assert.equal(appliedRows[3], "004_published_assets.sql");
 
     const countAfterFirst = executed.length;
     const second = await runMigrations(fakePool);
