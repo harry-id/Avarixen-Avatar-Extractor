@@ -1878,6 +1878,17 @@ function installAuthMocks(page, {
                 visibility: entry.visibility || "public",
                 moderationStatus: entry.moderationStatus || "active",
                 moderationReason: entry.moderationReason ?? null,
+                sourceType: entry.sourceType || "roblox_preset",
+                reviewStatus: entry.reviewStatus || "approved",
+                category: entry.category || "avatar",
+                license: entry.license || "personal_use",
+                sourceFormat: entry.sourceFormat || "roblox",
+                thumbnailMediaUrl: entry.thumbnailMediaUrl ?? null,
+                fileSha256: entry.fileSha256 ?? null,
+                fileSizeBytes: Number(entry.fileSizeBytes) || 0,
+                validation: entry.validation ?? null,
+                reviewNote: entry.reviewNote ?? null,
+                reviewedAt: entry.reviewedAt ?? null,
                 likeCount: Number(entry.likeCount) || 0,
                 likedBy: new Set((entry.likedByUsers || []).map((value) => String(value).toLowerCase())),
                 createdAt: entry.createdAt || "2026-01-02T00:00:00.000Z",
@@ -1899,10 +1910,19 @@ function installAuthMocks(page, {
             tags: [...(asset.tags || [])],
             preset: asset.preset ? { ...asset.preset } : null,
             thumbnailUrl: asset.thumbnailUrl ?? null,
-            robloxUserId: String(asset.robloxUserId),
+            thumbnailMediaUrl: asset.thumbnailMediaUrl ?? null,
+            robloxUserId: asset.robloxUserId === null || asset.robloxUserId === undefined
+                ? null
+                : String(asset.robloxUserId),
             robloxUsername: asset.robloxUsername || "",
             visibility: asset.visibility,
             moderationStatus: asset.moderationStatus,
+            sourceType: asset.sourceType || "roblox_preset",
+            reviewStatus: asset.reviewStatus || "approved",
+            category: asset.category || "avatar",
+            license: asset.license || "personal_use",
+            sourceFormat: asset.sourceFormat || "roblox",
+            fileSizeBytes: Number(asset.fileSizeBytes) || 0,
             likeCount: Number(asset.likeCount) || 0,
             likedByMe: Boolean(viewerKey && asset.likedBy && asset.likedBy.has(viewerKey)),
             createdAt: asset.createdAt,
@@ -1911,12 +1931,17 @@ function installAuthMocks(page, {
                 ? {
                     publicId: owner.publicId,
                     username: owner.username,
-                    displayName: owner.displayName || owner.username
+                    displayName: owner.displayName || owner.username,
+                    avatarUrl: owner.avatarUrl || null,
+                    ...(includeModeration ? { email: owner.email || null } : {})
                 }
                 : null
         };
         if (includeModeration) {
             shape.moderationReason = asset.moderationReason ?? null;
+            shape.reviewNote = asset.reviewNote ?? null;
+            shape.reviewedAt = asset.reviewedAt ?? null;
+            shape.validation = asset.validation ?? null;
         }
         return shape;
     };
@@ -2006,6 +2031,7 @@ function installAuthMocks(page, {
         username: account.username,
         displayName: account.displayName,
         bio: account.bio || "",
+        avatarUrl: account.avatarUrl || null,
         robloxUserId: account.robloxUserId ?? null,
         createdAt: account.createdAt || "2026-01-01T00:00:00.000Z",
         role: account.role || "user"
@@ -2327,7 +2353,11 @@ function installAuthMocks(page, {
             const filtered = assets.filter((asset) => {
                 const owner = assetOwner(asset);
                 if (!owner || (owner.status && owner.status !== "active")) return false;
-                if (asset.visibility !== "public" || asset.moderationStatus !== "active") return false;
+                if (
+                    asset.visibility !== "public" ||
+                    asset.moderationStatus !== "active" ||
+                    (asset.reviewStatus || "approved") !== "approved"
+                ) return false;
                 if (!assetQueryMatches(asset, q)) return false;
                 if (tag && !(asset.tags || []).includes(tag)) return false;
                 if (rig && (!asset.preset || asset.preset.rigVersion !== rig)) return false;
@@ -2345,6 +2375,33 @@ function installAuthMocks(page, {
                     page,
                     limit
                 })
+            });
+            return;
+        }
+        const downloadMatch = /^\/api\/community\/assets\/([^/]+)\/download\/([^/]+)$/.exec(url.pathname);
+        if (request.method() === "GET" && downloadMatch) {
+            const publicId = decodeURIComponent(downloadMatch[1]);
+            const fmt = decodeURIComponent(downloadMatch[2]);
+            const asset = assets.find((entry) => entry.publicId === publicId);
+            if (!asset || (asset.reviewStatus || "approved") !== "approved") {
+                await route.fulfill({
+                    status: 404,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, message: "Asset not found." })
+                });
+                return;
+            }
+            const contentType = fmt === "glb" ? "model/gltf-binary"
+                : fmt === "gltf" ? "model/gltf+json"
+                : fmt === "zip" ? "application/zip"
+                : "application/octet-stream";
+            await route.fulfill({
+                status: 200,
+                headers: {
+                    "content-type": contentType,
+                    "content-disposition": `attachment; filename="model.${fmt}"`
+                },
+                body: Buffer.from("mock-download")
             });
             return;
         }
@@ -2376,6 +2433,115 @@ function installAuthMocks(page, {
             });
             return;
         }
+        if (request.method() === "POST" && url.pathname === "/api/account/assets/upload") {
+            const contentType = request.headers()["content-type"] || "";
+            const buffer = request.postDataBuffer() || Buffer.alloc(0);
+            const boundaryMatch = /boundary=([^;]+)/i.exec(contentType);
+            const fields = {};
+            const files = {};
+            if (boundaryMatch) {
+                const boundary = boundaryMatch[1].trim().replace(/^"|"$/g, "");
+                const raw = buffer.toString("latin1");
+                for (const part of raw.split(`--${boundary}`)) {
+                    const idx = part.indexOf("\r\n\r\n");
+                    if (idx === -1) continue;
+                    const headerText = part.slice(0, idx);
+                    const valueRaw = part.slice(idx + 4).replace(/\r\n$/, "");
+                    const nameMatch = /name="([^"]+)"/.exec(headerText);
+                    if (!nameMatch) continue;
+                    const filenameMatch = /filename="([^"]*)"/.exec(headerText);
+                    if (filenameMatch) {
+                        files[nameMatch[1]] = filenameMatch[1];
+                    } else {
+                        fields[nameMatch[1]] = Buffer.from(valueRaw, "latin1").toString("utf8");
+                    }
+                }
+            }
+            if (fields.title === "Trigger Validation Error") {
+                await route.fulfill({
+                    status: 422,
+                    contentType: "application/json",
+                    body: JSON.stringify({
+                        success: false,
+                        code: "model_invalid_geometry",
+                        message: "Model geometry is invalid.",
+                        errors: [
+                            { code: "model_invalid_geometry", message: "Model geometry is invalid." },
+                            { code: "model_invalid_texture", message: "Texture could not be decoded." }
+                        ]
+                    })
+                });
+                return;
+            }
+            if (!files.file) {
+                await route.fulfill({
+                    status: 400,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, code: "upload_model_missing_file", message: "Choose a model file." })
+                });
+                return;
+            }
+            const nowIso = new Date().toISOString();
+            const publicId = `assetupl${String(nextAssetIndex).padStart(8, "0")}`;
+            const sourceFormat = files.file.toLowerCase().endsWith(".glb") ? "glb" : "obj";
+            const asset = {
+                publicId,
+                ownerUsername,
+                title: String(fields.title || "").trim(),
+                description: String(fields.description || "").trim(),
+                tags: normalizeTags(fields.tags ? JSON.parse(fields.tags) : []),
+                preset: null,
+                thumbnailUrl: null,
+                thumbnailMediaUrl: files.thumbnail ? `/api/media/models/pending/${publicId}/thumb.webp` : null,
+                robloxUserId: fields.robloxUserId ? String(fields.robloxUserId) : null,
+                robloxUsername: fields.robloxUsername || "",
+                visibility: fields.visibility === "unlisted" ? "unlisted" : "public",
+                moderationStatus: "active",
+                moderationReason: null,
+                sourceType: "uploaded_model",
+                reviewStatus: "pending_review",
+                category: fields.category || "avatar",
+                license: fields.license || "personal_use",
+                sourceFormat,
+                fileSha256: "a".repeat(64),
+                fileSizeBytes: 2048,
+                validation: {
+                    triangles: 12,
+                    vertices: 8,
+                    meshes: 1,
+                    textures: 1,
+                    bounds: { min: [0, 0, 0], max: [1, 1, 1] },
+                    warnings: [],
+                    sha256: "a".repeat(64),
+                    fileSizeBytes: 2048,
+                    sourceFormat
+                },
+                reviewNote: null,
+                reviewedAt: null,
+                likeCount: 0,
+                likedBy: new Set(),
+                createdAt: nowIso,
+                updatedAt: nowIso
+            };
+            nextAssetIndex += 1;
+            assets.unshift(asset);
+            assetCreates.push({ ...fields, files, sourceType: "uploaded_model" });
+            addAudit("asset_submitted", "asset", publicId, {
+                title: asset.title,
+                sourceFormat,
+                reviewStatus: "pending_review"
+            });
+            await route.fulfill({
+                status: 201,
+                contentType: "application/json",
+                body: JSON.stringify({
+                    success: true,
+                    message: "Model uploaded and queued for admin review.",
+                    asset: assetShape(asset, session.user, true)
+                })
+            });
+            return;
+        }
         if (request.method() === "POST" && url.pathname === "/api/account/assets") {
             const body = request.postDataJSON() || {};
             if (assets.filter((asset) => asset.ownerUsername === ownerUsername).length >= 50) {
@@ -2400,6 +2566,17 @@ function installAuthMocks(page, {
                 visibility: body.visibility === "unlisted" ? "unlisted" : "public",
                 moderationStatus: "active",
                 moderationReason: null,
+                sourceType: "roblox_preset",
+                reviewStatus: "approved",
+                category: body.category || "avatar",
+                license: body.license || "personal_use",
+                sourceFormat: "roblox",
+                thumbnailMediaUrl: null,
+                fileSha256: null,
+                fileSizeBytes: 0,
+                validation: null,
+                reviewNote: null,
+                reviewedAt: null,
                 likeCount: 0,
                 likedBy: new Set(),
                 createdAt: nowIso,
@@ -2436,7 +2613,7 @@ function installAuthMocks(page, {
                 return;
             }
             const body = request.postDataJSON() || {};
-            for (const key of ["title", "description", "thumbnailUrl", "visibility"]) {
+            for (const key of ["title", "description", "thumbnailUrl", "visibility", "category", "license"]) {
                 if (Object.prototype.hasOwnProperty.call(body, key)) {
                     asset[key] = key === "thumbnailUrl" ? (body[key] || null) : String(body[key]);
                 }
@@ -2574,6 +2751,213 @@ function installAuthMocks(page, {
             return;
         }
         await route.fulfill({ status: 404, body: "" });
+    });
+
+    page.route(/\/api\/admin\/review-queue(?:\/[^?]*)?(?:\?.*)?$/, async (route) => {
+        if (!session.user) {
+            await route.fulfill({
+                status: 401,
+                contentType: "application/json",
+                body: JSON.stringify({ success: false, message: "Authentication required." })
+            });
+            return;
+        }
+        if (session.user.role !== "admin") {
+            await route.fulfill({
+                status: 403,
+                contentType: "application/json",
+                body: JSON.stringify({ success: false, code: "admin_forbidden", message: "Administrator access required." })
+            });
+            return;
+        }
+        const request = route.request();
+        const url = new URL(request.url());
+        const pendingCount = assets.filter((asset) => (asset.reviewStatus || "approved") === "pending_review").length;
+        const reviewShape = (asset) => ({
+            ...assetShape(asset, session.user, true),
+            fileSha256: asset.fileSha256 || null,
+            validation: asset.validation || null,
+            previewBaseUrl: asset.sourceType === "uploaded_model"
+                ? `/api/media/models/${asset.reviewStatus === "approved" && asset.moderationStatus === "active" ? "approved" : "pending"}/${asset.publicId}`
+                : null,
+            author: assetShape(asset, session.user, true).author
+        });
+        if (request.method() === "GET" && url.pathname === "/api/admin/review-queue") {
+            const status = url.searchParams.get("status") || "pending_review";
+            const q = (url.searchParams.get("q") || "").trim();
+            const filtered = assets.filter((asset) => {
+                const review = asset.reviewStatus || "approved";
+                const moderation = asset.moderationStatus || "active";
+                if (status === "pending_review" && review !== "pending_review") return false;
+                if (status === "approved" && !(review === "approved" && moderation === "active")) return false;
+                if (status === "rejected" && review !== "rejected") return false;
+                if (status === "hidden" && moderation !== "hidden") return false;
+                return assetQueryMatches(asset, q);
+            });
+            const ordered = sortAssetList(filtered);
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({
+                    success: true,
+                    assets: ordered.map(reviewShape),
+                    total: ordered.length,
+                    pendingCount,
+                    page: 1,
+                    limit: 50
+                })
+            });
+            return;
+        }
+        const approveMatch = /^\/api\/admin\/review-queue\/([^/]+)\/approve$/.exec(url.pathname);
+        if (request.method() === "POST" && approveMatch) {
+            const publicId = decodeURIComponent(approveMatch[1]);
+            const asset = assets.find((entry) => entry.publicId === publicId);
+            if (!asset) {
+                await route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ success: false, message: "Asset not found." }) });
+                return;
+            }
+            if (asset.reviewStatus !== "pending_review") {
+                await route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ success: false, message: "Asset is not in a reviewable state." }) });
+                return;
+            }
+            const body = request.postDataJSON() || {};
+            asset.reviewStatus = "approved";
+            asset.moderationStatus = "active";
+            asset.moderationReason = null;
+            asset.reviewNote = body.reviewNote || null;
+            asset.reviewedAt = new Date().toISOString();
+            asset.thumbnailMediaUrl = asset.thumbnailMediaUrl
+                ? asset.thumbnailMediaUrl.replace("/pending/", "/approved/")
+                : asset.thumbnailMediaUrl;
+            asset.updatedAt = asset.reviewedAt;
+            addAudit("admin_asset_approved", "asset", publicId, { title: asset.title, ownerUsername: asset.ownerUsername });
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({
+                    success: true,
+                    message: "Asset approved and published.",
+                    asset: reviewShape(asset)
+                })
+            });
+            return;
+        }
+        const rejectMatch = /^\/api\/admin\/review-queue\/([^/]+)\/reject$/.exec(url.pathname);
+        if (request.method() === "POST" && rejectMatch) {
+            const publicId = decodeURIComponent(rejectMatch[1]);
+            const asset = assets.find((entry) => entry.publicId === publicId);
+            if (!asset) {
+                await route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ success: false, message: "Asset not found." }) });
+                return;
+            }
+            const body = request.postDataJSON() || {};
+            const reason = String(body.reason || "").trim();
+            if (!reason) {
+                await route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify({ success: false, code: "review_reason_required", message: "A rejection reason is required." }) });
+                return;
+            }
+            asset.reviewStatus = "rejected";
+            asset.reviewNote = reason;
+            asset.reviewedAt = new Date().toISOString();
+            asset.updatedAt = asset.reviewedAt;
+            addAudit("admin_asset_rejected", "asset", publicId, { title: asset.title, ownerUsername: asset.ownerUsername, reason });
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({
+                    success: true,
+                    message: "Asset rejected.",
+                    asset: reviewShape(asset)
+                })
+            });
+            return;
+        }
+        await route.fulfill({ status: 404, body: "" });
+    });
+
+    page.route(/\/api\/account\/avatar$/, async (route) => {
+        if (!session.user) {
+            await route.fulfill({
+                status: 401,
+                contentType: "application/json",
+                body: JSON.stringify({ success: false, code: "auth_required", message: "You must be signed in." })
+            });
+            return;
+        }
+        const account = findAccount(session.user.username);
+        const request = route.request();
+        if (request.method() === "DELETE") {
+            account.avatarUrl = null;
+            session.user.avatarUrl = null;
+            addAudit("avatar_removed", "user", account.publicId, {});
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({ success: true, message: "Profile picture removed.", avatarUrl: null })
+            });
+            return;
+        }
+        if (request.method() === "POST") {
+            const contentType = request.headers()["content-type"] || "";
+            const buffer = request.postDataBuffer() || Buffer.alloc(0);
+            const raw = buffer.toString("latin1");
+            const filenameMatch = /filename="([^"]*)"/.exec(raw);
+            const filename = filenameMatch ? filenameMatch[1].toLowerCase() : "";
+            if (!filename || filename.endsWith(".svg")) {
+                await route.fulfill({
+                    status: 422,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, code: "avatar_svg_rejected", message: "SVG uploads are not allowed." })
+                });
+                return;
+            }
+            if (filename.includes("big")) {
+                await route.fulfill({
+                    status: 413,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, code: "upload_too_large", message: "Upload exceeds the size limit." })
+                });
+                return;
+            }
+            if (!contentType.includes("multipart/form-data")) {
+                await route.fulfill({ status: 415, contentType: "application/json", body: JSON.stringify({ success: false, message: "Invalid content type." }) });
+                return;
+            }
+            const hash = Array.from({ length: 16 }, (_, i) => "abcdef0123456789"[i]).join("");
+            account.avatarUrl = `/api/media/avatars/${account.publicId}/${hash}.webp`;
+            session.user.avatarUrl = account.avatarUrl;
+            addAudit("avatar_updated", "user", account.publicId, {});
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({
+                    success: true,
+                    message: "Profile picture updated.",
+                    avatarUrl: account.avatarUrl,
+                    user: { avatarUrl: account.avatarUrl }
+                })
+            });
+            return;
+        }
+        await route.fulfill({ status: 404, body: "" });
+    });
+
+    page.route(/\/api\/media\/.*/, async (route) => {
+        const pathname = new URL(route.request().url()).pathname;
+        if (/\.(png|jpe?g|webp)$/i.test(pathname)) {
+            await route.fulfill({ status: 200, contentType: "image/png", body: MOCK_PNG });
+            return;
+        }
+        if (pathname.endsWith(".obj")) {
+            await route.fulfill({ status: 200, contentType: "text/plain", body: "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n" });
+            return;
+        }
+        if (pathname.endsWith(".mtl")) {
+            await route.fulfill({ status: 200, contentType: "text/plain", body: "newmtl mat\nKd 1 1 1\n" });
+            return;
+        }
+        await route.fulfill({ status: 200, contentType: "application/octet-stream", body: Buffer.from("mock-model") });
     });
 
     page.route("**/api/health", async (route) => {
@@ -3277,7 +3661,8 @@ function installAuthMocks(page, {
             const list = sortAssetList(assets.filter((asset) => {
                 return asset.ownerUsername === username
                     && asset.visibility === "public"
-                    && asset.moderationStatus === "active";
+                    && asset.moderationStatus === "active"
+                    && (asset.reviewStatus || "approved") === "approved";
             }));
             await route.fulfill({
                 status: 200,
@@ -6251,6 +6636,607 @@ test.describe("v1.4.0-beta.5 published assets and community", () => {
             await page.locator('[data-admin-tab="assets"]').click();
             await expect(page.locator(".admin-assets-table")).toContainText("VeryLongCommunityTitle");
             await checkThemes("admin assets");
+
+            await page.waitForTimeout(300);
+            expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
+            expect(consoleErrors).toEqual([]);
+        }, 90000);
+    });
+});
+
+// ---- v1.4.0-beta.6: profile pictures, uploaded models, and review queue ----
+
+test.describe("v1.4.0-beta.6 media uploads and review queue", () => {
+    async function signInWithModal(page, identifier, password) {
+        await page.locator("#openAuthModalBtn").click();
+        await expect(page.locator("#authModal")).toBeVisible();
+        await page.locator("#authIdentifier").fill(identifier);
+        await page.locator("#authPassword").fill(password);
+        await page.locator("#authSubmit").click();
+        await expect(page.locator("#authModal")).toBeHidden();
+        await expect(page.locator("#sidebarAccountUser")).toBeVisible();
+    }
+
+    const uploadedValidation = {
+        triangles: 12,
+        vertices: 8,
+        meshes: 1,
+        textures: 1,
+        bounds: { min: [0, 0, 0], max: [1, 1, 1] },
+        warnings: ["Duplicate SHA-256 matches existing asset assetdup000000001"],
+        duplicateOf: "assetdup000000001",
+        sha256: "a".repeat(64),
+        fileSizeBytes: 2048,
+        sourceFormat: "obj"
+    };
+
+    test("profile picture upload/remove in /u/:username Overview with initials fallback", async ({ page }) => {
+        await trackCspViolations(page);
+        const consoleErrors = [];
+        page.on("console", (msg) => {
+            if (msg.type() === "error" && !isApiError(msg.text())) {
+                consoleErrors.push(msg.text());
+            }
+        });
+        page.on("pageerror", (err) => consoleErrors.push(err.message));
+
+        installAuthMocks(page, {
+            users: [{
+                publicId: "pubdemo000000000",
+                username: "demo",
+                displayName: "Demo User",
+                email: "demo@example.com",
+                password: "demo-password",
+                role: "user"
+            }]
+        });
+
+        await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        await dismissChangelog(page);
+        await signInWithModal(page, "demo", "demo-password");
+        await page.locator("#sidebarAccountLink").click();
+        await expect(page).toHaveURL(`${BASE}/u/demo`);
+        await expect(page.locator("#accountPanel")).toContainText("This is your account");
+
+        // Initials fallback before upload.
+        await expect(page.locator(".account-avatar-large.avatar-fallback-only")).toHaveText("D");
+        await expect(page.locator("#sidebarAccountAvatar")).toHaveText("D");
+
+        // Client-side validation rejects SVG without hitting the API.
+        await page.locator("#accountAvatarInput").setInputFiles({
+            name: "evil.svg",
+            mimeType: "image/svg+xml",
+            buffer: Buffer.from("<svg xmlns='http://www.w3.org/2000/svg'></svg>")
+        });
+        await expect(page.locator("#accountAvatarError")).toBeVisible();
+        await expect(page.locator("#accountAvatarError")).toContainText("Only PNG, JPG, or WebP");
+
+        // Valid upload updates header and sidebar avatar.
+        await page.locator("#accountAvatarInput").setInputFiles({
+            name: "avatar.png",
+            mimeType: "image/png",
+            buffer: MOCK_PNG
+        });
+        await expect(page.locator(".account-avatar-large img")).toHaveAttribute("src", /\/api\/media\/avatars\//);
+        await expect(page.locator("#sidebarAccountAvatar img")).toHaveAttribute("src", /\/api\/media\/avatars\//);
+        await expect(page.locator('[data-account-action="remove-avatar"]')).toBeVisible();
+        await expect(page.locator("#accountAvatarError")).toBeHidden();
+
+        // Remove returns to initials fallback.
+        await page.locator('[data-account-action="remove-avatar"]').click();
+        await expect(page.locator(".account-avatar-large.avatar-fallback-only")).toHaveText("D");
+        await expect(page.locator("#sidebarAccountAvatar img")).toHaveCount(0);
+        await expect(page.locator('[data-account-action="remove-avatar"]')).toHaveCount(0);
+        await expect(page.locator('[data-account-action="upload-avatar"]')).toBeVisible();
+
+        await page.waitForTimeout(300);
+        expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
+        expect(consoleErrors).toEqual([]);
+    }, 60000);
+
+    test("publish modal mode switch, upload validation errors, and Pending Review owner pill", async ({ page }) => {
+        await trackCspViolations(page);
+        const consoleErrors = [];
+        page.on("console", (msg) => {
+            if (msg.type() === "error" && !isApiError(msg.text())) {
+                consoleErrors.push(msg.text());
+            }
+        });
+        page.on("pageerror", (err) => consoleErrors.push(err.message));
+
+        const mocks = installAuthMocks(page, {
+            users: [{
+                publicId: "pubdemo000000000",
+                username: "demo",
+                displayName: "Demo User",
+                email: "demo@example.com",
+                password: "demo-password",
+                role: "user"
+            }]
+        });
+
+        await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        await dismissChangelog(page);
+        await signInWithModal(page, "demo", "demo-password");
+        await page.locator("#sidebarAccountLink").click();
+        await page.locator('[data-account-tab="published-assets"]').click();
+        await page.locator('[data-account-action="new-asset"]').click();
+        await expect(page.locator("#assetModal")).toBeVisible();
+        await expect(page.locator("#assetModalTitle")).toHaveText("Publish Avatar");
+        await expect(page.locator("#assetPresetOnly")).toBeVisible();
+        await expect(page.locator("#assetUploadOnly")).toBeHidden();
+
+        // Switch to Upload 3D Model.
+        await page.locator('[data-asset-mode="uploaded_model"]').click();
+        await expect(page.locator("#assetModalTitle")).toHaveText("Upload 3D Model");
+        await expect(page.locator("#assetPresetOnly")).toBeHidden();
+        await expect(page.locator("#assetUploadOnly")).toBeVisible();
+        await expect(page.locator("#assetUploadNotice")).toBeVisible();
+        await expect(page.locator("#assetSubmit")).toHaveText("Upload");
+        await page.locator("#assetTitle").fill("Client Check Model");
+        await page.locator("#assetModelFile").setInputFiles({
+            name: "evil.exe",
+            mimeType: "application/octet-stream",
+            buffer: Buffer.from("MZ")
+        });
+        await page.locator("#assetSubmit").click();
+        await expect(page.locator("#assetFormError")).toBeVisible();
+        await expect(page.locator("#assetFormError")).toContainText("must be .zip or .glb");
+
+        // Server-side 422 structured validation errors.
+        await page.locator("#assetTitle").fill("Trigger Validation Error");
+        await page.locator("#assetDescription").fill("Structured errors");
+        await page.locator("#assetTags").fill("rig, custom");
+        await page.locator("#assetCategory").selectOption("rig");
+        await page.locator("#assetLicense").selectOption("cc_by");
+        await page.locator("#assetModelFile").setInputFiles({
+            name: "model.zip",
+            mimeType: "application/zip",
+            buffer: Buffer.from("PK\u0003\u0004mock")
+        });
+        await page.locator("#assetSubmit").click();
+        await expect(page.locator("#assetFormError")).toContainText("Model geometry is invalid.");
+        await expect(page.locator("#assetFormErrors li")).toHaveCount(2);
+        await expect(page.locator("#assetFormErrors")).toContainText("Texture could not be decoded.");
+
+        // Successful upload creates a Pending Review card in the owner tab.
+        await page.locator("#assetTitle").fill("Uploaded Sword");
+        await page.locator("#assetModelFile").setInputFiles({
+            name: "model.zip",
+            mimeType: "application/zip",
+            buffer: Buffer.from("PK\u0003\u0004mock")
+        });
+        await page.locator("#assetThumbnailFile").setInputFiles({
+            name: "thumb.png",
+            mimeType: "image/png",
+            buffer: MOCK_PNG
+        });
+        await page.locator("#assetSubmit").click();
+        await expect(page.locator("#assetModal")).toBeHidden();
+        const card = page.locator(".published-asset-card", { hasText: "Uploaded Sword" });
+        await expect(card).toHaveCount(1);
+        await expect(card).toContainText("Pending Review");
+        await expect(card).toContainText("OBJ");
+        await expect(card).toContainText("Rig");
+        await expect(card).toContainText("CC BY");
+        await expect(card.locator("[data-asset-edit]")).toBeVisible();
+        await expect(card.locator("[data-asset-delete]")).toBeVisible();
+        expect(mocks.assetCreates.length).toBe(1);
+        expect(mocks.assetCreates[0].sourceType).toBe("uploaded_model");
+        expect(mocks.assetCreates[0].category).toBe("rig");
+        expect(mocks.assetCreates[0].license).toBe("cc_by");
+        expect(mocks.assetCreates[0].files.file).toBe("model.zip");
+        expect(mocks.assetCreates[0].files.thumbnail).toBe("thumb.png");
+        expect(mocks.adminAuditLogs.some((entry) => entry.action === "asset_submitted")).toBe(true);
+
+        await page.waitForTimeout(300);
+        expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
+        expect(consoleErrors).toEqual([]);
+    }, 60000);
+
+    test("community displays approved uploaded models with badges, downloads, and 3D preview", async ({ page }) => {
+        await trackCspViolations(page);
+        const consoleErrors = [];
+        page.on("console", (msg) => {
+            if (msg.type() === "error" && !isApiError(msg.text())) {
+                consoleErrors.push(msg.text());
+            }
+        });
+        page.on("pageerror", (err) => consoleErrors.push(err.message));
+
+        installAuthMocks(page, {
+            users: [{
+                publicId: "pubdemo000000000",
+                username: "demo",
+                displayName: "Demo User",
+                email: "demo@example.com",
+                password: "demo-password",
+                role: "user",
+                avatarUrl: "/api/media/avatars/pubdemo000000000/0123456789abcdef.webp",
+                assets: [
+                    {
+                        publicId: "assetup000000001",
+                        title: "Uploaded Pack",
+                        description: "Approved OBJ model",
+                        tags: ["rig"],
+                        sourceType: "uploaded_model",
+                        sourceFormat: "obj",
+                        reviewStatus: "approved",
+                        moderationStatus: "active",
+                        visibility: "public",
+                        category: "accessory",
+                        license: "cc_by",
+                        thumbnailMediaUrl: "/api/media/models/approved/assetup000000001/thumb.webp",
+                        robloxUserId: null,
+                        validation: uploadedValidation
+                    },
+                    {
+                        publicId: "assetup000000002",
+                        title: "Still Pending",
+                        sourceType: "uploaded_model",
+                        sourceFormat: "glb",
+                        reviewStatus: "pending_review",
+                        moderationStatus: "active",
+                        visibility: "public",
+                        category: "avatar",
+                        license: "personal_use"
+                    },
+                    {
+                        publicId: "assetpre000000003",
+                        title: "Preset Card",
+                        preset: { format: "glb", subdivision: "0", rigVersion: "classic", bendAll: false, autoRig: false },
+                        robloxUserId: "123",
+                        robloxUsername: "demo",
+                        reviewStatus: "approved",
+                        moderationStatus: "active",
+                        visibility: "public"
+                    }
+                ]
+            }]
+        });
+
+        await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        await dismissChangelog(page);
+        await page.locator('button.nav-item[data-view="community"]').click();
+        await expect(page.locator("#view-community")).toBeVisible();
+        await expect(page.locator(".community-card")).toHaveCount(2);
+        await expect(page.locator("#communityGrid")).not.toContainText("Still Pending");
+
+        const uploadedCard = page.locator('[data-community-card="assetup000000001"]');
+        await expect(uploadedCard).toContainText("Uploaded Pack");
+        await expect(uploadedCard).toContainText("OBJ");
+        await expect(uploadedCard).toContainText("Accessory");
+        await expect(uploadedCard).toContainText("CC BY");
+        await expect(uploadedCard.locator(".community-card-thumb img")).toBeVisible();
+        await expect(uploadedCard.locator(".community-author-avatar img")).toBeVisible();
+        const formatSelect = uploadedCard.locator("[data-community-download-format]");
+        await expect(formatSelect.locator("option")).toHaveCount(4);
+        await expect(formatSelect.locator("option").allTextContents()).resolves.toEqual(["GLB", "glTF", "FBX", "ZIP"]);
+        await expect(uploadedCard.locator("[data-community-download]")).toBeVisible();
+        await expect(uploadedCard.locator("[data-community-preview]")).toBeVisible();
+        await expect(uploadedCard.locator("[data-community-open]")).toHaveCount(0);
+
+        const presetCard = page.locator('[data-community-card="assetpre000000003"]');
+        await expect(presetCard).toContainText("Preset");
+        await expect(presetCard.locator("[data-community-open]")).toBeVisible();
+        await expect(presetCard.locator("[data-community-lookup]")).toBeVisible();
+
+        // Download format dropdown selects glTF and triggers the download URL.
+        await formatSelect.selectOption("gltf");
+        const downloadPromise = page.waitForEvent("download");
+        await uploadedCard.locator("[data-community-download]").click();
+        const download = await downloadPromise;
+        expect(download.suggestedFilename()).toContain("model.gltf");
+
+        // 3D preview modal opens and closes cleanly.
+        await uploadedCard.locator("[data-community-preview]").click();
+        await expect(page.locator("#assetPreviewModal")).toBeVisible();
+        await expect(page.locator("#assetPreviewTitle")).toContainText("Uploaded Pack");
+        await page.waitForTimeout(600);
+        await page.locator("#assetPreviewClose").click();
+        await expect(page.locator("#assetPreviewModal")).toBeHidden();
+
+        await page.waitForTimeout(300);
+        expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
+        expect(consoleErrors).toEqual([]);
+    }, 60000);
+
+    test("admin Review Queue badge, validation stats, approve/reject flows, and non-admin denial", async ({ page }) => {
+        await trackCspViolations(page);
+        const consoleErrors = [];
+        page.on("console", (msg) => {
+            if (msg.type() === "error" && !isApiError(msg.text())) {
+                consoleErrors.push(msg.text());
+            }
+        });
+        page.on("pageerror", (err) => consoleErrors.push(err.message));
+
+        // Non-admin sees the unauthorized admin view.
+        installAuthMocks(page, {
+            users: [{
+                publicId: "pubdemo000000000",
+                username: "demo",
+                displayName: "Demo User",
+                email: "demo@example.com",
+                password: "demo-password",
+                role: "user"
+            }]
+        });
+        await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        await dismissChangelog(page);
+        await signInWithModal(page, "demo", "demo-password");
+        await page.goto(`${BASE}/admin`, { waitUntil: "domcontentloaded" });
+        await expect(page.locator("#accountPanel")).toContainText("Administrator access required");
+
+        // Admin review queue with two pending uploaded models.
+        const mocks = installAuthMocks(page, {
+            users: [
+                {
+                    publicId: "pubadmin00000000",
+                    username: "admin",
+                    displayName: "Site Admin",
+                    email: "admin@example.com",
+                    password: "admin-password",
+                    role: "admin"
+                },
+                {
+                    publicId: "pubdemo000000000",
+                    username: "demo",
+                    displayName: "Demo User",
+                    email: "demo@example.com",
+                    password: "demo-password",
+                    role: "user",
+                    assets: [
+                        {
+                            publicId: "assetreview00001",
+                            title: "Pending Sword",
+                            description: "Needs review",
+                            tags: ["sword"],
+                            sourceType: "uploaded_model",
+                            sourceFormat: "obj",
+                            reviewStatus: "pending_review",
+                            moderationStatus: "active",
+                            visibility: "public",
+                            category: "accessory",
+                            license: "cc_by",
+                            fileSha256: "a".repeat(64),
+                            fileSizeBytes: 2048,
+                            thumbnailMediaUrl: "/api/media/models/pending/assetreview00001/thumb.webp",
+                            robloxUserId: null,
+                            validation: uploadedValidation
+                        },
+                        {
+                            publicId: "assetreview00002",
+                            title: "Pending Shield",
+                            sourceType: "uploaded_model",
+                            sourceFormat: "glb",
+                            reviewStatus: "pending_review",
+                            moderationStatus: "active",
+                            visibility: "public",
+                            category: "rig",
+                            license: "personal_use",
+                            fileSha256: "b".repeat(64),
+                            fileSizeBytes: 4096,
+                            robloxUserId: null,
+                            validation: {
+                                triangles: 4,
+                                vertices: 4,
+                                meshes: 1,
+                                textures: 0,
+                                warnings: [],
+                                sha256: "b".repeat(64),
+                                fileSizeBytes: 4096,
+                                sourceFormat: "glb"
+                            }
+                        }
+                    ]
+                }
+            ]
+        });
+        await page.reload({ waitUntil: "domcontentloaded" });
+        await dismissChangelog(page);
+        await signInWithModal(page, "admin", "admin-password");
+        await page.goto(`${BASE}/admin`, { waitUntil: "domcontentloaded" });
+        const reviewTab = page.locator('[data-admin-tab="review-queue"]');
+        await expect(reviewTab).toContainText("Review Queue (2)");
+        await reviewTab.click();
+        await expect(page.locator("#adminReviewStatusFilter")).toHaveValue("pending_review");
+        await expect(page.locator(".admin-review-card")).toHaveCount(2);
+
+        const swordCard = page.locator('[data-admin-review-asset="assetreview00001"]');
+        await expect(swordCard).toContainText("Pending Sword");
+        await expect(swordCard).toContainText("@demo");
+        await expect(swordCard).toContainText("demo@example.com");
+        await expect(swordCard).toContainText("Duplicate SHA-256");
+        await expect(swordCard).toContainText("Triangles: 12");
+        await expect(swordCard).toContainText("Vertices: 8");
+        await expect(swordCard).toContainText("Meshes: 1");
+        await expect(swordCard).toContainText("Textures: 1");
+        await expect(swordCard.locator("img.asset-thumb-img")).toBeVisible();
+
+        // Approve the sword with an optional note.
+        await page.locator("#adminReviewNote_assetreview00001").fill("Looks good");
+        await swordCard.locator('[data-admin-action="approve-review"]').click();
+        await expect(page.locator(".admin-review-card")).toHaveCount(1);
+        await expect(reviewTab).toContainText("Review Queue (1)");
+        expect(mocks.adminAuditLogs.some((entry) => entry.action === "admin_asset_approved")).toBe(true);
+        const approvedAsset = mocks.assets.find((asset) => asset.publicId === "assetreview00001");
+        expect(approvedAsset.reviewStatus).toBe("approved");
+        expect(approvedAsset.reviewNote).toBe("Looks good");
+
+        // Reject the shield: reason required, then stored reason displayed under Rejected.
+        const shieldCard = page.locator('[data-admin-review-asset="assetreview00002"]');
+        await shieldCard.locator('[data-admin-action="reject-review"]').click();
+        await expect(page.locator("#toasts")).toContainText("rejection reason is required");
+        await page.locator("#adminReviewRejectReason_assetreview00002").fill("Broken mesh");
+        await shieldCard.locator('[data-admin-action="reject-review"]').click();
+        await expect(page.locator(".admin-review-card")).toHaveCount(0);
+        await expect(reviewTab).toContainText("Review Queue (0)");
+        expect(mocks.adminAuditLogs.some((entry) => entry.action === "admin_asset_rejected")).toBe(true);
+
+        await page.locator("#adminReviewStatusFilter").selectOption("rejected");
+        await expect(page.locator(".admin-review-card")).toHaveCount(1);
+        await expect(page.locator('[data-admin-review-asset="assetreview00002"]')).toContainText("Rejected");
+        await expect(page.locator('[data-admin-review-asset="assetreview00002"]')).toContainText("Reason: Broken mesh");
+
+        await page.locator("#adminReviewStatusFilter").selectOption("approved");
+        await expect(page.locator('[data-admin-review-asset="assetreview00001"]')).toContainText("Approved");
+
+        await page.waitForTimeout(300);
+        expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
+        expect(consoleErrors).toEqual([]);
+    }, 60000);
+
+    test.describe("mobile 360px", () => {
+        test.use({ viewport: { width: 360, height: 740 } });
+
+        test("avatar editor, upload modal, community uploads, published assets, and review queue fit at 360px across themes", async ({ page }) => {
+            await trackCspViolations(page);
+            const consoleErrors = [];
+            page.on("console", (msg) => {
+                if (msg.type() === "error" && !isApiError(msg.text())) {
+                    consoleErrors.push(msg.text());
+                }
+            });
+            page.on("pageerror", (err) => consoleErrors.push(err.message));
+
+            installAuthMocks(page, {
+                users: [{
+                    publicId: "pubadmin00000000",
+                    username: "admin",
+                    displayName: "Site Admin",
+                    email: "admin@example.com",
+                    password: "admin-password",
+                    role: "admin",
+                    assets: [
+                        {
+                            publicId: "assetmob00000001",
+                            title: "VeryLongUploadedModelTitleWithoutSpaces".repeat(2),
+                            description: "A long description that should wrap cleanly on a 360px viewport. ".repeat(3),
+                            tags: ["verylongtagname1234567", "rig"],
+                            sourceType: "uploaded_model",
+                            sourceFormat: "obj",
+                            reviewStatus: "pending_review",
+                            moderationStatus: "active",
+                            visibility: "public",
+                            category: "accessory",
+                            license: "cc_by",
+                            fileSha256: "c".repeat(64),
+                            fileSizeBytes: 2048,
+                            thumbnailMediaUrl: "/api/media/models/pending/assetmob00000001/thumb.webp",
+                            robloxUserId: null,
+                            validation: {
+                                triangles: 120000,
+                                vertices: 80000,
+                                meshes: 12,
+                                textures: 4,
+                                warnings: [
+                                    "Duplicate SHA-256 matches existing asset assetdup000000001 with a very long warning line"
+                                ],
+                                duplicateOf: "assetdup000000001",
+                                sha256: "c".repeat(64),
+                                fileSizeBytes: 2048,
+                                sourceFormat: "obj"
+                            }
+                        },
+                        {
+                            publicId: "assetmob00000002",
+                            title: "Rejected Uploaded Model",
+                            sourceType: "uploaded_model",
+                            sourceFormat: "glb",
+                            reviewStatus: "rejected",
+                            moderationStatus: "active",
+                            visibility: "public",
+                            category: "rig",
+                            license: "personal_use",
+                            reviewNote: "A long rejection reason explaining why this model was rejected. ".repeat(2),
+                            robloxUserId: null
+                        },
+                        {
+                            publicId: "assetmob00000003",
+                            title: "Approved Mobile Uploaded Model",
+                            description: "A long description that should wrap cleanly on a 360px viewport. ".repeat(3),
+                            tags: ["mobile", "rig"],
+                            sourceType: "uploaded_model",
+                            sourceFormat: "obj",
+                            reviewStatus: "approved",
+                            moderationStatus: "active",
+                            visibility: "public",
+                            category: "clothing",
+                            license: "mit",
+                            thumbnailMediaUrl: "/api/media/models/approved/assetmob00000003/thumb.webp",
+                            robloxUserId: null,
+                            validation: {
+                                triangles: 12,
+                                vertices: 8,
+                                meshes: 1,
+                                textures: 1,
+                                warnings: [],
+                                sha256: "d".repeat(64),
+                                fileSizeBytes: 2048,
+                                sourceFormat: "obj"
+                            }
+                        }
+                    ]
+                }]
+            });
+
+            const assertNoOverflow = async (label) => {
+                const metrics = await page.evaluate(() => ({
+                    scrollWidth: document.documentElement.scrollWidth,
+                    bodyScrollWidth: document.body.scrollWidth,
+                    innerWidth: window.innerWidth
+                }));
+                expect(metrics.scrollWidth, `${label} document scrollWidth`).toBeLessThanOrEqual(metrics.innerWidth);
+                expect(metrics.bodyScrollWidth, `${label} body scrollWidth`).toBeLessThanOrEqual(metrics.innerWidth);
+            };
+            const checkThemes = async (label) => {
+                for (const theme of ["dark", "light", "blue"]) {
+                    await page.evaluate((value) => {
+                        document.documentElement.setAttribute("data-theme", value);
+                    }, theme);
+                    await assertNoOverflow(`${label} ${theme}`);
+                }
+            };
+            const openMobileSidebar = async () => {
+                const openBtn = page.locator("#sidebarOpenBtn");
+                if (await openBtn.isVisible()) {
+                    await openBtn.click();
+                    await page.waitForTimeout(200);
+                }
+            };
+
+            await page.goto(BASE, { waitUntil: "domcontentloaded" });
+            await dismissChangelog(page);
+            await openMobileSidebar();
+            await signInWithModal(page, "admin", "admin-password");
+
+            await openMobileSidebar();
+            await page.locator('button.nav-item[data-view="community"]').click();
+            await expect(page.locator("#view-community")).toBeVisible();
+            await expect(page.locator(".community-card")).toHaveCount(1);
+            await checkThemes("community uploaded");
+
+            await page.goto(`${BASE}/u/admin`, { waitUntil: "domcontentloaded" });
+            await expect(page.locator("#accountPanel")).toContainText("Site Admin");
+            await expect(page.locator("#accountAvatarEditor")).toBeVisible();
+            await checkThemes("account overview avatar editor");
+
+            await page.locator('[data-account-tab="published-assets"]').click();
+            await expect(page.locator(".published-asset-card")).toHaveCount(3);
+            await checkThemes("published assets uploaded");
+
+            await page.locator('[data-account-action="new-asset"]').click();
+            await page.locator('[data-asset-mode="uploaded_model"]').click();
+            await expect(page.locator("#assetModal")).toBeVisible();
+            await checkThemes("upload modal");
+            await page.locator("#assetModalClose").click();
+
+            await page.goto(`${BASE}/admin`, { waitUntil: "domcontentloaded" });
+            await expect(page.locator("#accountPanel")).toContainText("Site Admin");
+            await page.locator('[data-admin-tab="review-queue"]').click();
+            await expect(page.locator(".admin-review-card")).toHaveCount(1);
+            await checkThemes("admin review queue");
 
             await page.waitForTimeout(300);
             expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);

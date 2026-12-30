@@ -114,6 +114,31 @@ test("Published Assets and Community strings are localized in English and Indone
     setLang("en");
 });
 
+test("beta.6 upload, avatar, preview, and review queue strings are localized", () => {
+    setLang("en");
+    assert.equal(t("accountProfilePicture"), "Profile Picture");
+    assert.equal(t("assetModeUpload"), "Upload 3D Model");
+    assert.equal(t("adminReviewQueueTab"), "Review Queue");
+    assert.equal(t("accountAssetStatusPending"), "Pending Review");
+    setLang("id");
+    for (const key of [
+        "accountProfilePicture",
+        "accountAvatarHint",
+        "assetModePreset",
+        "assetModeUpload",
+        "assetUploadPendingNotice",
+        "accountAssetStatusPending",
+        "accountAssetStatusRejected",
+        "communityPreview3d",
+        "adminReviewQueueTab",
+        "adminReviewApprove",
+        "adminReviewReject"
+    ]) {
+        assert.notEqual(t(key), key, `expected Indonesian translation for ${key}`);
+    }
+    setLang("en");
+});
+
 test("missing translation keys fall back to the key itself", () => {
     assert.equal(t("definitelyMissingKey"), "definitelyMissingKey");
 });

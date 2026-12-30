@@ -42,6 +42,13 @@ import {
     serializeRegistrationCredential,
     serializeAuthenticationCredential,
     isAllowedAssetThumbnailUrl,
+    isAllowedMediaPath,
+    resolveMediaUrl,
+    resolveAssetImageUrl,
+    validateAvatarUploadFile,
+    validateModelUploadFile,
+    assetStatusKey,
+    assetFormatLabel,
     parseTagInput,
     presetFromPrefs,
     buildCommunityQuery,
@@ -502,6 +509,51 @@ test("published asset helpers validate thumbnails, parse tags, and build queries
     assert.equal(defaults.get("sort"), "newest");
     assert.equal(defaults.get("page"), "1");
     assert.equal(defaults.has("q"), false);
+});
+
+test("beta.6 media URL, upload pre-check, status, and format helpers behave safely", () => {
+    assert.equal(isAllowedMediaPath("/api/media/avatars/pubdemo000000000/0123456789abcdef.webp"), true);
+    assert.equal(isAllowedMediaPath("/api/media/models/approved/assetpub00000001/model.obj"), true);
+    assert.equal(isAllowedMediaPath("/api/media/models/pending/assetpub00000001/textures/tex.png"), true);
+    assert.equal(isAllowedMediaPath("/api/media/../secret"), false);
+    assert.equal(isAllowedMediaPath("/api/media/models/approved/x/../../etc/passwd"), false);
+    assert.equal(isAllowedMediaPath("https://evil.example/api/media/avatars/x/y.webp"), false);
+    assert.equal(isAllowedMediaPath("javascript:alert(1)"), false);
+    assert.equal(isAllowedMediaPath(""), false);
+    assert.equal(resolveMediaUrl("/api/media/avatars/a/0123456789abcdef.webp", "https://api.example/"), "https://api.example/api/media/avatars/a/0123456789abcdef.webp");
+    assert.equal(resolveMediaUrl("/api/media/../x", "https://api.example"), null);
+    assert.equal(
+        resolveAssetImageUrl({ thumbnailUrl: "https://tr.rbxcdn.com/a.png" }, "https://api.example"),
+        "https://tr.rbxcdn.com/a.png"
+    );
+    assert.equal(
+        resolveAssetImageUrl({ thumbnailUrl: null, thumbnailMediaUrl: "/api/media/models/approved/assetpub1/thumb.webp" }, "http://127.0.0.1:3000"),
+        "http://127.0.0.1:3000/api/media/models/approved/assetpub1/thumb.webp"
+    );
+    assert.equal(resolveAssetImageUrl({ thumbnailUrl: "https://evil.example/a.png" }, "http://127.0.0.1:3000"), null);
+
+    assert.equal(validateAvatarUploadFile({ name: "a.png", type: "image/png", size: 100 }), null);
+    assert.equal(validateAvatarUploadFile({ name: "a.jpg", type: "image/jpeg", size: 100 }), null);
+    assert.equal(validateAvatarUploadFile({ name: "a.webp", type: "image/webp", size: 100 }), null);
+    assert.equal(validateAvatarUploadFile({ name: "a.svg", type: "image/svg+xml", size: 100 }), "avatarFileType");
+    assert.equal(validateAvatarUploadFile({ name: "a.png", type: "image/png", size: 3 * 1024 * 1024 }), "avatarFileTooLarge");
+    assert.equal(validateAvatarUploadFile(null), "avatarFileRequired");
+
+    assert.equal(validateModelUploadFile({ name: "model.zip", size: 100 }), null);
+    assert.equal(validateModelUploadFile({ name: "model.GLB", size: 100 }), null);
+    assert.equal(validateModelUploadFile({ name: "model.exe", size: 100 }), "modelFileType");
+    assert.equal(validateModelUploadFile({ name: "model.zip", size: 16 * 1024 * 1024 }), "modelFileTooLarge");
+    assert.equal(validateModelUploadFile(null), "modelFileRequired");
+
+    assert.equal(assetStatusKey({ reviewStatus: "pending_review", moderationStatus: "active" }), "accountAssetStatusPending");
+    assert.equal(assetStatusKey({ reviewStatus: "rejected" }), "accountAssetStatusRejected");
+    assert.equal(assetStatusKey({ moderationStatus: "hidden" }), "accountAssetStatusHidden");
+    assert.equal(assetStatusKey({ reviewStatus: "approved", visibility: "unlisted" }), "accountAssetStatusUnlisted");
+    assert.equal(assetStatusKey({ reviewStatus: "approved", visibility: "public" }), "accountAssetStatusApproved");
+
+    assert.equal(assetFormatLabel({ sourceType: "roblox_preset" }), "Preset");
+    assert.equal(assetFormatLabel({ sourceType: "uploaded_model", sourceFormat: "obj" }), "OBJ");
+    assert.equal(assetFormatLabel({ sourceType: "uploaded_model", sourceFormat: "glb" }), "GLB");
 });
 
 test("API key status and admin display helpers format safely", () => {
