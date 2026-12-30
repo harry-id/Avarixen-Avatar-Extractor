@@ -22,6 +22,7 @@ The live demo is hosted on GitHub Pages, with the API running on a server in Eur
 - `backend/` – Express API server (Roblox lookup, avatar metadata/download)
 - `frontend/` – Express static server + Three.js viewer UI
 - `downloads/` – generated avatar assets served by the frontend at `/assets/...`
+- `backend/storage/` – gitignored user uploads (profile pictures, pending/approved 3D models, temporary conversion cache); served only through `/api/media/*`
 - `docs/` – API reference and test matrix
 
 ## Setup
@@ -70,6 +71,7 @@ Notes:
 - `NODE_ENV=production` is recommended. In production, `CORS_ORIGINS` is required; the server refuses to start with wildcard CORS.
 - `HOST` defaults to `127.0.0.1`. Set `HOST=0.0.0.0` only when direct public binding is intentional; keep the origin behind Cloudflare Tunnel or a firewall otherwise.
 - `TRUST_PROXY=cloudflare` is the safe Cloudflare Tunnel mode: `CF-Connecting-IP` is trusted only when the direct peer is loopback. `TRUST_PROXY=1` or a CIDR list can be used when the origin is protected. `TRUST_PROXY=true` is rejected in production and downgraded elsewhere.
+- User uploads use `STORAGE_DIR` (default `backend/storage`, gitignored and never served with `express.static`) with `STORAGE_MAX_BYTES` (1 GiB), `USER_STORAGE_QUOTA_BYTES` (50 MiB), `AVATAR_UPLOAD_MAX_BYTES` (2 MiB), `MODEL_UPLOAD_MAX_BYTES` (15 MiB), `MODEL_UNCOMPRESSED_MAX_BYTES` (50 MiB), `MODEL_MAX_TRIANGLES` (100000), `MAX_PENDING_UPLOADS_PER_USER` (3), `REJECTED_UPLOAD_TTL_DAYS` (7), and `UPLOAD_RATE_LIMIT_*` (10 / 15 min per account). Multipart parsing uses `busboy`, ZIP inspection uses streaming `yauzl`, and image validation/re-encoding uses prebuilt `sharp` (no node-gyp build required). Run `cd backend && npm run storage:prune` to delete expired rejected upload folders and stale conversion cache.
 - `DOWNLOADS_TTL_HOURS` (default `24`) expires cached avatars. `DOWNLOADS_MAX_BYTES` defaults to **5 GiB**; set `0` only for an explicitly unlimited cache. `MIN_FREE_DISK_BYTES` (default 512 MiB) blocks downloads when free space is low.
 - `MAX_CONCURRENT_CONVERSIONS` (default `2`) and `MAX_CONVERSION_QUEUE` (default `8`) bound CPU-heavy GLB/GLTF/FBX work. `MAX_CONCURRENT_PARTS`/`MAX_PARTS_QUEUE` (default `2`/`8`) bound explorer parsing.
 - Conversions run on a pool of worker threads sized to `MAX_CONCURRENT_CONVERSIONS`, so a running conversion never blocks the event loop (health stays responsive). `MAX_WORKER_HEAP_MB` (default `512`) caps each worker's V8 old-generation heap; `MAX_WORKER_RECYCLE_JOBS` (default `50`) recycles a worker after that many jobs; `CONVERSION_DEADLINE_MS` (default `90000`) cancels a stuck conversion with `504` (keep it below your proxy/client request timeout). A worker that exhausts its heap returns `503` (retryable) and is respawned; the server stays up.

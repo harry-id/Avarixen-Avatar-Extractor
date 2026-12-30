@@ -4,7 +4,7 @@ REST API for the AAE backend. It resolves Roblox users, downloads/caches avatar 
 
 - **Base URL (production):** `https://api.harrycore.web.id`
 - **Base URL (local dev):** `http://localhost:3000`
-- **Content type:** `application/json` for requests/responses (conversions return binary).
+- **Content type:** `application/json` for requests/responses; multipart `form-data` for avatar/model uploads (conversions/downloads return binary).
 - **Localization:** error `message` fields honor the `Accept-Language` header (`en`, `id`).
 - **Runtime:** requires Node.js 22+ (for `@simplewebauthn/server` v14).
 
@@ -62,6 +62,7 @@ All JSON endpoints return:
 Auth and account endpoints use a split limit:
 - **Strict per-IP limiter** (`AUTH_RATE_LIMIT_MAX=10` / `AUTH_RATE_LIMIT_WINDOW_MS=900000`) applies only to `POST /api/auth/login`, `POST /api/auth/register`, and `POST /api/account/password`.
 - **Generous per-account limiter** (`ACCOUNT_RATE_LIMIT_MAX=60` / `ACCOUNT_RATE_LIMIT_WINDOW_MS=60000`) applies to normal authenticated account endpoints (`/api/account/profile`, `/api/account/sessions*`, `/api/account/prefs`, `/api/account/api-keys*`), keyed by authenticated account ID with IP fallback.
+- **Dedicated upload limiter** (`UPLOAD_RATE_LIMIT_MAX=10` / `UPLOAD_RATE_LIMIT_WINDOW_MS=900000`) applies only to multipart upload routes (`POST /api/account/avatar`, `POST /api/account/assets/upload`), keyed by account ID, so upload bursts never starve normal account calls.
 
 Valid API keys presented on `/api/roblox/*` use their own per-key limit (`rate_limit_max`/minute, default 60) instead of the anonymous per-IP bucket. Requests carrying an invalid, revoked, or expired key return `401` and never fall back to guest access.
 
@@ -80,7 +81,7 @@ Service info.
 
 **200**
 ```json
-{ "status": "online", "name": "Avarixen Avatar Extractor", "version": "1.4.0-beta.5" }
+{ "status": "online", "name": "Avarixen Avatar Extractor", "version": "1.4.0-beta.6" }
 ```
 
 ---
@@ -90,7 +91,7 @@ Lightweight health probe.
 
 **200**
 ```json
-{ "status": "online", "version": "1.4.0-beta.5" }
+{ "status": "online", "version": "1.4.0-beta.6" }
 ```
 
 ---
@@ -111,7 +112,7 @@ Accounts are optional: when `AUTH_ENABLED=false` or MySQL (`DB_*`) is not config
 | `POST` | `/api/auth/passkey/verify` | Verify passkey assertion + signature counter, update `counter`/`last_used_at`, set session cookie, audit `passkey_login`. `403` for suspended accounts. Strict auth limiter. |
 | `GET` | `/api/auth/discord/start` | Start Discord OAuth2 (`?mode=login|link`, PKCE `S256`, hashed one-time state). `mode=link` requires an active session; `503` when Discord env is unset. |
 | `GET` | `/api/auth/discord/callback` | Validate/consume OAuth state, exchange code with timeout, fetch `/users/@me`, sign in or link, set session cookie, redirect to the frontend. Never auto-links matching emails; returns `?oauth_error=discord_email_in_use`. |
-| `GET` | `/api/users/:username` | Public profile: `publicId`, `username`, `displayName`, `bio`, `robloxUserId`, `createdAt`, `role` only. |
+| `GET` | `/api/users/:username` | Public profile: `publicId`, `username`, `displayName`, `bio`, `avatarUrl` (derived `/api/media/avatars/...` or `null`), `robloxUserId`, `createdAt`, `role` only. |
 
 ### Account endpoints (session required)
 | Method | Path | Description |
@@ -133,10 +134,13 @@ Accounts are optional: when `AUTH_ENABLED=false` or MySQL (`DB_*`) is not config
 | `DELETE` | `/api/account/passkeys/:publicId` | Remove a caller-owned passkey. Blocked with `409` if it is the caller's last login method. Audit `passkey_removed`. |
 | `GET` | `/api/account/oauth` | List linked OAuth providers (`provider`, `providerUsername`, `createdAt`). |
 | `DELETE` | `/api/account/oauth/:provider` | Unlink a provider; blocked with `409` if it is the caller's last login method. Audit `oauth_unlinked`. |
-| `GET` | `/api/account/assets` | List the caller's published assets across `public`/`unlisted`/`hidden`, including `moderationReason` when hidden. Never exposes internal IDs or email. |
-| `POST` | `/api/account/assets` | Publish an avatar preset (`title` 1–64, `description` 0–280, `robloxUserId`, optional `robloxUsername`, `tags`, `preset`, `thumbnailUrl`, `visibility`). Max 50 assets per user (`409`). Audit `asset_published`. |
-| `PATCH` | `/api/account/assets/:publicId` | Owner-only update of `title`, `description`, `tags`, `preset`, `thumbnailUrl`, and `visibility` (`404` cross-user). Owners cannot clear `moderation_status='hidden'`. Audit `asset_updated`. |
-| `DELETE` | `/api/account/assets/:publicId` | Owner-only delete (`404` cross-user); likes cascade. Audit `asset_deleted`. |
+| `POST` | `/api/account/avatar` | Multipart `avatar` field. PNG/JPEG/WebP only (SVG and mismatched magic bytes rejected); max `AVATAR_UPLOAD_MAX_BYTES` (2 MiB), re-encoded to 512px WebP with EXIF/metadata stripped and stored as `avatars/<userPublicId>/<hash16>.webp`. Updates `users.avatar_key`, removes the previous file after DB commit, audits `avatar_updated`, returns `{ avatarUrl }`. |
+| `DELETE` | `/api/account/avatar` | Clear `users.avatar_key`, remove the stored file, audit `avatar_removed`, return `{ avatarUrl: null }`. |
+| `GET` | `/api/account/assets` | List the caller's published assets across `public`/`unlisted`/`hidden` and review states, including `moderationReason`/`reviewNote` when present. Never exposes internal IDs or email. |
+| `POST` | `/api/account/assets` | Publish a Roblox preset (`title` 1–64, `description` 0–280, `robloxUserId`, optional `robloxUsername`, `tags`, `preset`, `thumbnailUrl`, `visibility`, optional `category`/`license`). Presets default to `review_status='approved'`. Max 50 assets per user (`409`). Audit `asset_published`. |
+| `POST` | `/api/account/assets/upload` | Multipart 3D model upload (`file` `.zip` OBJ/MTL/PNG or `.glb`, optional `thumbnail`, plus `title`, `description`, `tags`, `category`, `license`, `visibility`, optional `robloxUserId`/`robloxUsername`). Validated off-thread; enters `pending_review` (admins may opt into `autoApprove`). Returns `201` with asset, or `422` with structured `errors` on validation failure (audit `asset_upload_rejected_validation`). Audit `asset_submitted`. |
+| `PATCH` | `/api/account/assets/:publicId` | Owner-only update of `title`, `description`, `tags`, `preset`, `thumbnailUrl`, `visibility`, `category`, and `license` (`404` cross-user). Owners cannot change `review_status` or `moderation_status` (fields ignored; `400 asset_no_changes` when only those are sent). Audit `asset_updated`. |
+| `DELETE` | `/api/account/assets/:publicId` | Owner-only delete (`404` cross-user); likes cascade; uploaded model `pending/`/`approved/` storage and cached downloads are removed. Audit `asset_deleted`. |
 
 ### Passkeys (WebAuthn) & Discord OAuth2
 
@@ -153,22 +157,62 @@ Environment variables:
 
 Discord login never auto-links an unrecognized Discord identity to an existing account by matching email; users must sign in and link from Security → Connected Accounts. New Discord-only accounts are created with `password_hash = NULL` and `email_verified_at` set only when Discord reports `verified: true`. All `WEBAUTHN_*`, `DISCORD_*`, `DB_*`, and `SESSION_*` variables are excluded from the conversion worker environment allowlist.
 
-### Published Assets & Community
+### Published Assets, Uploads & Community
 
-Published assets are lightweight metadata rows (`backend/migrations/004_published_assets.sql`): Roblox user ID/username, title/description, normalized tags (up to 5 lowercase `[a-z0-9-]` tags, max 20 chars each), a strict allowlisted exporter preset (`format`, `subdivision`, `rigVersion`, `bendAll`, `autoRig`), and an optional HTTPS `*.rbxcdn.com` thumbnail URL. No uploaded `.glb`/`.fbx`/`.zip` binaries are accepted or stored on disk.
+Published assets are rows in `published_assets` (`backend/migrations/004_published_assets.sql`, extended by `005_uploads_review_queue.sql`). Two source types share the table:
+
+- **`roblox_preset`** (`source_format='roblox'`, default `review_status='approved'`): Roblox user ID/username, title/description, normalized tags (up to 5 lowercase `[a-z0-9-]` tags, max 20 chars each), strict allowlisted exporter preset (`format`, `subdivision`, `rigVersion`, `bendAll`, `autoRig`), and optional HTTPS `*.rbxcdn.com` thumbnail URL.
+- **`uploaded_model`** (`source_format='obj'|'glb'`): metadata-only row pointing at validated files under `STORAGE_DIR` (`models/pending/<assetPublicId>/` or `models/approved/<assetPublicId>/`). No user uploads are ever served via `express.static`; all media goes through `/api/media/*`.
+
+Upload dependencies (all Node 22 Linux x64 prebuilt/JS-safe, no node-gyp compilation): `busboy` for streaming multipart parsing with strict file/field/size caps, `yauzl` for streaming ZIP inspection (no naive extract-all), and `sharp` (prebuilt libvips) for magic-byte/format validation, dimension caps, EXIF stripping, and WebP re-encoding. ZIP entries are inspected for Zip Slip (`../`/absolute), symlinks, encryption, nested archives, disallowed extensions (only `.obj`/`.mtl`/`.png`/`.jpg`/`.jpeg`/`.webp`), and streaming uncompressed byte budgets; `.mtl` external/absolute/traversal references are stripped and textures are validated/re-encoded; `.glb` verifies magic/version/chunk bounds/JSON cap and rejects external buffer or image URIs. Geometry budgets enforce non-empty finite OBJ/GLB geometry and `MODEL_MAX_TRIANGLES`; duplicate SHA-256 matches are flagged as review warnings, not silently rejected. Validation runs in a dedicated worker thread with an empty environment (no `STORAGE_*`, `UPLOAD_*`, `MODEL_*`, `AVATAR_*`, `DB_*`, `SESSION_*`, `WEBAUTHN_*`, or `DISCORD_*` variables forwarded).
+
+Storage configuration (`backend/config.js`, `backend/.env.example` → § Media Storage & Uploads):
+| Variable | Default | Description |
+|---|---|---|
+| `STORAGE_DIR` | `<backend>/storage` | Root for avatars, models, tmp, and download cache; gitignored, never inside `public/`. |
+| `STORAGE_MAX_BYTES` | `1073741824` | Global hard cap across stored uploads (1 GiB). |
+| `USER_STORAGE_QUOTA_BYTES` | `52428800` | Per-user quota across avatar + model uploads (50 MiB). |
+| `AVATAR_UPLOAD_MAX_BYTES` | `2097152` | Avatar/thumbnail max bytes (2 MiB). |
+| `MODEL_UPLOAD_MAX_BYTES` | `15728640` | Model archive max compressed bytes (15 MiB). |
+| `MODEL_UNCOMPRESSED_MAX_BYTES` | `52428800` | Streaming uncompressed archive budget (50 MiB). |
+| `MODEL_MAX_TRIANGLES` | `100000` | OBJ/GLB triangle budget. |
+| `MAX_PENDING_UPLOADS_PER_USER` | `3` | Pending-review uploads allowed per user. |
+| `REJECTED_UPLOAD_TTL_DAYS` | `7` | Rejected folder retention before pruning. |
+| `UPLOAD_RATE_LIMIT_MAX` / `UPLOAD_RATE_LIMIT_WINDOW_MS` | `10` / `900000` | Dedicated upload limiter keyed by account ID (does not consume normal account route budget). |
+
+On-disk layout:
+```text
+<STORAGE_DIR>/
+├── avatars/<userPublicId>/<sha256_16>.webp
+├── models/pending/<assetPublicId>/{source.glb | model.obj, model.mtl?, textures/*, thumb.webp?, manifest.json}
+├── models/approved/<assetPublicId>/{...}
+├── downloads/<assetPublicId>/...      # temporary on-demand conversion cache
+└── tmp/                              # upload scratch, cleaned in finally
+```
+
+Public community reads strictly require `visibility = 'public' AND moderation_status = 'active' AND review_status = 'approved'`; unlisted/hidden/pending/rejected assets return `404` to guests unless the caller is the owner or an admin.
 
 | Method | Path | Auth | Description |
 |---|---|---|---|
-| `GET` | `/api/community/assets` | Guest | Paginated public active list (`?q=&tag=&rig=&sort=newest\|popular&page=&limit=`). Returns author `{ publicId, username, displayName }` only; `likedByMe` reflects a valid session cookie. |
-| `GET` | `/api/community/assets/:publicId` | Guest | Single asset; `404` when hidden unless the caller is the owner or an admin. |
-| `GET` | `/api/users/:username/assets` | Guest | Public active assets owned by `:username` (unlisted and hidden excluded). |
-| `POST` | `/api/community/assets/:publicId/like` | Session + Origin | Toggle like in a transaction/atomic recount; returns `{ liked, likeCount }`. `404` for hidden/missing assets. |
+| `GET` | `/api/community/assets` | Guest | Paginated public approved list (`?q=&tag=&rig=&sort=newest\|popular&page=&limit=`). Author `{ publicId, username, displayName, avatarUrl }` only; `likedByMe` reflects a valid session cookie. |
+| `GET` | `/api/community/assets/:publicId` | Guest | Single approved public asset; `404` unless public+active+approved (owner/admin may also view their own/unlisted/hidden states). |
+| `GET` | `/api/users/:username/assets` | Guest | Public approved assets owned by `:username`. |
+| `POST` | `/api/community/assets/:publicId/like` | Session + Origin | Toggle like in a transaction/atomic recount; returns `{ liked, likeCount }`. `404` for hidden/unapproved/missing assets. |
+| `GET` | `/api/community/assets/:publicId/download/:format` | Guest/owner/admin | Approved uploaded model download. `format=zip` streams `model.obj`/`model.mtl`/`textures/*` for OBJ sources; `glb`/`gltf`/`fbx` run on-demand through the OBJ conversion worker pool and cache under `downloads/` (cleaned periodically, not stored permanently). `source_format='glb'` serves `source.glb` directly for `glb` and returns `501` for other formats (full GLB re-conversion is deferred to v1.5.0). |
+| `GET` | `/api/media/avatars/:userPublicId/:filename` | Guest | Strict regex (`^[A-Za-z0-9_-]{8,24}$` + `^[a-f0-9]{16}\.webp$`), `Cache-Control: public, max-age=86400, immutable`, `X-Content-Type-Options: nosniff`, `Cross-Origin-Resource-Policy: cross-origin`. |
+| `GET` | `/api/media/models/approved/:assetPublicId/*` | Guest/owner/admin | Allowlisted relative paths (`model.obj`, `model.mtl`, `source.glb`, `thumb.webp`, `textures/<safe>`); only when approved+active, visibility public or owner/admin. `Cache-Control: public, max-age=3600`. |
+| `GET` | `/api/media/models/pending/:assetPublicId/*` | Session owner/admin | Private preview files; `401` for guests, `403` for other users, `Cache-Control: private, no-store`. |
 
-Owner routes live under `/api/account/assets` and accept session cookies only (never API keys). Admin moderation routes:
+Admin moderation routes (session + `role === 'admin'` + Origin CSRF + JSON):
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/api/admin/assets` | Paginated global moderation list (`?q=&status=active\|hidden&page=&limit=`) with author username, visibility, moderation status, and like count. |
-| `PATCH` | `/api/admin/assets/:publicId` | Set `moderationStatus` (`active`/`hidden`) and optional `moderationReason` (0–200 chars). Audit `admin_asset_moderated`. |
+| `GET` | `/api/admin/review-queue` | Paginated (`?status=pending_review\|approved\|rejected\|hidden\|all&q=&page=&limit=`, default `pending_review`) queue with author username/avatar/email, validation stats, duplicate SHA-256 warnings, thumbnail/preview URLs, and `pendingCount`. |
+| `POST` | `/api/admin/review-queue/:publicId/approve` | Move `pending/<id>` → `approved/<id>` (EXDEV copy+unlink fallback), set `review_status='approved'`, `moderation_status='active'`, reviewer/timestamp/optional note; audit `admin_asset_approved`. |
+| `POST` | `/api/admin/review-queue/:publicId/reject` | Require `reason` (1–280 chars); set `review_status='rejected'`, `review_note`, reviewer/timestamp; audit `admin_asset_rejected`. Files remain private until pruned. |
+| `GET` | `/api/admin/assets` | Paginated global moderation list (`?q=&status=active\|hidden&page=&limit=`). |
+| `PATCH` | `/api/admin/assets/:publicId` | Hide or restore an asset (`moderationStatus`, optional `moderationReason` 0–200 chars). Audit `admin_asset_moderated`. |
+
+`npm run storage:prune` (and a daily unref'd timer in `server.js`) runs `pruneRejectedUploads()`, deleting rejected folders older than `REJECTED_UPLOAD_TTL_DAYS` and never touching approved assets.
 
 ### Example — profile and preferences
 ```bash
@@ -213,6 +257,9 @@ Guests receive `401`; authenticated non-admins receive `403` (`code: "admin_forb
 | `DELETE` | `/api/admin/api-keys/:publicId` | Revoke any key. Audit-logged as `admin_api_key_revoked`. |
 | `GET` | `/api/admin/assets` | Paginated global published asset list (`?q=&status=active\|hidden&page=&limit=`) with author username, visibility, moderation status, and like count. |
 | `PATCH` | `/api/admin/assets/:publicId` | Hide or restore an asset (`moderationStatus`, optional `moderationReason` 0–200 chars). Audit-logged as `admin_asset_moderated`. |
+| `GET` | `/api/admin/review-queue` | Paginated upload review queue (`?status=pending_review\|approved\|rejected\|hidden\|all&q=&page=&limit=`) with `pendingCount`, validation stats, duplicate SHA-256 warnings, and private preview base URLs. |
+| `POST` | `/api/admin/review-queue/:publicId/approve` | Approve a pending uploaded model (moves storage `pending/` → `approved/`). Audit `admin_asset_approved`. |
+| `POST` | `/api/admin/review-queue/:publicId/reject` | Reject a pending uploaded model with required `reason` (1–280 chars). Audit `admin_asset_rejected`. |
 | `GET` | `/api/admin/audit-logs` | Paginated newest-first audit log with actor username, action, target, parsed metadata, timestamp; optional `?action=` filter. |
 | `GET` | `/api/admin/health` | Live non-secret runtime snapshot: uptime, version, auth flag, DB ping status, RSS/heap memory, worker pool stats, queue depths, and profile cache entries/TTL. |
 
