@@ -297,6 +297,25 @@ function resolveStorageConfig(env = process.env) {
     };
 }
 
+/**
+ * Resolve Roblox Converter limits. All limits are passed explicitly to the
+ * isolated converter worker (workerData) instead of forwarding process env.
+ */
+function resolveConverterConfig(env = process.env) {
+    return {
+        uploadMaxBytes: parsePositiveInteger(env.CONVERTER_UPLOAD_MAX_BYTES, 20971520),
+        maxDecompressedBytes: parsePositiveInteger(env.CONVERTER_MAX_DECOMPRESSED_BYTES, 67108864),
+        maxInstances: parsePositiveInteger(env.CONVERTER_MAX_INSTANCES, 50000),
+        maxOutputTriangles: parsePositiveInteger(env.CONVERTER_MAX_OUTPUT_TRIANGLES, 250000),
+        workerTimeoutMs: parsePositiveInteger(env.CONVERTER_WORKER_TIMEOUT_MS, 30000),
+        jobTtlMs: parsePositiveNumber(env.CONVERTER_JOB_TTL_MS, 900000),
+        maxTreeNodes: parsePositiveInteger(env.CONVERTER_MAX_TREE_NODES, 400),
+        maxTreeDepth: parsePositiveInteger(env.CONVERTER_MAX_TREE_DEPTH, 6),
+        rateLimitMax: parsePositiveNumber(env.CONVERTER_RATE_LIMIT_MAX, 30),
+        rateLimitWindowMs: parsePositiveNumber(env.CONVERTER_RATE_LIMIT_WINDOW_MS, 900000)
+    };
+}
+
 module.exports = {
     parsePositiveNumber,
     parseNonNegativeNumber,
@@ -308,5 +327,6 @@ module.exports = {
     resolveCorsOrigins,
     resolveDbConfig,
     resolveAuthConfig,
-    resolveStorageConfig
+    resolveStorageConfig,
+    resolveConverterConfig
 };

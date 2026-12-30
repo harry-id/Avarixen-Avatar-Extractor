@@ -37,8 +37,9 @@ async function main() {
         });
         const rejected = await service.pruneRejectedUploads();
         const downloads = await storage.pruneDownloads(6 * 60 * 60 * 1000);
+        const converterJobs = await storage.pruneConverterJobs(15 * 60 * 1000);
         console.log(
-            `[storage:prune] pruned ${rejected.pruned} rejected upload(s) and ${downloads} cached download(s)`
+            `[storage:prune] pruned ${rejected.pruned} rejected upload(s), ${downloads} cached download(s), and ${converterJobs} converter job(s)`
         );
     } finally {
         await pool.end();

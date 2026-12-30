@@ -12,6 +12,7 @@ const fsp = fs.promises;
 const path = require("path");
 
 const SAFE_ID_RE = /^[A-Za-z0-9_-]{6,64}$/;
+const CONVERTER_JOB_ID_RE = /^[A-Za-z0-9_-]{16,64}$/;
 const AVATAR_FILENAME_RE = /^[a-f0-9]{16}\.webp$/;
 
 function assertSafeSegment(segment, label = "path segment") {
@@ -104,6 +105,7 @@ function createStorage(storageConfig = {}) {
         modelsPending: path.join(rootDir, "models", "pending"),
         modelsApproved: path.join(rootDir, "models", "approved"),
         tmp: path.join(rootDir, "tmp"),
+        converter: path.join(rootDir, "tmp", "converter"),
         downloads: path.join(rootDir, "downloads")
     };
 
@@ -178,6 +180,50 @@ function createStorage(storageConfig = {}) {
     function tmpFile(prefix = "upload") {
         const safePrefix = String(prefix).replace(/[^A-Za-z0-9_-]/g, "") || "upload";
         return resolveWithin(dirs.tmp, `${safePrefix}-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+    }
+
+    function converterJobDir(jobId) {
+        if (typeof jobId !== "string" || !CONVERTER_JOB_ID_RE.test(jobId)) {
+            const error = new Error("Invalid converter job id");
+            error.code = "ESTORAGEUNSAFE";
+            throw error;
+        }
+        return resolveWithin(dirs.converter, jobId);
+    }
+
+    function converterFilePath(jobId, relativePath) {
+        const jobRoot = converterJobDir(jobId);
+        const target = resolveWithin(jobRoot, relativePath);
+        if (!target.startsWith(jobRoot + path.sep)) {
+            const error = new Error("Path escapes converter job folder");
+            error.code = "ESTORAGEUNSAFE";
+            throw error;
+        }
+        return target;
+    }
+
+    async function pruneConverterJobs(maxAgeMs) {
+        let removed = 0;
+        const nowMs = Date.now();
+        let entries;
+        try {
+            entries = await fsp.readdir(dirs.converter, { withFileTypes: true });
+        } catch {
+            return 0;
+        }
+        for (const entry of entries) {
+            const full = path.join(dirs.converter, entry.name);
+            try {
+                const stat = await fsp.lstat(full);
+                if (nowMs - stat.mtimeMs > maxAgeMs) {
+                    await removePath(full);
+                    removed += 1;
+                }
+            } catch {
+                // Ignore races.
+            }
+        }
+        return removed;
     }
 
     async function removePath(target) {
@@ -324,6 +370,8 @@ function createStorage(storageConfig = {}) {
         stagingModelDir,
         downloadDir,
         tmpFile,
+        converterJobDir,
+        converterFilePath,
         removePath,
         removeModelDir,
         removeStaging,
@@ -332,12 +380,14 @@ function createStorage(storageConfig = {}) {
         storageUsageBytes,
         userUsageBytes,
         pruneDownloads,
+        pruneConverterJobs,
         pruneRejectedUploads
     };
 }
 
 module.exports = {
     SAFE_ID_RE,
+    CONVERTER_JOB_ID_RE,
     AVATAR_FILENAME_RE,
     assertSafeSegment,
     resolveWithin,

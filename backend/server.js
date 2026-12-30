@@ -46,7 +46,8 @@ const {
     resolveCorsOrigins,
     resolveDbConfig,
     resolveAuthConfig,
-    resolveStorageConfig
+    resolveStorageConfig,
+    resolveConverterConfig
 } = require("./config");
 const { getClientIp } = require("./client-identity");
 const { createFixedWindowLimiter, isStrictAuthRequest } = require("./rate-limit");
@@ -140,6 +141,7 @@ const authConfig = resolveAuthConfig(process.env, {
     dbConfig
 });
 const storageConfig = resolveStorageConfig(process.env);
+const converterConfig = resolveConverterConfig(process.env);
 
 console.log(
     `[config] auth: enabled=${authConfig.enabled} available=${authConfig.available} ` +
@@ -182,6 +184,17 @@ const mediaService = createMediaService({
 if (authRepository) {
     mediaService.startMaintenance();
 }
+
+const { createConverterService, createConverterRouter } = require("./roblox-converter");
+const converterService = createConverterService({
+    repository: authRepository,
+    config: authConfig,
+    storage: mediaStorage,
+    storageConfig,
+    converterConfig,
+    log: (...args) => console.error(...args)
+});
+converterService.startMaintenance();
 
 if (authRepository && typeof authRepository.deleteExpiredChallenges === "function") {
     const pruneChallenges = () => {
@@ -650,6 +663,22 @@ app.use(
     createMediaRouter({ service: mediaService })
 );
 
+// Roblox Converter (Stage 1): guest-accessible, isolated worker parsing,
+// dedicated per-IP limiter separate from auth/account/upload buckets.
+app.use(
+    "/api/converter",
+    createConverterRouter({
+        service: converterService,
+        repository: authRepository,
+        config: authConfig,
+        corsOrigins,
+        production: isProduction,
+        getClientIp,
+        clientIdentityMode: clientIdentity.mode,
+        log: (...args) => console.error(...args)
+    })
+);
+
 app.use(
     "/api/auth",
     createAuthRouter({
@@ -1046,6 +1075,11 @@ function shutdown(signal) {
     console.log(`Received ${signal}, shutting down...`);
 
     downloadsCleanup.stop();
+    try {
+        converterService.stopMaintenance();
+    } catch (error) {
+        console.error("Error stopping converter maintenance:", error && error.message);
+    }
 
     // Stop the conversion pool: reject in-flight/pending runs and terminate
     // workers. This is synchronous and bounded, so it stays well inside the
