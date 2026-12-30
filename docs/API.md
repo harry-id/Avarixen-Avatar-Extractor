@@ -169,6 +169,7 @@ Upload dependencies (all Node 22 Linux x64 prebuilt/JS-safe, no node-gyp compila
 Storage configuration (`backend/config.js`, `backend/.env.example` → § Media Storage & Uploads):
 | Variable | Default | Description |
 |---|---|---|
+| `DOWNLOADS_DIR` | `<repo>/downloads` | Writable avatar download/convert cache (served at `/assets`). Flattened deployments set this to their writable cache dir (e.g. `/opt/avarixen/backend/downloads`). |
 | `STORAGE_DIR` | `<backend>/storage` | Root for avatars, models, tmp, and download cache; gitignored, never inside `public/`. |
 | `STORAGE_MAX_BYTES` | `1073741824` | Global hard cap across stored uploads (1 GiB). |
 | `USER_STORAGE_QUOTA_BYTES` | `52428800` | Per-user quota across avatar + model uploads (50 MiB). |
