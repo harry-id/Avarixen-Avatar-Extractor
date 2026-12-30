@@ -614,6 +614,20 @@ async function installMockApi(page, {
             })
         });
     });
+    await page.route("**/api/site/status", async (route) => {
+        await route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({
+                registrationsPaused: false,
+                apiKeysFrozen: false,
+                uploadsPaused: false,
+                queuesPaused: false,
+                maintenanceMode: false,
+                announcement: { enabled: false, level: "info", message: "" }
+            })
+        });
+    });
     await page.route(/\/api\/community\/assets(?:\/[^?]*)?(?:\?.*)?$/, async (route) => {
         await route.fulfill({
             status: 200,
@@ -1824,9 +1838,24 @@ test.describe("batch 6 regressions", () => {
 function installAuthMocks(page, {
     users = [],
     session = { user: null },
-    providers = { passkeys: true, discord: true }
+    providers = { passkeys: true, discord: true },
+    siteStatus: initialSiteStatus = {}
 } = {}) {
     const accounts = users.map((entry) => ({ ...entry }));
+    const siteStatus = {
+        registrationsPaused: false,
+        apiKeysFrozen: false,
+        uploadsPaused: false,
+        queuesPaused: false,
+        maintenanceMode: false,
+        announcement: { enabled: false, level: "info", message: "" },
+        ...initialSiteStatus
+    };
+    const siteControlsPatches = [];
+    const siteControlsPrunes = [];
+    const siteControlsFlushes = [];
+    const adminUserDeletes = [];
+    const adminAssetTransfers = [];
     const prefsByUser = new Map(
         accounts.map((entry) => [entry.username.toLowerCase(), { ...(entry.prefs || {}) }])
     );
@@ -2028,6 +2057,33 @@ function installAuthMocks(page, {
                 (account.email && account.email.toLowerCase() === value)
         );
     };
+    const findAccountByIdentifier = (identifier) => {
+        const value = String(identifier || "").trim();
+        if (!value) return null;
+        return accounts.find((account) =>
+            account.publicId === value ||
+            account.username.toLowerCase() === value.toLowerCase() ||
+            (account.email && account.email.toLowerCase() === value.toLowerCase())
+        ) || null;
+    };
+    const adminInspectorSummary = (account) => {
+        const owned = assets.filter((asset) => asset.ownerUsername === account.username.toLowerCase());
+        const uploaded = owned.filter((asset) => (asset.sourceType || "roblox_preset") === "uploaded_model");
+        const keys = keysFor(account);
+        return {
+            approvedUploads: uploaded.filter((asset) => (asset.reviewStatus || "approved") === "approved").length,
+            rejectedUploads: uploaded.filter((asset) => asset.reviewStatus === "rejected").length,
+            pendingUploads: uploaded.filter((asset) => asset.reviewStatus === "pending_review").length,
+            hiddenAssets: owned.filter((asset) => asset.moderationStatus === "hidden").length,
+            totalAssets: owned.length,
+            activeApiKeys: keys.filter((key) => !key.revokedAt).length,
+            revokedApiKeys: keys.filter((key) => Boolean(key.revokedAt)).length,
+            passkeyCount: passkeysFor(account).length,
+            oauthProviders: [...new Set(oauthFor(account).map((entry) => entry.provider).filter(Boolean))],
+            accountAgeDays: 30,
+            lastLoginAt: account.lastLoginAt || null
+        };
+    };
 
     const publicUser = (account) => ({
         publicId: account.publicId,
@@ -2059,6 +2115,116 @@ function installAuthMocks(page, {
         if (!oauthByUser.has(key)) oauthByUser.set(key, []);
         return oauthByUser.get(key);
     };
+
+    page.route("**/api/site/status", async (route) => {
+        await route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify(siteStatus)
+        });
+    });
+
+    page.route(/\/api\/admin\/site-controls(?:\/[^?]*)?(?:\?.*)?$/, async (route) => {
+        if (!session.user) {
+            await route.fulfill({
+                status: 401,
+                contentType: "application/json",
+                body: JSON.stringify({ success: false, message: "Authentication required." })
+            });
+            return;
+        }
+        if (session.user.role !== "admin") {
+            await route.fulfill({
+                status: 403,
+                contentType: "application/json",
+                body: JSON.stringify({ success: false, code: "admin_forbidden", message: "Administrator access required." })
+            });
+            return;
+        }
+        const request = route.request();
+        const url = new URL(request.url());
+        const payload = () => ({
+            success: true,
+            settings: {
+                registrationsPaused: Boolean(siteStatus.registrationsPaused),
+                apiKeysFrozen: Boolean(siteStatus.apiKeysFrozen),
+                uploadsPaused: Boolean(siteStatus.uploadsPaused),
+                queuesPaused: Boolean(siteStatus.queuesPaused),
+                maintenanceMode: Boolean(siteStatus.maintenanceMode),
+                announcement: { ...siteStatus.announcement }
+            },
+            metadata: {
+                registrationsPaused: { updatedAt: new Date().toISOString(), updatedByUsername: "admin" }
+            },
+            cache: { cached: true, ttlMs: 10000 },
+            diskUsage: {
+                avatars: 1024,
+                modelsPending: 2048,
+                modelsApproved: 4096,
+                tmp: 512,
+                downloads: 1024,
+                storageDownloads: 0,
+                totalBytes: 8704,
+                storageMaxBytes: 1073741824
+            }
+        });
+        if (request.method() === "GET" && url.pathname === "/api/admin/site-controls") {
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify(payload())
+            });
+            return;
+        }
+        if (request.method() === "PATCH" && url.pathname === "/api/admin/site-controls") {
+            const body = request.postDataJSON() || {};
+            siteControlsPatches.push(body);
+            for (const key of ["registrationsPaused", "apiKeysFrozen", "uploadsPaused", "queuesPaused", "maintenanceMode"]) {
+                if (typeof body[key] === "boolean") siteStatus[key] = body[key];
+            }
+            if (body.announcement && typeof body.announcement === "object") {
+                siteStatus.announcement = {
+                    enabled: Boolean(body.announcement.enabled),
+                    level: body.announcement.level === "warn" ? "warn" : "info",
+                    message: String(body.announcement.message || "").slice(0, 240)
+                };
+            }
+            addAudit("admin_site_controls_updated", "site", "controls", { changedKeys: Object.keys(body) });
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({ ...payload(), message: "Site controls updated." })
+            });
+            return;
+        }
+        if (request.method() === "POST" && url.pathname === "/api/admin/site-controls/prune") {
+            siteControlsPrunes.push(true);
+            const counts = {
+                rejectedUploadsDeleted: 2,
+                revokedApiKeysPurged: 1,
+                expiredSessionsPurged: 3,
+                expiredChallengesPurged: 4
+            };
+            addAudit("admin_site_controls_pruned", "site", "prune", counts);
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({ success: true, message: "Cleanup complete.", counts, ...counts })
+            });
+            return;
+        }
+        if (request.method() === "POST" && url.pathname === "/api/admin/site-controls/flush-cache") {
+            siteControlsFlushes.push(true);
+            addAudit("admin_cache_flushed", "site", "cache", {});
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({ success: true, message: "Caches flushed.", flushed: { siteSettings: true } })
+            });
+            return;
+        }
+        await route.fulfill({ status: 404, body: "" });
+    });
 
     page.route("**/api/auth/providers", async (route) => {
         await route.fulfill({
@@ -3422,6 +3588,29 @@ function installAuthMocks(page, {
         }
         const request = route.request();
         const url = new URL(request.url());
+        if (request.method() === "GET" && url.pathname !== "/api/admin/users" && url.pathname.startsWith("/api/admin/users/")) {
+            const identifier = decodeURIComponent(url.pathname.split("/").pop());
+            const account = findAccountByIdentifier(identifier);
+            if (!account) {
+                await route.fulfill({
+                    status: 404,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, message: "User not found." })
+                });
+                return;
+            }
+            const summary = adminInspectorSummary(account);
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({
+                    success: true,
+                    user: { ...adminUserShape(account), ...summary },
+                    summary
+                })
+            });
+            return;
+        }
         if (request.method() === "GET" && url.pathname === "/api/admin/users") {
             const q = (url.searchParams.get("q") || "").toLowerCase();
             const role = url.searchParams.get("role") || "";
@@ -3448,8 +3637,8 @@ function installAuthMocks(page, {
             return;
         }
         if (request.method() === "PATCH" && url.pathname.startsWith("/api/admin/users/")) {
-            const publicId = decodeURIComponent(url.pathname.split("/").pop());
-            const account = accounts.find((entry) => entry.publicId === publicId);
+            const identifier = decodeURIComponent(url.pathname.split("/").pop());
+            const account = findAccountByIdentifier(identifier);
             if (!account) {
                 await route.fulfill({
                     status: 404,
@@ -3458,6 +3647,7 @@ function installAuthMocks(page, {
                 });
                 return;
             }
+            const publicId = account.publicId;
             const body = request.postDataJSON() || {};
             const isSelf = session.user && session.user.publicId === publicId;
             if (isSelf && ((body.role && body.role !== "admin") || (body.status && body.status !== "active"))) {
@@ -3470,6 +3660,9 @@ function installAuthMocks(page, {
             }
             if (body.role) account.role = body.role;
             if (body.status) account.status = body.status;
+            if (typeof body.displayName === "string" && body.displayName.trim()) account.displayName = body.displayName.trim();
+            if (typeof body.bio === "string") account.bio = body.bio;
+            if (body.robloxUserId !== undefined) account.robloxUserId = body.robloxUserId || null;
             if (body.status === "suspended") {
                 sessionsByUser.set(account.username.toLowerCase(), []);
             }
@@ -3490,8 +3683,8 @@ function installAuthMocks(page, {
             return;
         }
         if (request.method() === "POST" && url.pathname.endsWith("/revoke-sessions")) {
-            const publicId = decodeURIComponent(url.pathname.split("/").slice(-2)[0]);
-            const account = accounts.find((entry) => entry.publicId === publicId);
+            const identifier = decodeURIComponent(url.pathname.split("/").slice(-2)[0]);
+            const account = findAccountByIdentifier(identifier);
             if (!account) {
                 await route.fulfill({
                     status: 404,
@@ -3501,11 +3694,50 @@ function installAuthMocks(page, {
                 return;
             }
             sessionsByUser.set(account.username.toLowerCase(), []);
-            addAudit("admin_sessions_revoked", "user", publicId, { username: account.username });
+            addAudit("admin_sessions_revoked", "user", account.publicId, { username: account.username });
             await route.fulfill({
                 status: 200,
                 contentType: "application/json",
                 body: JSON.stringify({ success: true, message: "User sessions revoked." })
+            });
+            return;
+        }
+        if (request.method() === "DELETE" && url.pathname.startsWith("/api/admin/users/")) {
+            const identifier = decodeURIComponent(url.pathname.split("/").pop());
+            const account = findAccountByIdentifier(identifier);
+            if (!account) {
+                await route.fulfill({
+                    status: 404,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, message: "User not found." })
+                });
+                return;
+            }
+            if (session.user && session.user.publicId === account.publicId) {
+                await route.fulfill({
+                    status: 409,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, code: "self_action_forbidden", message: "You cannot delete your own account." })
+                });
+                return;
+            }
+            const body = request.postDataJSON() || {};
+            if (body.confirmUsername !== account.username) {
+                await route.fulfill({
+                    status: 400,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, code: "confirm_username_mismatch", message: "Username confirmation does not match." })
+                });
+                return;
+            }
+            const idx = accounts.indexOf(account);
+            if (idx >= 0) accounts.splice(idx, 1);
+            adminUserDeletes.push(account.username);
+            addAudit("admin_user_deleted", "user", account.publicId, { username: account.username });
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({ success: true, message: "User account deleted." })
             });
             return;
         }
@@ -3544,7 +3776,17 @@ function installAuthMocks(page, {
             }
             const status = url.searchParams.get("status") || "";
             const q = (url.searchParams.get("q") || "").toLowerCase();
+            const userFilter = (url.searchParams.get("user") || "").trim().toLowerCase();
+            if (userFilter && !findAccountByIdentifier(url.searchParams.get("user") || "")) {
+                await route.fulfill({
+                    status: 404,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, message: "User not found." })
+                });
+                return;
+            }
             const filtered = all.filter((key) => {
+                if (userFilter && key.ownerUsername.toLowerCase() !== userFilter && key.ownerPublicId.toLowerCase() !== userFilter) return false;
                 const keyStatus = key.revokedAt ? "revoked" : "active";
                 if (status && keyStatus !== status) return false;
                 if (q) {
@@ -3615,8 +3857,26 @@ function installAuthMocks(page, {
         }
         const url = new URL(route.request().url());
         const action = url.searchParams.get("action") || "";
+        const userFilter = (url.searchParams.get("user") || "").trim().toLowerCase();
+        const targetAccount = userFilter ? findAccountByIdentifier(url.searchParams.get("user") || "") : null;
+        if (userFilter && !targetAccount) {
+            await route.fulfill({
+                status: 404,
+                contentType: "application/json",
+                body: JSON.stringify({ success: false, message: "User not found." })
+            });
+            return;
+        }
         const logs = adminAuditLogs
-            .filter((entry) => !action || entry.action === action)
+            .filter((entry) => {
+                if (action && entry.action !== action) return false;
+                if (targetAccount) {
+                    const isActor = String(entry.actorUsername || "").toLowerCase() === targetAccount.username.toLowerCase();
+                    const isTarget = entry.targetId === targetAccount.publicId;
+                    if (!isActor && !isTarget) return false;
+                }
+                return true;
+            })
             .slice()
             .sort((a, b) => b.id - a.id);
         await route.fulfill({
@@ -3665,6 +3925,237 @@ function installAuthMocks(page, {
                 }
             })
         });
+    });
+
+    page.route(/\/api\/admin\/assets(?:\/[^?]*)?(?:\?.*)?$/, async (route) => {
+        if (!session.user) {
+            await route.fulfill({
+                status: 401,
+                contentType: "application/json",
+                body: JSON.stringify({ success: false, message: "Authentication required." })
+            });
+            return;
+        }
+        if (session.user.role !== "admin") {
+            await route.fulfill({
+                status: 403,
+                contentType: "application/json",
+                body: JSON.stringify({ success: false, code: "admin_forbidden", message: "Administrator access required." })
+            });
+            return;
+        }
+        const request = route.request();
+        const url = new URL(request.url());
+        const pathname = url.pathname;
+        if (request.method() === "GET" && pathname === "/api/admin/assets") {
+            const q = (url.searchParams.get("q") || "").toLowerCase();
+            const status = url.searchParams.get("status") || "";
+            const userFilter = (url.searchParams.get("user") || "").trim().toLowerCase();
+            if (userFilter && !findAccountByIdentifier(url.searchParams.get("user") || "")) {
+                await route.fulfill({
+                    status: 404,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, message: "User not found." })
+                });
+                return;
+            }
+            const list = sortAssetList(assets.filter((asset) => {
+                if (userFilter && asset.ownerUsername.toLowerCase() !== userFilter) return false;
+                if (status && asset.moderationStatus !== status) return false;
+                if (q && !assetQueryMatches(asset, q)) return false;
+                return true;
+            })).map((asset) => assetShape(asset, session.user, true));
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({ success: true, assets: list, total: list.length, page: 1, limit: 50 })
+            });
+            return;
+        }
+        if (request.method() === "POST" && pathname === "/api/admin/assets/bulk") {
+            const body = request.postDataJSON() || {};
+            const action = String(body.action || "");
+            const ids = Array.isArray(body.publicIds) ? body.publicIds : [];
+            if (!ids.length || ids.length > 25) {
+                await route.fulfill({
+                    status: 400,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, message: "Invalid bulk asset list (max 25)." })
+                });
+                return;
+            }
+            const succeeded = [];
+            const failed = [];
+            for (const publicId of ids) {
+                const idx = assets.findIndex((asset) => asset.publicId === publicId);
+                if (idx < 0) {
+                    failed.push({ publicId, code: "asset_not_found", message: "Asset not found." });
+                    continue;
+                }
+                if (action === "delete") {
+                    assets.splice(idx, 1);
+                    assetDeletes.push(publicId);
+                    addAudit("admin_asset_deleted", "asset", publicId, { bulk: true });
+                } else if (action === "hide") {
+                    assets[idx].moderationStatus = "hidden";
+                    assets[idx].moderationReason = body.reason || null;
+                    assetModerations.push({ publicId, status: "hidden", reason: body.reason || "" });
+                    addAudit("admin_asset_moderated", "asset", publicId, { moderationStatus: "hidden", bulk: true });
+                } else if (action === "restore") {
+                    assets[idx].moderationStatus = "active";
+                    assets[idx].moderationReason = null;
+                    assetModerations.push({ publicId, status: "active", reason: "" });
+                    addAudit("admin_asset_moderated", "asset", publicId, { moderationStatus: "active", bulk: true });
+                } else if (action === "approve" || action === "reject") {
+                    if ((assets[idx].reviewStatus || "approved") !== "pending_review") {
+                        failed.push({ publicId, code: "review_invalid_state", message: "Asset is not in a reviewable state." });
+                        continue;
+                    }
+                    assets[idx].reviewStatus = action === "approve" ? "approved" : "rejected";
+                    if (action === "approve") assets[idx].moderationStatus = "active";
+                    if (action === "reject") assets[idx].reviewNote = body.reason || null;
+                    addAudit(action === "approve" ? "admin_asset_approved" : "admin_asset_rejected", "asset", publicId, { bulk: true });
+                } else {
+                    await route.fulfill({
+                        status: 400,
+                        contentType: "application/json",
+                        body: JSON.stringify({ success: false, message: "Invalid bulk action." })
+                    });
+                    return;
+                }
+                succeeded.push(publicId);
+            }
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({ success: true, message: "Bulk action complete.", succeeded, failed })
+            });
+            return;
+        }
+        if (request.method() === "POST" && pathname.endsWith("/transfer")) {
+            const publicId = decodeURIComponent(pathname.split("/").slice(-2)[0]);
+            const asset = assets.find((entry) => entry.publicId === publicId);
+            if (!asset) {
+                await route.fulfill({
+                    status: 404,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, message: "Asset not found." })
+                });
+                return;
+            }
+            const body = request.postDataJSON() || {};
+            const target = findAccount(body.targetUsername);
+            if (!target) {
+                await route.fulfill({
+                    status: 404,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, message: "User not found." })
+                });
+                return;
+            }
+            const fromUsername = asset.ownerUsername;
+            asset.ownerUsername = target.username.toLowerCase();
+            adminAssetTransfers.push({ publicId, targetUsername: target.username, fromUsername });
+            addAudit("admin_asset_transferred", "asset", publicId, { fromUsername, toUsername: target.username });
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({ success: true, message: "Asset ownership transferred.", asset: assetShape(asset, session.user, true) })
+            });
+            return;
+        }
+        if (request.method() === "PATCH" && pathname.startsWith("/api/admin/assets/")) {
+            const publicId = decodeURIComponent(pathname.split("/").pop());
+            const asset = assets.find((entry) => entry.publicId === publicId);
+            if (!asset) {
+                await route.fulfill({
+                    status: 404,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, message: "Asset not found." })
+                });
+                return;
+            }
+            const body = request.postDataJSON() || {};
+            const hasOwn = (key) => Object.prototype.hasOwnProperty.call(body, key);
+            const hasModeration = hasOwn("moderationStatus");
+            if (hasModeration && body.moderationStatus !== "active" && body.moderationStatus !== "hidden") {
+                await route.fulfill({
+                    status: 400,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, message: "Invalid status." })
+                });
+                return;
+            }
+            const metadataKeys = ["title", "description", "tags", "category", "license", "visibility"];
+            const hasMetadata = metadataKeys.some((key) => hasOwn(key));
+            if (!hasModeration && !hasMetadata) {
+                await route.fulfill({
+                    status: 400,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, message: "No changes." })
+                });
+                return;
+            }
+            if (hasModeration) {
+                const status = body.moderationStatus;
+                asset.moderationStatus = status;
+                if (status === "active") {
+                    asset.moderationReason = hasOwn("moderationReason")
+                        ? (String(body.moderationReason || "").trim() || null)
+                        : null;
+                } else if (hasOwn("moderationReason")) {
+                    asset.moderationReason = String(body.moderationReason || "").trim() || null;
+                }
+                assetModerations.push({ publicId, status, reason: asset.moderationReason });
+                addAudit("admin_asset_moderated", "asset", publicId, {
+                    title: asset.title,
+                    moderationStatus: status,
+                    moderationReason: asset.moderationReason,
+                    ownerUsername: asset.ownerUsername
+                });
+            }
+            if (hasMetadata) {
+                for (const key of ["title", "description", "category", "license", "visibility"]) {
+                    if (hasOwn(key)) asset[key] = body[key];
+                }
+                if (Array.isArray(body.tags)) asset.tags = normalizeTags(body.tags);
+                assetUpdates.push({ publicId, body });
+                addAudit("admin_asset_updated", "asset", publicId, { fields: Object.keys(body) });
+            }
+            asset.updatedAt = new Date().toISOString();
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({
+                    success: true,
+                    message: hasMetadata ? "Asset updated." : "Asset moderation status updated.",
+                    asset: assetShape(asset, session.user, true)
+                })
+            });
+            return;
+        }
+        if (request.method() === "DELETE" && pathname.startsWith("/api/admin/assets/")) {
+            const publicId = decodeURIComponent(pathname.split("/").pop());
+            const idx = assets.findIndex((entry) => entry.publicId === publicId);
+            if (idx < 0) {
+                await route.fulfill({
+                    status: 404,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, message: "Asset not found." })
+                });
+                return;
+            }
+            assets.splice(idx, 1);
+            assetDeletes.push(publicId);
+            addAudit("admin_asset_deleted", "asset", publicId, {});
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({ success: true, message: "Asset deleted." })
+            });
+            return;
+        }
+        await route.fulfill({ status: 404, body: "" });
     });
 
     page.route("**/api/users/**", async (route) => {
@@ -3741,7 +4232,13 @@ function installAuthMocks(page, {
         assetUpdates,
         assetDeletes,
         assetModerations,
-        assetLikes
+        assetLikes,
+        siteStatus,
+        siteControlsPatches,
+        siteControlsPrunes,
+        siteControlsFlushes,
+        adminUserDeletes,
+        adminAssetTransfers
     };
 }
 
@@ -7368,6 +7865,309 @@ test.describe("v1.4.0-beta.6 media uploads and review queue", () => {
             await page.locator('[data-admin-tab="review-queue"]').click();
             await expect(page.locator(".admin-review-card")).toHaveCount(1);
             await checkThemes("admin review queue");
+
+            await page.waitForTimeout(300);
+            expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
+            expect(consoleErrors).toEqual([]);
+        }, 90000);
+    });
+});
+
+// ---- v1.4.0-beta.7: roles, site controls, inspector, asset power tools ----
+
+async function signInBeta7(page, identifier, password) {
+    const openBtn = page.locator("#sidebarOpenBtn");
+    if (await openBtn.isVisible()) {
+        await openBtn.click();
+        await page.waitForTimeout(200);
+    }
+    await page.locator("#openAuthModalBtn").click();
+    await expect(page.locator("#authModal")).toBeVisible();
+    await page.locator("#authIdentifier").fill(identifier);
+    await page.locator("#authPassword").fill(password);
+    await page.locator("#authSubmit").click();
+    await expect(page.locator("#authModal")).toBeHidden();
+    await expect(page.locator("#sidebarAccountUser")).toBeVisible();
+}
+
+
+test.describe("v1.4.0-beta.7 roles, site controls, and admin inspector", () => {
+    test("announcement/paused notices, trusted badge, scoped User Inspector, and Site Controls UI", async ({ page }) => {
+        const consoleErrors = [];
+        page.on("console", (msg) => {
+            if (msg.type() === "error" && !isApiError(msg.text())) {
+                consoleErrors.push(msg.text());
+            }
+        });
+        page.on("pageerror", (err) => consoleErrors.push(err.message));
+        page.on("dialog", (dialog) => dialog.accept());
+
+        const mocks = installAuthMocks(page, {
+            siteStatus: {
+                announcement: { enabled: true, level: "warn", message: "Scheduled maintenance soon" },
+                registrationsPaused: true,
+                uploadsPaused: true
+            },
+            users: [
+                {
+                    publicId: "pubadmin00000000",
+                    username: "admin",
+                    displayName: "Site Admin",
+                    email: "admin@example.com",
+                    password: "admin-password",
+                    role: "admin"
+                },
+                {
+                    publicId: "pubtarget0000000",
+                    username: "target",
+                    displayName: "Target User",
+                    email: "target@example.com",
+                    password: "target-password",
+                    role: "user",
+                    assets: [
+                        {
+                            publicId: "assetinsp000001",
+                            title: "Inspector Asset",
+                            description: "Inspected",
+                            tags: ["insp"],
+                            sourceType: "uploaded_model",
+                            reviewStatus: "approved",
+                            visibility: "public",
+                            moderationStatus: "active"
+                        }
+                    ]
+                }
+            ]
+        });
+
+        await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        await dismissChangelog(page);
+        await expect(page.locator("#siteAnnouncement")).toBeVisible();
+        await expect(page.locator("#siteAnnouncement")).toContainText("Scheduled maintenance soon");
+        await expect(page.locator("#siteAnnouncement")).toHaveClass(/is-warn/);
+
+        await page.locator("#openRegisterModalBtn").click();
+        await expect(page.locator("#authSiteNotice")).toBeVisible();
+        await expect(page.locator("#authSiteNotice")).toContainText("registrations are temporarily paused");
+        await page.locator("#authModalClose").click();
+
+        await signInBeta7(page, "admin", "admin-password");
+        await page.goto(`${BASE}/u/target`, { waitUntil: "domcontentloaded" });
+        await expect(page.locator(".account-inspector")).toBeVisible();
+        await expect(page.locator(".admin-inspector-facts")).toContainText("1");
+        await page.locator("#adminInspectorDisplayName").fill("Trusted Target");
+        await page.locator("#adminInspectorRole").selectOption("trusted");
+        await page.locator('#adminInspectorForm button[type="submit"]').click();
+        await expect(page.locator(".role-badge.is-trusted")).toHaveText("Trusted");
+        await expect(page.locator(".account-title-row")).toContainText("Trusted Target");
+
+        await page.locator('[data-inspector-tab="assets"]').click();
+        await expect(page.locator(".admin-inspector-body")).toContainText("Inspector Asset");
+        await page.locator('[data-inspector-tab="audit-logs"]').click();
+        await expect(page.locator(".admin-inspector-body .admin-table")).toContainText("admin_user_updated");
+
+        await page.locator('[data-inspector-tab="summary"]').click();
+        await page.locator('[data-admin-action="inspector-revoke-sessions"]').click();
+        await expect.poll(() => mocks.adminAuditLogs.some((entry) => entry.action === "admin_sessions_revoked")).toBe(true);
+
+        await page.locator("#adminInspectorConfirmUsername").fill("target");
+        await page.locator('#adminInspectorDeleteForm button[type="submit"]').click();
+        await expect(page).toHaveURL(`${BASE}/admin`);
+        await expect(page.locator(".account-admin")).toBeVisible();
+        expect(mocks.adminUserDeletes).toContain("target");
+
+        await page.locator('[data-admin-tab="site-controls"]').click();
+        await expect(page.locator("#adminSiteControlsForm")).toBeVisible();
+        await expect(page.locator(".admin-disk-grid")).toContainText("Avatars");
+        await expect(page.locator("#siteControlRegistrationsPaused")).toBeChecked();
+        await page.locator("#siteControlUploadsPaused").uncheck();
+        await page.locator("#siteAnnouncementMessage").fill("Updated announcement");
+        await page.locator('#adminSiteControlsForm button[type="submit"]').click();
+        await expect.poll(() => mocks.siteControlsPatches.length).toBe(1);
+        expect(mocks.siteControlsPatches[0].uploadsPaused).toBe(false);
+        expect(mocks.siteControlsPatches[0].announcement.message).toBe("Updated announcement");
+        await expect(page.locator("#siteAnnouncement")).toContainText("Updated announcement");
+
+        await page.locator('[data-admin-action="prune-site"]').click();
+        await expect.poll(() => mocks.siteControlsPrunes.length).toBe(1);
+        await page.locator('[data-admin-action="flush-site-cache"]').click();
+        await expect.poll(() => mocks.siteControlsFlushes.length).toBe(1);
+
+        expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
+        expect(consoleErrors).toEqual([]);
+    }, 90000);
+
+    test("admin asset power tools: select/bulk hide, inline edit, transfer ownership, and delete", async ({ page }) => {
+        const consoleErrors = [];
+        page.on("console", (msg) => {
+            if (msg.type() === "error" && !isApiError(msg.text())) {
+                consoleErrors.push(msg.text());
+            }
+        });
+        page.on("pageerror", (err) => consoleErrors.push(err.message));
+        page.on("dialog", (dialog) => dialog.accept());
+
+        const mocks = installAuthMocks(page, {
+            users: [
+                {
+                    publicId: "pubadmin00000000",
+                    username: "admin",
+                    displayName: "Site Admin",
+                    email: "admin@example.com",
+                    password: "admin-password",
+                    role: "admin"
+                },
+                {
+                    publicId: "pubowner00000000",
+                    username: "owner",
+                    displayName: "Owner User",
+                    email: "owner@example.com",
+                    password: "owner-password",
+                    role: "user",
+                    assets: [
+                        {
+                            publicId: "assetpow000001",
+                            title: "Power Asset",
+                            description: "Bulk editable",
+                            tags: ["power"],
+                            visibility: "public",
+                            moderationStatus: "active"
+                        }
+                    ]
+                },
+                {
+                    publicId: "pubtarget2000000",
+                    username: "target2",
+                    displayName: "Target Two",
+                    email: "target2@example.com",
+                    password: "target2-password",
+                    role: "trusted"
+                }
+            ]
+        });
+
+        await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        await dismissChangelog(page);
+        await signInBeta7(page, "admin", "admin-password");
+        await page.goto(`${BASE}/admin`, { waitUntil: "domcontentloaded" });
+        await page.locator('[data-admin-tab="assets"]').click();
+        const row = page.locator('[data-admin-asset="assetpow000001"]');
+        await expect(row).toContainText("Power Asset");
+
+        await page.locator('[data-admin-asset-select="assetpow000001"]').check();
+        await expect(page.locator(".admin-bulk-count")).toContainText("1 selected");
+        await page.locator("#adminAssetBulkAction").selectOption("hide");
+        await page.locator('[data-admin-action="bulk-apply-assets"]').click();
+        await expect(row).toContainText("Hidden");
+        expect(mocks.assetModerations.some((entry) => entry.publicId === "assetpow000001" && entry.status === "hidden")).toBe(true);
+
+        await row.locator('[data-admin-action="edit-asset"]').click();
+        await expect(page.locator('[data-admin-asset-edit="assetpow000001"]')).toBeVisible();
+        await page.locator("#adminAssetEditTitle_assetpow000001").fill("Renamed Power");
+        await page.locator("#adminAssetEditTags_assetpow000001").fill("alpha, beta");
+        await page.locator('[data-admin-action="save-asset-edit"]').click();
+        await expect(page.locator(".admin-assets-table")).toContainText("Renamed Power");
+        expect(mocks.assetUpdates.some((entry) => entry.publicId === "assetpow000001" && entry.body.title === "Renamed Power")).toBe(true);
+
+        const renamedRow = page.locator('[data-admin-asset="assetpow000001"]');
+        await renamedRow.locator('[data-admin-action="edit-asset"]').click();
+        await page.locator("#adminAssetTransfer_assetpow000001").fill("target2");
+        await page.locator('[data-admin-action="transfer-asset"]').click();
+        await expect.poll(() => mocks.adminAssetTransfers.length).toBe(1);
+        expect(mocks.adminAssetTransfers[0]).toMatchObject({ publicId: "assetpow000001", targetUsername: "target2" });
+        await expect(page.locator('[data-admin-asset="assetpow000001"]')).toContainText("@target2");
+
+        await page.locator('[data-admin-asset="assetpow000001"] [data-admin-action="delete-asset"]').click();
+        await expect(page.locator('[data-admin-asset="assetpow000001"]')).toHaveCount(0);
+        expect(mocks.assetDeletes).toContain("assetpow000001");
+
+        expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
+        expect(consoleErrors).toEqual([]);
+    }, 90000);
+
+    test.describe("mobile 360px beta.7", () => {
+        test.use({ viewport: { width: 360, height: 740 } });
+
+        test("announcement, inspector, site controls, and asset bulk bar fit at 360px across themes", async ({ page }) => {
+            const consoleErrors = [];
+            page.on("console", (msg) => {
+                if (msg.type() === "error" && !isApiError(msg.text())) {
+                    consoleErrors.push(msg.text());
+                }
+            });
+            page.on("pageerror", (err) => consoleErrors.push(err.message));
+
+            installAuthMocks(page, {
+                siteStatus: {
+                    announcement: { enabled: true, level: "info", message: "Mobile announcement with a reasonably long sentence for wrapping." },
+                    maintenanceMode: true
+                },
+                users: [
+                    {
+                        publicId: "pubadmin00000000",
+                        username: "admin",
+                        displayName: "Site Admin",
+                        email: "admin@example.com",
+                        password: "admin-password",
+                        role: "admin"
+                    },
+                    {
+                        publicId: "pubtarget0000000",
+                        username: "target",
+                        displayName: "Target User",
+                        email: "target@example.com",
+                        password: "target-password",
+                        role: "trusted",
+                        assets: [
+                            {
+                                publicId: "assetmobile00001",
+                                title: "A very long mobile asset title that should wrap safely",
+                                visibility: "public",
+                                moderationStatus: "active"
+                            }
+                        ]
+                    }
+                ]
+            });
+
+            const assertNoOverflow = async (label) => {
+                const metrics = await page.evaluate(() => ({
+                    scrollWidth: document.documentElement.scrollWidth,
+                    bodyScrollWidth: document.body.scrollWidth,
+                    innerWidth: window.innerWidth
+                }));
+                expect(metrics.scrollWidth, `${label} document scrollWidth`).toBeLessThanOrEqual(metrics.innerWidth);
+                expect(metrics.bodyScrollWidth, `${label} body scrollWidth`).toBeLessThanOrEqual(metrics.innerWidth);
+            };
+            const checkThemes = async (label) => {
+                for (const theme of ["dark", "light", "blue"]) {
+                    await page.evaluate((value) => document.documentElement.setAttribute("data-theme", value), theme);
+                    await assertNoOverflow(`${label} ${theme}`);
+                }
+            };
+
+            await page.goto(BASE, { waitUntil: "domcontentloaded" });
+            await dismissChangelog(page);
+            await expect(page.locator("#siteAnnouncement")).toBeVisible();
+            await expect(page.locator("#siteMaintenanceNotice")).toBeVisible();
+            await checkThemes("banners");
+
+            await signInBeta7(page, "admin", "admin-password");
+            await page.goto(`${BASE}/u/target`, { waitUntil: "domcontentloaded" });
+            await expect(page.locator(".account-inspector")).toBeVisible();
+            await expect(page.locator(".role-badge.is-trusted")).toBeVisible();
+            await checkThemes("inspector");
+            await page.locator('[data-inspector-tab="assets"]').click();
+            await expect(page.locator(".admin-inspector-body")).toContainText("mobile asset title");
+            await checkThemes("inspector assets");
+
+            await page.goto(`${BASE}/admin`, { waitUntil: "domcontentloaded" });
+            await page.locator('[data-admin-tab="site-controls"]').click();
+            await expect(page.locator("#adminSiteControlsForm")).toBeVisible();
+            await checkThemes("site controls");
+            await page.locator('[data-admin-tab="assets"]').click();
+            await expect(page.locator(".admin-bulk-bar")).toBeVisible();
+            await checkThemes("admin assets bulk");
 
             await page.waitForTimeout(300);
             expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
