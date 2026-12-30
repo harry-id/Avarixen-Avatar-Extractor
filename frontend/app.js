@@ -3588,9 +3588,7 @@ let onLocalPrefsChanged = null;
         document.querySelectorAll(".app-view").forEach((section) => {
             section.hidden = section.id !== `view-${viewName}`;
         });
-        document.querySelectorAll(".nav-item[data-view]").forEach((item) => {
-            item.classList.toggle("is-active", item.dataset.view === viewName);
-        });
+        setActiveNavItem(viewName);
         if (window.innerWidth < 960) {
             setSidebarOpen(false);
         }
@@ -4080,6 +4078,7 @@ const accountState = {
     error: null,
     errorKey: null,
     activeTab: "overview",
+    editProfileOpen: false,
     sessions: [],
     sessionsLoading: false,
     sessionsError: null,
@@ -4610,13 +4609,24 @@ function accountFact(label, value, { mono = false } = {}) {
     );
 }
 
+function setActiveNavItem(viewName) {
+    document.querySelectorAll(".nav-item[data-view]").forEach((item) => {
+        const active = Boolean(viewName) && item.dataset.view === viewName;
+        item.classList.toggle("is-active", active);
+        if (active) {
+            item.setAttribute("aria-current", "page");
+        } else {
+            item.removeAttribute("aria-current");
+        }
+    });
+}
+
 function showAccountPanelView() {
     document.querySelectorAll(".app-view").forEach((section) => {
         section.hidden = section.id !== "view-account";
     });
-    document.querySelectorAll(".nav-item[data-view]").forEach((item) => {
-        item.classList.remove("is-active");
-    });
+    accountState.editProfileOpen = false;
+    setActiveNavItem(null);
     if (window.innerWidth < 960 && typeof setSidebarOpenExternal === "function") {
         setSidebarOpenExternal(false);
     }
@@ -4667,6 +4677,9 @@ async function loadAccountProfile(username, options = {}) {
     accountState.errorKey = null;
 
     showAccountPanelView();
+    if (adminRoute) {
+        setActiveNavItem("admin");
+    }
     renderAccountPanel();
 
     try {
@@ -4793,8 +4806,13 @@ function renderOwnerOverviewContent(profile, ownerFacts) {
     const robloxValue = profile.robloxUserId === null || profile.robloxUserId === undefined
         ? ""
         : String(profile.robloxUserId);
+    const editProfileOpen = Boolean(accountState.editProfileOpen);
     return (
         `<div class="account-overview" role="tabpanel">` +
+        `<dl class="account-facts">${ownerFacts}</dl>` +
+        `<details class="account-section account-edit-profile" id="accountEditProfile"${editProfileOpen ? " open" : ""}>` +
+        `<summary>${escapeHTML(t("accountEditProfile"))}</summary>` +
+        `<div class="account-edit-profile-body">` +
         `<div class="account-avatar-editor" id="accountAvatarEditor">` +
         `<div class="account-avatar-preview">${avatarMarkup(profile, "account-avatar-editor-img")}</div>` +
         `<div class="account-avatar-editor-main">` +
@@ -4808,11 +4826,10 @@ function renderOwnerOverviewContent(profile, ownerFacts) {
             : "") +
         `</div>` +
         `<p id="accountAvatarError" class="auth-error" role="alert" hidden></p>` +
+        `<ul id="accountAvatarErrors" class="asset-validation-errors" hidden></ul>` +
         `</div>` +
         `</div>` +
-        `<dl class="account-facts">${ownerFacts}</dl>` +
         `<form id="accountProfileForm" class="account-form" novalidate>` +
-        `<h3>${escapeHTML(t("accountEditProfile"))}</h3>` +
         `<label class="auth-field"><span>${escapeHTML(t("accountDisplayNameLabel"))}</span>` +
         `<input type="text" id="accountDisplayName" maxlength="48" value="${escapeHTML(profile.displayName || "")}"></label>` +
         `<label class="auth-field"><span>${escapeHTML(t("accountBioLabel"))}</span>` +
@@ -4822,6 +4839,8 @@ function renderOwnerOverviewContent(profile, ownerFacts) {
         `<p id="accountProfileError" class="auth-error" role="alert" hidden></p>` +
         `<div class="account-form-actions"><button type="submit" id="accountProfileSave" class="primary-button">${escapeHTML(t("accountSaveProfile"))}</button></div>` +
         `</form>` +
+        `</div>` +
+        `</details>` +
         `</div>`
     );
 }
@@ -6459,6 +6478,12 @@ function renderAccountPanel() {
         `</div>` +
         sectionsHtml +
         `</div>`;
+    const editProfileDetails = document.getElementById("accountEditProfile");
+    if (editProfileDetails) {
+        editProfileDetails.addEventListener("toggle", () => {
+            accountState.editProfileOpen = Boolean(editProfileDetails.open);
+        });
+    }
     if (adminState.routeActive && adminState.tab === "review-queue") {
         hydratePrivateThumbnails();
     }
@@ -6536,6 +6561,9 @@ async function setAccountTab(tab) {
     if (accountState.activeTab === "api-keys" && tab !== "api-keys") {
         accountState.createdApiKey = null;
     }
+    if (accountState.activeTab !== tab) {
+        accountState.editProfileOpen = false;
+    }
     accountState.activeTab = tab;
     if (tab === "security") {
         await loadSecurityData();
@@ -6548,17 +6576,40 @@ async function setAccountTab(tab) {
     }
 }
 
-async function handleAvatarUpload(file) {
+function setAccountAvatarError(message, errors = []) {
     const errorEl = document.getElementById("accountAvatarError");
-    const setError = (message) => {
-        if (!errorEl) return;
+    const listEl = document.getElementById("accountAvatarErrors");
+    if (errorEl) {
         errorEl.textContent = message || "";
         errorEl.hidden = !message;
-    };
-    setError("");
+    }
+    if (listEl) {
+        listEl.replaceChildren();
+        const entries = (Array.isArray(errors) ? errors : [])
+            .map((entry) => {
+                if (typeof entry === "string") return entry;
+                if (entry && typeof entry === "object") return entry.message || entry.code || "";
+                return "";
+            })
+            .filter(Boolean);
+        if (!entries.length) {
+            listEl.hidden = true;
+        } else {
+            for (const entry of entries) {
+                const li = document.createElement("li");
+                li.textContent = entry;
+                listEl.append(li);
+            }
+            listEl.hidden = false;
+        }
+    }
+}
+
+async function handleAvatarUpload(file) {
+    setAccountAvatarError("");
     const validationKey = validateAvatarUploadFile(file);
     if (validationKey) {
-        setError(t(validationKey));
+        setAccountAvatarError(t(validationKey));
         return;
     }
     const formData = new FormData();
@@ -6574,7 +6625,10 @@ async function handleAvatarUpload(file) {
             return;
         }
         if (!response.ok || !data || !data.success) {
-            setError((data && data.message) || t("avatarUploadFailed"));
+            setAccountAvatarError(
+                (data && data.message) || t("avatarUploadFailed"),
+                data && data.errors
+            );
             return;
         }
         if (currentAuthUser) {
@@ -6587,18 +6641,14 @@ async function handleAvatarUpload(file) {
         renderSidebarAccount();
         renderAccountPanel();
     } catch {
-        setError(t("authOffline"));
+        setAccountAvatarError(t("authOffline"));
     } finally {
         editor?.classList.remove("is-uploading");
     }
 }
 
 async function removeAccountAvatar() {
-    const errorEl = document.getElementById("accountAvatarError");
-    if (errorEl) {
-        errorEl.hidden = true;
-        errorEl.textContent = "";
-    }
+    setAccountAvatarError("");
     try {
         const response = await authApiFetch("/api/account/avatar", { method: "DELETE" });
         const data = await readJsonSafe(response);
@@ -6608,10 +6658,10 @@ async function removeAccountAvatar() {
             return;
         }
         if (!response.ok || !data || !data.success) {
-            if (errorEl) {
-                errorEl.textContent = (data && data.message) || t("avatarRemoveFailed");
-                errorEl.hidden = false;
-            }
+            setAccountAvatarError(
+                (data && data.message) || t("avatarRemoveFailed"),
+                data && data.errors
+            );
             return;
         }
         if (currentAuthUser) {
@@ -6624,10 +6674,7 @@ async function removeAccountAvatar() {
         renderSidebarAccount();
         renderAccountPanel();
     } catch {
-        if (errorEl) {
-            errorEl.textContent = t("authOffline");
-            errorEl.hidden = false;
-        }
+        setAccountAvatarError(t("authOffline"));
     }
 }
 
@@ -8515,6 +8562,7 @@ async function handleAdminRoute() {
         return false;
     }
     showAccountPanelView();
+    setActiveNavItem("admin");
     if (!currentAuthUser) {
         await refreshAuthMe();
     }
