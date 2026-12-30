@@ -806,3 +806,113 @@ export function buildCommunityQuery(params = {}) {
     }
     return query.toString();
 }
+
+// ---- v1.4.0-beta.6: media URLs, upload pre-checks, status labels ----
+
+export function isAllowedMediaPath(pathName) {
+    if (typeof pathName !== "string" || !pathName) {
+        return false;
+    }
+    if (
+        pathName.includes("..") ||
+        pathName.includes("\\") ||
+        pathName.includes("\0") ||
+        pathName.startsWith("//")
+    ) {
+        return false;
+    }
+    return /^\/api\/media\/(avatars|models)\/[A-Za-z0-9._~\/-]+$/.test(pathName);
+}
+
+export function resolveMediaUrl(pathName, backendUrl = "") {
+    if (!isAllowedMediaPath(pathName)) {
+        return null;
+    }
+    const base = typeof backendUrl === "string" ? backendUrl.replace(/\/+$/, "") : "";
+    return `${base}${pathName}`;
+}
+
+export function resolveAssetImageUrl(asset, backendUrl = "") {
+    if (!asset || typeof asset !== "object") {
+        return null;
+    }
+    if (isAllowedAssetThumbnailUrl(asset.thumbnailUrl)) {
+        return asset.thumbnailUrl;
+    }
+    if (isAllowedMediaPath(asset.thumbnailMediaUrl)) {
+        return resolveMediaUrl(asset.thumbnailMediaUrl, backendUrl);
+    }
+    return null;
+}
+
+export function validateAvatarUploadFile(file, maxBytes = 2 * 1024 * 1024) {
+    if (!file) {
+        return "avatarFileRequired";
+    }
+    const name = String(file.name || "").toLowerCase();
+    if (!/\.(png|jpe?g|webp)$/.test(name)) {
+        return "avatarFileType";
+    }
+    const type = String(file.type || "").toLowerCase();
+    if (type && !["image/png", "image/jpeg", "image/jpg", "image/webp"].includes(type)) {
+        return "avatarFileType";
+    }
+    if (Number(file.size) > maxBytes) {
+        return "avatarFileTooLarge";
+    }
+    return null;
+}
+
+export function validateModelUploadFile(file, maxBytes = 15 * 1024 * 1024) {
+    if (!file) {
+        return "modelFileRequired";
+    }
+    const name = String(file.name || "").toLowerCase();
+    if (!/\.(zip|glb)$/.test(name)) {
+        return "modelFileType";
+    }
+    if (Number(file.size) > maxBytes) {
+        return "modelFileTooLarge";
+    }
+    return null;
+}
+
+export function assetStatusKey(asset) {
+    if (!asset || typeof asset !== "object") {
+        return "accountAssetStatusApproved";
+    }
+    if (asset.moderationStatus === "hidden") {
+        return "accountAssetStatusHidden";
+    }
+    if (asset.reviewStatus === "rejected") {
+        return "accountAssetStatusRejected";
+    }
+    if (
+        asset.reviewStatus === "pending_review" ||
+        asset.reviewStatus === "validating" ||
+        asset.reviewStatus === "validation_failed"
+    ) {
+        return "accountAssetStatusPending";
+    }
+    if (asset.visibility === "unlisted") {
+        return "accountAssetStatusUnlisted";
+    }
+    return "accountAssetStatusApproved";
+}
+
+export function assetFormatLabel(asset) {
+    if (!asset || typeof asset !== "object") {
+        return "Preset";
+    }
+    if (asset.sourceType !== "uploaded_model") {
+        return "Preset";
+    }
+    const format = String(asset.sourceFormat || "").toLowerCase();
+    if (format === "glb") {
+        return "GLB";
+    }
+    if (format === "obj") {
+        return "OBJ";
+    }
+    return "Model";
+}

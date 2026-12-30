@@ -343,7 +343,7 @@
         </div>
         <div class="about-card about-version">
             <h2 data-i18n="aboutVersion">Version &amp; feedback</h2>
-            <p><strong data-i18n="aboutVersionLabel">Version:</strong> <span data-i18n="aboutVersionValue">v1.4.0-beta.5</span></p>
+            <p><strong data-i18n="aboutVersionLabel">Version:</strong> <span data-i18n="aboutVersionValue">v1.4.0-beta.6</span></p>
             <p data-i18n="aboutContact" data-i18n-html>Beta feedback: contact <strong>@furehe</strong> on Discord or open a GitHub Issue in the fork.</p>
             <p data-i18n="footerDisclaimer">Avarixen is not affiliated with Roblox Corporation. Roblox is a trademark of Roblox Corporation.</p>
         </div>
@@ -623,6 +623,11 @@
             <button type="button" id="assetModalClose" class="icon-button square" aria-label="Close" title="Close">×</button>
         </div>
         <form id="assetForm" class="auth-form asset-form" novalidate>
+            <div id="assetModeToggle" class="asset-mode-toggle" role="tablist" aria-label="Publish type">
+                <button type="button" class="asset-mode-btn is-active" role="tab" aria-selected="true" data-asset-mode="roblox_preset" data-i18n="assetModePreset">Roblox Preset</button>
+                <button type="button" class="asset-mode-btn" role="tab" aria-selected="false" data-asset-mode="uploaded_model" data-i18n="assetModeUpload">Upload 3D Model</button>
+            </div>
+            <div id="assetUploadNotice" class="asset-upload-notice" hidden data-i18n="assetUploadPendingNotice">Uploaded models enter the Pending Review queue before appearing publicly.</div>
             <label class="auth-field">
                 <span data-i18n="assetTitleLabel">Title</span>
                 <input type="text" id="assetTitle" maxlength="64" autocomplete="off" data-i18n-placeholder="assetTitlePlaceholder" placeholder="e.g. Blue R15 Classic">
@@ -635,20 +640,89 @@
                 <span data-i18n="assetTagsLabel">Tags (comma-separated)</span>
                 <input type="text" id="assetTags" maxlength="120" autocomplete="off" data-i18n-placeholder="assetTagsPlaceholder" placeholder="r15, blue, classic">
             </label>
-            <div class="asset-form-row">
+            <div id="assetPresetOnly">
+                <div class="asset-form-row">
+                    <label class="auth-field">
+                        <span data-i18n="assetRobloxIdLabel">Roblox User ID</span>
+                        <input type="text" id="assetRobloxUserId" maxlength="20" inputmode="numeric" autocomplete="off">
+                    </label>
+                    <label class="auth-field">
+                        <span data-i18n="assetRobloxUsernameLabel">Roblox username</span>
+                        <input type="text" id="assetRobloxUsername" maxlength="32" autocomplete="off">
+                    </label>
+                </div>
                 <label class="auth-field">
-                    <span data-i18n="assetRobloxIdLabel">Roblox User ID</span>
-                    <input type="text" id="assetRobloxUserId" maxlength="20" inputmode="numeric" autocomplete="off">
+                    <span data-i18n="assetThumbnailLabel">Thumbnail URL (*.rbxcdn.com HTTPS)</span>
+                    <input type="url" id="assetThumbnailUrl" maxlength="512" autocomplete="off" placeholder="https://tr.rbxcdn.com/...">
+                </label>
+                <fieldset class="asset-preset-fieldset">
+                    <legend data-i18n="assetPresetLabel">Exporter preset</legend>
+                    <div class="asset-preset-grid">
+                        <label class="auth-field">
+                            <span data-i18n="assetPresetFormat">Format</span>
+                            <select id="assetPresetFormat">
+                                <option value="glb" data-i18n="formatGlb">GLB</option>
+                                <option value="obj" data-i18n="formatObj">OBJ</option>
+                                <option value="gltf" data-i18n="formatGltf">glTF</option>
+                                <option value="fbx" data-i18n="formatFbx">FBX</option>
+                            </select>
+                        </label>
+                        <label class="auth-field">
+                            <span data-i18n="assetPresetSubdivision">Mesh quality</span>
+                            <select id="assetPresetSubdivision">
+                                <option value="0" data-i18n="meshQualityDefault">Minimal (Default)</option>
+                                <option value="1" data-i18n="meshQualityLow">Low (Subdivision 1)</option>
+                                <option value="2" data-i18n="meshQualityMedium">Medium (Subdivision 2)</option>
+                                <option value="3" data-i18n="meshQualityHigh">High (Subdivision 3)</option>
+                                <option value="4" data-i18n="meshQualityExtreme">Extreme (Subdivision 4)</option>
+                            </select>
+                        </label>
+                        <label class="auth-field">
+                            <span data-i18n="assetPresetRigVersion">Rig version</span>
+                            <select id="assetPresetRigVersion">
+                                <option value="classic" data-i18n="rigVersionClassic">Classic</option>
+                                <option value="standard" data-i18n="rigVersionStandard">Roblox Standard</option>
+                            </select>
+                        </label>
+                    </div>
+                    <div class="asset-preset-checks">
+                        <label class="option-checkbox"><input type="checkbox" id="assetPresetBendAll"><span data-i18n="assetPresetBendAll">Bend accessories</span></label>
+                        <label class="option-checkbox"><input type="checkbox" id="assetPresetAutoRig"><span data-i18n="assetPresetAutoRig">Auto-rig</span></label>
+                    </div>
+                </fieldset>
+            </div>
+            <div id="assetUploadOnly" hidden>
+                <label class="auth-field">
+                    <span data-i18n="assetModelFileLabel">3D model file (.zip OBJ/MTL/PNG or .glb, max 15 MB)</span>
+                    <input type="file" id="assetModelFile" accept=".zip,.glb,application/zip,model/gltf-binary">
                 </label>
                 <label class="auth-field">
-                    <span data-i18n="assetRobloxUsernameLabel">Roblox username</span>
-                    <input type="text" id="assetRobloxUsername" maxlength="32" autocomplete="off">
+                    <span data-i18n="assetThumbnailFileLabel">Thumbnail image (optional PNG/JPG/WebP, max 2 MB)</span>
+                    <input type="file" id="assetThumbnailFile" accept="image/png,image/jpeg,image/webp">
                 </label>
             </div>
-            <label class="auth-field">
-                <span data-i18n="assetThumbnailLabel">Thumbnail URL (*.rbxcdn.com HTTPS)</span>
-                <input type="url" id="assetThumbnailUrl" maxlength="512" autocomplete="off" placeholder="https://tr.rbxcdn.com/...">
-            </label>
+            <div class="asset-form-row">
+                <label class="auth-field">
+                    <span data-i18n="assetCategoryLabel">Category</span>
+                    <select id="assetCategory">
+                        <option value="avatar" data-i18n="assetCategoryAvatar">Avatar</option>
+                        <option value="accessory" data-i18n="assetCategoryAccessory">Accessory</option>
+                        <option value="rig" data-i18n="assetCategoryRig">Rig</option>
+                        <option value="clothing" data-i18n="assetCategoryClothing">Clothing</option>
+                        <option value="other" data-i18n="assetCategoryOther">Other</option>
+                    </select>
+                </label>
+                <label class="auth-field">
+                    <span data-i18n="assetLicenseLabel">License</span>
+                    <select id="assetLicense">
+                        <option value="personal_use" data-i18n="assetLicensePersonal">Personal use</option>
+                        <option value="cc_by" data-i18n="assetLicenseCcBy">CC BY</option>
+                        <option value="cc_by_sa" data-i18n="assetLicenseCcBySa">CC BY-SA</option>
+                        <option value="cc0" data-i18n="assetLicenseCc0">CC0</option>
+                        <option value="mit" data-i18n="assetLicenseMit">MIT</option>
+                    </select>
+                </label>
+            </div>
             <label class="auth-field">
                 <span data-i18n="assetVisibilityLabel">Visibility</span>
                 <select id="assetVisibility">
@@ -656,47 +730,26 @@
                     <option value="unlisted" data-i18n="assetVisibilityUnlisted">Unlisted</option>
                 </select>
             </label>
-            <fieldset class="asset-preset-fieldset">
-                <legend data-i18n="assetPresetLabel">Exporter preset</legend>
-                <div class="asset-preset-grid">
-                    <label class="auth-field">
-                        <span data-i18n="assetPresetFormat">Format</span>
-                        <select id="assetPresetFormat">
-                            <option value="glb" data-i18n="formatGlb">GLB</option>
-                            <option value="obj" data-i18n="formatObj">OBJ</option>
-                            <option value="gltf" data-i18n="formatGltf">glTF</option>
-                            <option value="fbx" data-i18n="formatFbx">FBX</option>
-                        </select>
-                    </label>
-                    <label class="auth-field">
-                        <span data-i18n="assetPresetSubdivision">Mesh quality</span>
-                        <select id="assetPresetSubdivision">
-                            <option value="0" data-i18n="meshQualityDefault">Minimal (Default)</option>
-                            <option value="1" data-i18n="meshQualityLow">Low (Subdivision 1)</option>
-                            <option value="2" data-i18n="meshQualityMedium">Medium (Subdivision 2)</option>
-                            <option value="3" data-i18n="meshQualityHigh">High (Subdivision 3)</option>
-                            <option value="4" data-i18n="meshQualityExtreme">Extreme (Subdivision 4)</option>
-                        </select>
-                    </label>
-                    <label class="auth-field">
-                        <span data-i18n="assetPresetRigVersion">Rig version</span>
-                        <select id="assetPresetRigVersion">
-                            <option value="classic" data-i18n="rigVersionClassic">Classic</option>
-                            <option value="standard" data-i18n="rigVersionStandard">Roblox Standard</option>
-                        </select>
-                    </label>
-                </div>
-                <div class="asset-preset-checks">
-                    <label class="option-checkbox"><input type="checkbox" id="assetPresetBendAll"><span data-i18n="assetPresetBendAll">Bend accessories</span></label>
-                    <label class="option-checkbox"><input type="checkbox" id="assetPresetAutoRig"><span data-i18n="assetPresetAutoRig">Auto-rig</span></label>
-                </div>
-            </fieldset>
             <p id="assetFormError" class="auth-error" role="alert" hidden></p>
+            <ul id="assetFormErrors" class="asset-validation-errors" hidden></ul>
             <div class="account-form-actions">
                 <button type="button" id="assetModalCancel" class="account-back-btn" data-i18n="assetCancel">Cancel</button>
                 <button type="submit" id="assetSubmit" class="primary-button" data-i18n="assetSave">Publish</button>
             </div>
         </form>
+    </div>
+</div>
+
+<div id="assetPreviewModal" class="modal-backdrop" hidden>
+    <div class="modal-card asset-preview-card" role="dialog" aria-modal="true" aria-labelledby="assetPreviewTitle">
+        <div class="auth-modal-header">
+            <h2 id="assetPreviewTitle">3D Preview</h2>
+            <button type="button" id="assetPreviewClose" class="icon-button square" aria-label="Close" title="Close">×</button>
+        </div>
+        <div id="assetPreviewCanvasWrap" class="asset-preview-canvas-wrap">
+            <canvas id="assetPreviewCanvas"></canvas>
+            <div id="assetPreviewState" class="asset-preview-state" role="status" aria-live="polite"></div>
+        </div>
     </div>
 </div>
 

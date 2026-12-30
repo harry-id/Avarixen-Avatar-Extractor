@@ -5105,3 +5105,431 @@ a.lookup-item-tile:focus-visible {
         height: 140px;
     }
 }
+
+/* ========================================================================
+   v1.4.0-beta.6: profile pictures, model uploads, previews, review queue
+   ======================================================================== */
+
+.visually-hidden {
+    position: absolute !important;
+    width: 1px !important;
+    height: 1px !important;
+    padding: 0 !important;
+    margin: -1px !important;
+    overflow: hidden !important;
+    clip: rect(0, 0, 0, 0) !important;
+    white-space: nowrap !important;
+    border: 0 !important;
+}
+
+.has-avatar {
+    position: relative;
+    overflow: hidden;
+    padding: 0;
+    background: var(--accent-soft);
+}
+
+.has-avatar .avatar-initial-fallback {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 100%;
+    line-height: 1;
+}
+
+.has-avatar .avatar-img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    border-radius: inherit;
+    display: block;
+}
+
+.account-avatar-editor {
+    display: flex;
+    align-items: flex-start;
+    gap: 14px;
+    flex-wrap: wrap;
+    padding: 12px;
+    margin-bottom: 12px;
+    border: 1px solid var(--aae-border);
+    border-radius: 8px;
+    background: var(--aae-elevated);
+}
+
+.account-avatar-editor-main {
+    flex: 1 1 220px;
+    min-width: 0;
+}
+
+.account-avatar-editor-main h3 {
+    margin: 0 0 4px;
+    font-size: 14px;
+}
+
+.account-avatar-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 8px;
+}
+
+.account-avatar-editor.is-uploading {
+    opacity: 0.65;
+    pointer-events: none;
+}
+
+.community-card-author {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.community-author-avatar {
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    overflow: hidden;
+    font-size: 10px;
+    font-weight: 700;
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
+    color: var(--accent);
+}
+
+.asset-status-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+}
+
+.asset-format-pill,
+.asset-chip {
+    display: inline-flex;
+    align-items: center;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.2;
+    padding: 2px 7px;
+    border: 1px solid var(--aae-border);
+    background: var(--aae-elevated);
+    color: var(--aae-muted);
+    white-space: nowrap;
+}
+
+.asset-format-pill.is-upload {
+    color: var(--accent);
+    border-color: var(--accent-border);
+    background: var(--accent-soft);
+}
+
+.asset-chip-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    min-width: 0;
+}
+
+.asset-status-pill.is-pending {
+    color: var(--aae-warning);
+    border-color: var(--aae-warning-border, var(--aae-border));
+    background: var(--aae-warning-soft, transparent);
+}
+
+.asset-status-pill.is-rejected,
+.asset-status-pill.is-duplicate {
+    color: var(--aae-danger-text, var(--aae-danger));
+    border-color: var(--aae-danger-border, var(--aae-border));
+    background: var(--aae-danger-soft, transparent);
+}
+
+.community-download-format {
+    height: 32px;
+    padding: 0 6px;
+    border: 1px solid var(--aae-border-strong);
+    border-radius: 6px;
+    background: var(--aae-input-bg);
+    color: var(--aae-text);
+    font-size: 12px;
+    font-family: inherit;
+    min-width: 0;
+    max-width: 100%;
+}
+
+.community-download-btn,
+.community-preview-btn {
+    white-space: nowrap;
+}
+
+.asset-mode-toggle {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.asset-mode-btn {
+    flex: 1 1 140px;
+    height: 34px;
+    padding: 0 12px;
+    border-radius: 6px;
+    border: 1px solid var(--aae-border);
+    background: var(--aae-button-bg);
+    color: var(--aae-muted);
+    font-size: 12px;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+}
+
+.asset-mode-btn.is-active {
+    border-color: var(--accent-border);
+    background: var(--accent-soft);
+    color: var(--aae-text);
+}
+
+.asset-upload-notice {
+    padding: 8px 10px;
+    border: 1px solid var(--aae-warning-border, var(--aae-border));
+    border-radius: 6px;
+    background: var(--aae-warning-soft, var(--aae-elevated));
+    color: var(--aae-text);
+    font-size: 12px;
+    line-height: 1.45;
+}
+
+.asset-validation-errors {
+    margin: 0;
+    padding: 8px 10px 8px 26px;
+    border: 1px solid var(--aae-danger-border, var(--aae-border));
+    border-radius: 6px;
+    background: var(--aae-danger-soft, var(--aae-elevated));
+    color: var(--aae-danger-text, var(--aae-danger));
+    font-size: 12px;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+}
+
+.asset-preview-card {
+    max-width: 760px;
+    width: 100%;
+}
+
+.asset-preview-canvas-wrap {
+    position: relative;
+    width: 100%;
+    height: min(62vh, 460px);
+    min-height: 240px;
+    border: 1px solid var(--aae-border);
+    border-radius: 8px;
+    background: var(--aae-elevated);
+    overflow: hidden;
+}
+
+.asset-preview-canvas-wrap canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+
+.asset-preview-state {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    text-align: center;
+    background: color-mix(in srgb, var(--aae-panel) 82%, transparent);
+    color: var(--aae-text);
+    font-size: 13px;
+}
+
+.admin-review-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-width: 0;
+}
+
+.admin-review-card {
+    display: flex;
+    gap: 12px;
+    padding: 12px;
+    background: var(--aae-elevated);
+    border: 1px solid var(--aae-border);
+    border-radius: 8px;
+    min-width: 0;
+}
+
+.admin-review-thumb {
+    flex: 0 0 120px;
+    width: 120px;
+    height: 96px;
+}
+
+.admin-review-body {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+    flex: 1 1 auto;
+}
+
+.admin-review-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+    min-width: 0;
+}
+
+.admin-review-author {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    font-size: 12px;
+    color: var(--aae-text);
+    overflow-wrap: anywhere;
+}
+
+.review-author-avatar {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    overflow: hidden;
+    font-size: 10px;
+    font-weight: 700;
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
+    color: var(--accent);
+}
+
+.admin-review-email {
+    color: var(--aae-muted);
+    font-size: 11px;
+}
+
+.admin-review-stats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    font-size: 11px;
+    color: var(--aae-muted);
+}
+
+.admin-review-warnings {
+    margin: 0;
+    padding-left: 18px;
+    font-size: 11px;
+    color: var(--aae-warning);
+    overflow-wrap: anywhere;
+}
+
+.admin-review-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: 2px;
+}
+
+.admin-review-decision {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.admin-review-decision .admin-moderation-reason {
+    flex: 1 1 170px;
+    min-width: 0;
+}
+
+.admin-review-actions button {
+    height: 30px !important;
+    padding: 0 10px !important;
+    font-size: 12px;
+}
+
+@media (max-width: 639px) {
+    .account-avatar-editor {
+        flex-direction: column;
+        align-items: center;
+        text-align: center;
+    }
+
+    .account-avatar-actions {
+        justify-content: center;
+    }
+
+    .community-card-actions select,
+    .community-card-actions button {
+        flex: 1 1 100%;
+        width: 100%;
+    }
+
+    .asset-mode-btn {
+        flex-basis: 100%;
+    }
+
+    .asset-preview-canvas-wrap {
+        height: 300px;
+        min-height: 220px;
+    }
+
+    .admin-review-card {
+        flex-direction: column;
+    }
+
+    .admin-review-thumb {
+        flex-basis: auto;
+        width: 100%;
+        height: 150px;
+    }
+
+    .admin-review-decision,
+    .admin-moderation-controls {
+        width: 100%;
+    }
+
+    .admin-review-decision input,
+    .admin-moderation-controls input,
+    .admin-review-decision button,
+    .admin-moderation-controls button,
+    .admin-review-actions > button {
+        width: 100%;
+        flex-basis: 100%;
+    }
+}
+
+.account-avatar-editor-img {
+    width: 64px;
+    height: 64px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    font-size: 24px;
+    font-weight: 700;
+    background: var(--accent-soft);
+    border: 1px solid var(--accent-border);
+    color: var(--accent);
+}

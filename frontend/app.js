@@ -13,6 +13,9 @@ import { MTLLoader } from
 import { OBJLoader } from
     "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/loaders/OBJLoader.js";
 
+import { GLTFLoader } from
+    "https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/loaders/GLTFLoader.js";
+
 import { FORMAT_OPTION_SUPPORT } from "./format-support.mjs";
 import {
     DEFAULT_FILENAME_TEMPLATE,
@@ -55,6 +58,13 @@ import {
     serializeRegistrationCredential,
     serializeAuthenticationCredential,
     isAllowedAssetThumbnailUrl,
+    isAllowedMediaPath,
+    resolveMediaUrl,
+    resolveAssetImageUrl,
+    validateAvatarUploadFile,
+    validateModelUploadFile,
+    assetStatusKey,
+    assetFormatLabel,
     parseTagInput,
     presetFromPrefs,
     buildCommunityQuery,
@@ -4104,7 +4114,7 @@ const communityState = {
     limit: 12,
     availableTags: []
 };
-let assetModalState = { mode: "create", publicId: null };
+let assetModalState = { mode: "create", publicId: null, type: "roblox_preset", editSourceType: "roblox_preset" };
 const adminState = {
     routeActive: false,
     routeDenied: false,
@@ -4141,6 +4151,16 @@ const adminState = {
         q: "",
         status: ""
     },
+    reviewQueue: {
+        items: [],
+        total: 0,
+        pendingCount: 0,
+        loading: false,
+        loaded: false,
+        error: null,
+        q: "",
+        status: "pending_review"
+    },
     health: {
         data: null,
         loading: false,
@@ -4160,6 +4180,14 @@ function authApiFetch(pathName, options = {}) {
         ...options,
         credentials: "include",
         headers
+    });
+}
+
+function authApiFetchForm(pathName, formData) {
+    return fetch(`${BACKEND_URL}${pathName}`, {
+        method: "POST",
+        credentials: "include",
+        body: formData
     });
 }
 
@@ -4257,6 +4285,91 @@ async function hydrateAccountPrefs(force = false) {
     return false;
 }
 
+function avatarInitial(user) {
+    const label = (user && (user.displayName || user.username)) || "?";
+    return String(label).trim().charAt(0).toUpperCase() || "?";
+}
+
+function avatarImageUrl(user) {
+    if (!user || typeof user !== "object" || !user.avatarUrl) {
+        return null;
+    }
+    return resolveMediaUrl(user.avatarUrl, BACKEND_URL);
+}
+
+function avatarMarkup(user, className = "avatar-shell", { decorative = true } = {}) {
+    const initial = escapeHTML(avatarInitial(user));
+    const url = avatarImageUrl(user);
+    const aria = decorative ? ' aria-hidden="true"' : "";
+    if (!url) {
+        return `<span class="${className} avatar-fallback-only"${aria}>${initial}</span>`;
+    }
+    return (
+        `<span class="${className} has-avatar"${aria}>` +
+        `<span class="avatar-initial-fallback">${initial}</span>` +
+        `<img class="avatar-img" data-avatar-img src="${escapeHTML(url)}" alt="" loading="lazy" decoding="async">` +
+        `</span>`
+    );
+}
+
+function renderAvatarElement(el, user) {
+    if (!el) {
+        return;
+    }
+    const initial = avatarInitial(user);
+    const url = avatarImageUrl(user);
+    el.replaceChildren();
+    el.classList.toggle("has-avatar", Boolean(url));
+    el.classList.toggle("avatar-fallback-only", !url);
+    if (!url) {
+        el.textContent = initial;
+        return;
+    }
+    const fallback = document.createElement("span");
+    fallback.className = "avatar-initial-fallback";
+    fallback.textContent = initial;
+    const img = document.createElement("img");
+    img.className = "avatar-img";
+    img.dataset.avatarImg = "";
+    img.src = url;
+    img.alt = "";
+    img.loading = "lazy";
+    img.decoding = "async";
+    el.append(fallback, img);
+}
+
+function initImageFallbackHandling() {
+    document.addEventListener("error", (event) => {
+        const target = event.target;
+        if (!(target instanceof HTMLImageElement)) {
+            return;
+        }
+        if (target.matches("img[data-avatar-img]")) {
+            target.remove();
+            return;
+        }
+        if (target.matches("img.asset-thumb-img")) {
+            const parent = target.parentElement;
+            target.remove();
+            if (!parent) {
+                return;
+            }
+            if (!parent.querySelector(".published-asset-thumb-fallback, .community-thumb-fallback")) {
+                const fallback = document.createElement("div");
+                fallback.className = parent.classList.contains("community-card-thumb")
+                    ? "community-thumb-fallback"
+                    : "published-asset-thumb-fallback";
+                fallback.setAttribute("aria-label", t("communityNoThumbnail"));
+                const glyph = document.createElement("span");
+                glyph.setAttribute("aria-hidden", "true");
+                glyph.textContent = "▣";
+                fallback.append(glyph);
+                parent.append(fallback);
+            }
+        }
+    }, true);
+}
+
 function renderSidebarAccount() {
     const guestEl = document.getElementById("sidebarAccountGuest");
     const userEl = document.getElementById("sidebarAccountUser");
@@ -4291,7 +4404,7 @@ function renderSidebarAccount() {
     const linkEl = document.getElementById("sidebarAccountLink");
 
     if (avatarEl) {
-        avatarEl.textContent = label.trim().charAt(0).toUpperCase() || "?";
+        renderAvatarElement(avatarEl, user);
     }
     if (nameEl) {
         nameEl.textContent = label;
@@ -4622,6 +4735,8 @@ async function loadAccountProfile(username, options = {}) {
                 loadAdminAuditLogs();
             } else if (adminState.tab === "assets" && !adminState.assets.loaded && !adminState.assets.loading) {
                 loadAdminAssets();
+            } else if (adminState.tab === "review-queue" && !adminState.reviewQueue.loaded && !adminState.reviewQueue.loading) {
+                loadAdminReviewQueue();
             } else if (adminState.tab === "health" && !adminState.health.loaded && !adminState.health.loading) {
                 loadAdminHealth();
             }
@@ -4680,6 +4795,21 @@ function renderOwnerOverviewContent(profile, ownerFacts) {
         : String(profile.robloxUserId);
     return (
         `<div class="account-overview" role="tabpanel">` +
+        `<div class="account-avatar-editor" id="accountAvatarEditor">` +
+        `<div class="account-avatar-preview">${avatarMarkup(profile, "account-avatar-editor-img")}</div>` +
+        `<div class="account-avatar-editor-main">` +
+        `<h3>${escapeHTML(t("accountProfilePicture"))}</h3>` +
+        `<p class="account-hint">${escapeHTML(t("accountAvatarHint"))}</p>` +
+        `<input type="file" id="accountAvatarInput" class="visually-hidden" accept="image/png,image/jpeg,image/webp">` +
+        `<div class="account-avatar-actions">` +
+        `<button type="button" class="account-back-btn" data-account-action="upload-avatar">${escapeHTML(t(profile.avatarUrl ? "accountAvatarChange" : "accountAvatarUpload"))}</button>` +
+        (profile.avatarUrl
+            ? `<button type="button" class="account-danger-btn" data-account-action="remove-avatar">${escapeHTML(t("accountAvatarRemove"))}</button>`
+            : "") +
+        `</div>` +
+        `<p id="accountAvatarError" class="auth-error" role="alert" hidden></p>` +
+        `</div>` +
+        `</div>` +
         `<dl class="account-facts">${ownerFacts}</dl>` +
         `<form id="accountProfileForm" class="account-form" novalidate>` +
         `<h3>${escapeHTML(t("accountEditProfile"))}</h3>` +
@@ -5543,10 +5673,16 @@ const ADMIN_AUDIT_ACTIONS = [
     "admin_sessions_revoked",
     "admin_api_key_revoked",
     "admin_promoted",
+    "avatar_updated",
+    "avatar_removed",
     "asset_published",
     "asset_updated",
     "asset_deleted",
-    "admin_asset_moderated"
+    "asset_submitted",
+    "asset_upload_rejected_validation",
+    "admin_asset_moderated",
+    "admin_asset_approved",
+    "admin_asset_rejected"
 ];
 
 function renderAdminAuditLogsContent() {
@@ -5747,20 +5883,165 @@ function renderAdminAssetsContent() {
     );
 }
 
+function adminReviewStatusLabel(status) {
+    const map = {
+        pending_review: "adminReviewStatusPending",
+        approved: "adminReviewStatusApproved",
+        rejected: "adminReviewStatusRejected",
+        hidden: "adminReviewStatusHidden",
+        all: "adminReviewStatusAll"
+    };
+    return t(map[status] || "adminReviewStatusAll");
+}
+
+function renderAdminReviewQueueContent() {
+    const state = adminState.reviewQueue;
+    const statusOptions = ["pending_review", "approved", "rejected", "hidden", "all"]
+        .map((value) =>
+            `<option value="${escapeHTML(value)}"${state.status === value ? " selected" : ""}>${escapeHTML(adminReviewStatusLabel(value))}</option>`
+        ).join("");
+
+    let body;
+    if (state.loading) {
+        body = `<p class="account-hint">${escapeHTML(t("adminLoading"))}</p>`;
+    } else if (state.error) {
+        body = `<p class="auth-error" role="alert">${escapeHTML(state.error)}</p>`;
+    } else if (!state.items.length) {
+        body = `<p class="account-hint">${escapeHTML(t("adminReviewEmpty"))}</p>`;
+    } else {
+        body = `<div class="admin-review-list">` + state.items.map((asset) => {
+            const author = asset.author || {};
+            const validation = asset.validation && typeof asset.validation === "object"
+                ? asset.validation
+                : null;
+            const warnings = validation && Array.isArray(validation.warnings)
+                ? validation.warnings
+                : [];
+            const duplicate = Boolean(
+                (validation && validation.duplicateOf) ||
+                warnings.some((entry) => /duplicate/i.test(String(entry)))
+            );
+            const isPending = asset.reviewStatus === "pending_review";
+            const isApproved = asset.reviewStatus === "approved";
+            const isHidden = asset.moderationStatus === "hidden";
+            const thumbSrc = asset.thumbnailMediaUrl
+                ? resolveMediaUrl(asset.thumbnailMediaUrl, BACKEND_URL)
+                : (isAllowedAssetThumbnailUrl(asset.thumbnailUrl) ? asset.thumbnailUrl : null);
+            const thumb = thumbSrc
+                ? (
+                    `<div class="published-asset-thumb admin-review-thumb">` +
+                    `<img class="asset-thumb-img" data-private-thumb-src="${escapeHTML(thumbSrc)}" alt="${escapeHTML(t("communityThumbnailAlt", { title: asset.title || "" }))}">` +
+                    `<span class="published-asset-thumb-fallback" hidden><span aria-hidden="true">▣</span></span>` +
+                    `</div>`
+                )
+                : assetThumbnailMarkup(asset, "published-asset-thumb admin-review-thumb");
+            const stats = validation
+                ? (
+                    `<div class="admin-review-stats">` +
+                    `<span>${escapeHTML(t("adminValidationTriangles"))}: ${Number(validation.triangles) || 0}</span>` +
+                    `<span>${escapeHTML(t("adminValidationVertices"))}: ${Number(validation.vertices) || 0}</span>` +
+                    `<span>${escapeHTML(t("adminValidationMeshes"))}: ${Number(validation.meshes) || 0}</span>` +
+                    `<span>${escapeHTML(t("adminValidationTextures"))}: ${Number(validation.textures) || 0}</span>` +
+                    `</div>`
+                )
+                : "";
+            const warningsHtml = warnings.length
+                ? `<ul class="admin-review-warnings">${warnings.map((w) => `<li>${escapeHTML(String(w))}</li>`).join("")}</ul>`
+                : "";
+            const reason = isHidden && asset.moderationReason
+                ? `<p class="asset-moderation-reason">${escapeHTML(t("accountAssetHiddenReason", { reason: asset.moderationReason }))}</p>`
+                : (asset.reviewStatus === "rejected" && asset.reviewNote
+                    ? `<p class="asset-moderation-reason">${escapeHTML(t("accountAssetRejectedReason", { reason: asset.reviewNote }))}</p>`
+                    : "");
+            let actions = `<button type="button" class="account-back-btn" data-admin-action="preview-review" data-asset-public-id="${escapeHTML(asset.publicId)}">${escapeHTML(t("communityPreview3d"))}</button>`;
+            if (isPending) {
+                actions +=
+                    `<div class="admin-review-decision">` +
+                    `<input type="text" id="adminReviewNote_${escapeHTML(asset.publicId)}" class="admin-moderation-reason" maxlength="280" placeholder="${escapeHTML(t("adminReviewNotePlaceholder"))}" autocomplete="off" aria-label="${escapeHTML(t("adminReviewNotePlaceholder"))}">` +
+                    `<button type="button" class="primary-button" data-admin-action="approve-review" data-asset-public-id="${escapeHTML(asset.publicId)}">${escapeHTML(t("adminReviewApprove"))}</button>` +
+                    `</div>` +
+                    `<div class="admin-review-decision">` +
+                    `<input type="text" id="adminReviewRejectReason_${escapeHTML(asset.publicId)}" class="admin-moderation-reason" maxlength="280" placeholder="${escapeHTML(t("adminReviewRejectReasonPlaceholder"))}" autocomplete="off" aria-label="${escapeHTML(t("adminReviewRejectReasonPlaceholder"))}">` +
+                    `<button type="button" class="account-danger-btn" data-admin-action="reject-review" data-asset-public-id="${escapeHTML(asset.publicId)}">${escapeHTML(t("adminReviewReject"))}</button>` +
+                    `</div>`;
+            } else if (isApproved) {
+                actions +=
+                    `<div class="admin-moderation-controls">` +
+                    `<input type="text" id="adminAssetReason_${escapeHTML(asset.publicId)}" class="admin-moderation-reason" maxlength="200" placeholder="${escapeHTML(t("adminAssetModerationReasonPlaceholder"))}" autocomplete="off" aria-label="${escapeHTML(t("adminAssetModerationReason"))}">` +
+                    `<button type="button" class="${isHidden ? "account-back-btn" : "account-danger-btn"}" data-admin-action="moderate-asset" data-asset-public-id="${escapeHTML(asset.publicId)}" data-next-status="${isHidden ? "active" : "hidden"}">${escapeHTML(isHidden ? t("adminAssetRestore") : t("adminAssetHide"))}</button>` +
+                    `</div>`;
+            }
+            return (
+                `<article class="admin-review-card" data-admin-review-asset="${escapeHTML(asset.publicId)}">` +
+                thumb +
+                `<div class="admin-review-body">` +
+                `<div class="admin-review-head">` +
+                `<h4 class="published-asset-title">${escapeHTML(asset.title || "—")}</h4>` +
+                `<div class="asset-status-row">` +
+                assetStatusPillMarkup(asset) +
+                assetFormatBadgeMarkup(asset) +
+                (duplicate ? `<span class="asset-status-pill is-duplicate">${escapeHTML(t("adminDuplicateWarning"))}</span>` : "") +
+                `</div>` +
+                `</div>` +
+                `<div class="admin-review-author">` +
+                avatarMarkup(author, "review-author-avatar", { decorative: true }) +
+                `<span>@${escapeHTML(author.username || "—")}</span>` +
+                (author.email ? `<span class="admin-review-email">${escapeHTML(author.email)}</span>` : "") +
+                `</div>` +
+                `<div class="published-asset-meta">` +
+                `${escapeHTML(assetCategoryLabel(asset.category))} · ${escapeHTML(assetLicenseLabel(asset.license))} · ` +
+                `${escapeHTML(t("adminFileSize"))}: ${escapeHTML(formatBytesCompact(Number(asset.fileSizeBytes) || 0))} · ` +
+                `${escapeHTML(formatAccountDateTime(asset.createdAt))} · <span class="account-mono">${escapeHTML(asset.publicId)}</span>` +
+                `</div>` +
+                (asset.fileSha256
+                    ? `<div class="published-asset-meta account-mono">${escapeHTML(t("adminSha256"))}: ${escapeHTML(String(asset.fileSha256).slice(0, 16))}…</div>`
+                    : "") +
+                (asset.description ? `<p class="published-asset-desc">${escapeHTML(asset.description)}</p>` : "") +
+                assetTagsMarkup(asset.tags) +
+                stats +
+                warningsHtml +
+                reason +
+                `<div class="admin-review-actions">${actions}</div>` +
+                `</div>` +
+                `</article>`
+            );
+        }).join("") + `</div>`;
+    }
+
+    return (
+        `<div class="account-overview admin-tab-content" role="tabpanel">` +
+        `<p class="account-hint">${escapeHTML(t("adminReviewHint"))}</p>` +
+        `<form id="adminReviewFilters" class="admin-toolbar">` +
+        `<input type="text" id="adminReviewSearch" placeholder="${escapeHTML(t("adminReviewSearchPlaceholder"))}" value="${escapeHTML(state.q)}" autocomplete="off">` +
+        `<select id="adminReviewStatusFilter" aria-label="${escapeHTML(t("adminReviewStatusFilter"))}">${statusOptions}</select>` +
+        `<button type="submit" class="account-back-btn">${escapeHTML(t("adminApply"))}</button>` +
+        `<button type="button" class="account-back-btn" data-admin-action="refresh-review">${escapeHTML(t("adminRefresh"))}</button>` +
+        `</form>` +
+        `<div id="adminReviewQueueList">${body}</div>` +
+        `</div>`
+    );
+}
+
 function renderAdminSection() {
     const tabs = [
         ["users", "accountUsers"],
         ["api-keys", "adminApiKeysTab"],
+        ["review-queue", "adminReviewQueueTab"],
         ["assets", "adminAssetsTab"],
         ["audit-logs", "adminAuditLogTab"],
         ["health", "adminSystemHealthTab"]
     ];
-    const subnav = tabs.map(([tab, labelKey]) =>
-        `<button type="button" class="account-subnav-item${adminState.tab === tab ? " is-active" : ""}" role="tab" aria-selected="${adminState.tab === tab}" data-admin-tab="${tab}">${escapeHTML(t(labelKey))}</button>`
-    ).join("");
+    const subnav = tabs.map(([tab, labelKey]) => {
+        const label = tab === "review-queue"
+            ? `${t(labelKey)} (${Number(adminState.reviewQueue.pendingCount) || 0})`
+            : t(labelKey);
+        return `<button type="button" class="account-subnav-item${adminState.tab === tab ? " is-active" : ""}" role="tab" aria-selected="${adminState.tab === tab}" data-admin-tab="${tab}">${escapeHTML(label)}</button>`;
+    }).join("");
     let content;
     if (adminState.tab === "api-keys") {
         content = renderAdminApiKeysContent();
+    } else if (adminState.tab === "review-queue") {
+        content = renderAdminReviewQueueContent();
     } else if (adminState.tab === "assets") {
         content = renderAdminAssetsContent();
     } else if (adminState.tab === "audit-logs") {
@@ -5792,10 +6073,11 @@ function assetRigLabel(asset) {
 
 function assetThumbnailMarkup(asset, className = "published-asset-thumb") {
     const title = (asset && asset.title) || "";
-    if (asset && isAllowedAssetThumbnailUrl(asset.thumbnailUrl)) {
+    const src = resolveAssetImageUrl(asset, BACKEND_URL);
+    if (src) {
         return (
             `<div class="${className}">` +
-            `<img class="asset-thumb-img" src="${escapeHTML(asset.thumbnailUrl)}" alt="${escapeHTML(t("communityThumbnailAlt", { title }))}" loading="lazy" decoding="async" referrerpolicy="no-referrer">` +
+            `<img class="asset-thumb-img" src="${escapeHTML(src)}" alt="${escapeHTML(t("communityThumbnailAlt", { title }))}" loading="lazy" decoding="async" referrerpolicy="no-referrer">` +
             `</div>`
         );
     }
@@ -5817,6 +6099,69 @@ function assetTagsMarkup(tags) {
     );
 }
 
+function assetCategoryLabel(category) {
+    const map = {
+        avatar: "assetCategoryAvatar",
+        accessory: "assetCategoryAccessory",
+        rig: "assetCategoryRig",
+        clothing: "assetCategoryClothing",
+        other: "assetCategoryOther"
+    };
+    return t(map[category] || "assetCategoryOther");
+}
+
+function assetLicenseLabel(license) {
+    const map = {
+        personal_use: "assetLicensePersonal",
+        cc_by: "assetLicenseCcBy",
+        cc_by_sa: "assetLicenseCcBySa",
+        cc0: "assetLicenseCc0",
+        mit: "assetLicenseMit"
+    };
+    return map[license] ? t(map[license]) : String(license || "personal_use");
+}
+
+function assetFormatBadgeMarkup(asset) {
+    const label = assetFormatLabel(asset);
+    const cls = asset && asset.sourceType === "uploaded_model" ? "is-upload" : "is-preset";
+    return `<span class="asset-format-pill ${cls}">${escapeHTML(label)}</span>`;
+}
+
+function assetChipsMarkup(asset) {
+    if (!asset) {
+        return "";
+    }
+    return (
+        `<div class="asset-chip-row">` +
+        assetFormatBadgeMarkup(asset) +
+        `<span class="asset-chip">${escapeHTML(assetCategoryLabel(asset.category))}</span>` +
+        `<span class="asset-chip">${escapeHTML(assetLicenseLabel(asset.license))}</span>` +
+        `</div>`
+    );
+}
+
+function assetStatusPillMarkup(asset, { showVisibility = false } = {}) {
+    const statusKey = assetStatusKey(asset);
+    const statusClass = statusKey === "accountAssetStatusHidden"
+        ? "is-hidden"
+        : statusKey === "accountAssetStatusRejected"
+            ? "is-rejected"
+            : statusKey === "accountAssetStatusPending"
+                ? "is-pending"
+                : statusKey === "accountAssetStatusUnlisted"
+                    ? "is-unlisted"
+                    : "is-public";
+    let html = `<span class="asset-status-pill ${statusClass}">${escapeHTML(t(statusKey))}</span>`;
+    if (showVisibility && asset.reviewStatus === "approved" && asset.moderationStatus !== "hidden") {
+        const visibilityKey = asset.visibility === "unlisted"
+            ? "accountAssetStatusUnlisted"
+            : "accountAssetStatusPublic";
+        const visibilityClass = asset.visibility === "unlisted" ? "is-unlisted" : "is-public";
+        html += `<span class="asset-status-pill ${visibilityClass}">${escapeHTML(t(visibilityKey))}</span>`;
+    }
+    return html;
+}
+
 function renderOwnerPublishedAssetsContent() {
     let body;
     if (accountState.assetsLoading) {
@@ -5828,28 +6173,35 @@ function renderOwnerPublishedAssetsContent() {
     } else {
         body = `<div class="published-asset-list">` + accountState.assets.map((asset) => {
             const isHidden = asset.moderationStatus === "hidden";
-            const statusLabel = isHidden
-                ? t("accountAssetStatusHidden")
-                : asset.visibility === "unlisted"
-                    ? t("accountAssetStatusUnlisted")
-                    : t("accountAssetStatusPublic");
-            const statusClass = isHidden
-                ? "is-hidden"
-                : asset.visibility === "unlisted"
-                    ? "is-unlisted"
-                    : "is-public";
-            const reason = isHidden && asset.moderationReason
-                ? `<p class="asset-moderation-reason">${escapeHTML(t("accountAssetHiddenReason", { reason: asset.moderationReason }))}</p>`
-                : "";
+            const isRejected = asset.reviewStatus === "rejected";
+            let reason = "";
+            if (isHidden && asset.moderationReason) {
+                reason = `<p class="asset-moderation-reason">${escapeHTML(t("accountAssetHiddenReason", { reason: asset.moderationReason }))}</p>`;
+            } else if (isRejected && asset.reviewNote) {
+                reason = `<p class="asset-moderation-reason">${escapeHTML(t("accountAssetRejectedReason", { reason: asset.reviewNote }))}</p>`;
+            }
+            const metaParts = [];
+            if (asset.sourceType === "uploaded_model") {
+                metaParts.push(assetCategoryLabel(asset.category));
+                metaParts.push(`${t("accountAssetLikes")}: ${Number(asset.likeCount) || 0}`);
+                if (asset.fileSizeBytes) {
+                    metaParts.push(formatBytesCompact(asset.fileSizeBytes));
+                }
+            } else {
+                metaParts.push(assetRigLabel(asset));
+                metaParts.push(`${t("accountAssetLikes")}: ${Number(asset.likeCount) || 0}`);
+            }
+            metaParts.push(formatAccountDate(asset.createdAt));
             return (
                 `<article class="published-asset-card" data-owner-asset="${escapeHTML(asset.publicId)}">` +
                 assetThumbnailMarkup(asset) +
                 `<div class="published-asset-body">` +
                 `<div class="published-asset-head">` +
                 `<h4 class="published-asset-title">${escapeHTML(asset.title || "—")}</h4>` +
-                `<span class="asset-status-pill ${statusClass}">${escapeHTML(statusLabel)}</span>` +
+                `<div class="asset-status-row">${assetStatusPillMarkup(asset, { showVisibility: true })}</div>` +
                 `</div>` +
-                `<div class="published-asset-meta">${escapeHTML(assetRigLabel(asset))} · ${escapeHTML(t("accountAssetLikes"))}: ${Number(asset.likeCount) || 0} · ${escapeHTML(formatAccountDate(asset.createdAt))}</div>` +
+                assetChipsMarkup(asset) +
+                `<div class="published-asset-meta">${escapeHTML(metaParts.join(" · "))}</div>` +
                 (asset.description ? `<p class="published-asset-desc">${escapeHTML(asset.description)}</p>` : "") +
                 assetTagsMarkup(asset.tags) +
                 reason +
@@ -5890,9 +6242,10 @@ function renderVisitorPublishedAssetsContent() {
                 `<div class="published-asset-body">` +
                 `<div class="published-asset-head">` +
                 `<h4 class="published-asset-title">${escapeHTML(asset.title || "—")}</h4>` +
-                `<span class="asset-status-pill is-public">${escapeHTML(t("accountAssetStatusPublic"))}</span>` +
+                `<span class="asset-status-pill is-public">${escapeHTML(t("accountAssetStatusApproved"))}</span>` +
                 `</div>` +
-                `<div class="published-asset-meta">${escapeHTML(assetRigLabel(asset))} · ${escapeHTML(t("accountAssetLikes"))}: ${Number(asset.likeCount) || 0}</div>` +
+                assetChipsMarkup(asset) +
+                `<div class="published-asset-meta">${escapeHTML(t("accountAssetLikes"))}: ${Number(asset.likeCount) || 0}</div>` +
                 (asset.description ? `<p class="published-asset-desc">${escapeHTML(asset.description)}</p>` : "") +
                 assetTagsMarkup(asset.tags) +
                 `</div>` +
@@ -6083,7 +6436,7 @@ function renderAccountPanel() {
     container.innerHTML =
         `<div class="account-shell">` +
         `<div class="account-header-card">` +
-        `<div class="account-avatar-large" aria-hidden="true">${escapeHTML(initial)}</div>` +
+        avatarMarkup(profile, "account-avatar-large") +
         `<div class="account-identity">` +
         `<div class="account-title-row">` +
         `<h2>${escapeHTML(profile.displayName || profile.username)}</h2>` +
@@ -6106,6 +6459,43 @@ function renderAccountPanel() {
         `</div>` +
         sectionsHtml +
         `</div>`;
+    if (adminState.routeActive && adminState.tab === "review-queue") {
+        hydratePrivateThumbnails();
+    }
+}
+
+let privateThumbObjectUrls = [];
+function hydratePrivateThumbnails() {
+    for (const url of privateThumbObjectUrls) {
+        try { URL.revokeObjectURL(url); } catch { /* ignore */ }
+    }
+    privateThumbObjectUrls = [];
+    const images = document.querySelectorAll("img[data-private-thumb-src]");
+    for (const img of images) {
+        const src = img.dataset.privateThumbSrc;
+        if (!src || !isAllowedMediaPath(new URL(src, BACKEND_URL).pathname)) {
+            img.remove();
+            continue;
+        }
+        fetch(src, { credentials: "include" })
+            .then((response) => (response.ok ? response.blob() : null))
+            .then((blob) => {
+                if (!blob || !img.isConnected) {
+                    const fallback = img.parentElement?.querySelector(".published-asset-thumb-fallback");
+                    if (fallback) fallback.hidden = false;
+                    img.remove();
+                    return;
+                }
+                const url = URL.createObjectURL(blob);
+                privateThumbObjectUrls.push(url);
+                img.src = url;
+            })
+            .catch(() => {
+                const fallback = img.parentElement?.querySelector(".published-asset-thumb-fallback");
+                if (fallback) fallback.hidden = false;
+                img.remove();
+            });
+    }
 }
 
 function setAccountFormMessage(elementId, message) {
@@ -6155,6 +6545,89 @@ async function setAccountTab(tab) {
         await loadAccountAssets();
     } else {
         renderAccountPanel();
+    }
+}
+
+async function handleAvatarUpload(file) {
+    const errorEl = document.getElementById("accountAvatarError");
+    const setError = (message) => {
+        if (!errorEl) return;
+        errorEl.textContent = message || "";
+        errorEl.hidden = !message;
+    };
+    setError("");
+    const validationKey = validateAvatarUploadFile(file);
+    if (validationKey) {
+        setError(t(validationKey));
+        return;
+    }
+    const formData = new FormData();
+    formData.append("avatar", file, file.name);
+    const editor = document.getElementById("accountAvatarEditor");
+    editor?.classList.add("is-uploading");
+    try {
+        const response = await authApiFetchForm("/api/account/avatar", formData);
+        const data = await readJsonSafe(response);
+        if (response.status === 401) {
+            showToast("info", t("assetSignInRequired"));
+            openAuthModal("login");
+            return;
+        }
+        if (!response.ok || !data || !data.success) {
+            setError((data && data.message) || t("avatarUploadFailed"));
+            return;
+        }
+        if (currentAuthUser) {
+            currentAuthUser.avatarUrl = data.avatarUrl || null;
+        }
+        if (accountState.profile) {
+            accountState.profile.avatarUrl = data.avatarUrl || null;
+        }
+        showToast("success", data.message || t("avatarUpdatedToast"));
+        renderSidebarAccount();
+        renderAccountPanel();
+    } catch {
+        setError(t("authOffline"));
+    } finally {
+        editor?.classList.remove("is-uploading");
+    }
+}
+
+async function removeAccountAvatar() {
+    const errorEl = document.getElementById("accountAvatarError");
+    if (errorEl) {
+        errorEl.hidden = true;
+        errorEl.textContent = "";
+    }
+    try {
+        const response = await authApiFetch("/api/account/avatar", { method: "DELETE" });
+        const data = await readJsonSafe(response);
+        if (response.status === 401) {
+            showToast("info", t("assetSignInRequired"));
+            openAuthModal("login");
+            return;
+        }
+        if (!response.ok || !data || !data.success) {
+            if (errorEl) {
+                errorEl.textContent = (data && data.message) || t("avatarRemoveFailed");
+                errorEl.hidden = false;
+            }
+            return;
+        }
+        if (currentAuthUser) {
+            currentAuthUser.avatarUrl = null;
+        }
+        if (accountState.profile) {
+            accountState.profile.avatarUrl = null;
+        }
+        showToast("success", data.message || t("avatarRemovedToast"));
+        renderSidebarAccount();
+        renderAccountPanel();
+    } catch {
+        if (errorEl) {
+            errorEl.textContent = t("authOffline");
+            errorEl.hidden = false;
+        }
     }
 }
 
@@ -6457,7 +6930,8 @@ function findPublishedAsset(publicId) {
     const pools = [
         communityState.assets,
         accountState.assets,
-        adminState.assets.items
+        adminState.assets.items,
+        adminState.reviewQueue.items
     ];
     for (const pool of pools) {
         const found = (pool || []).find((asset) => asset && asset.publicId === publicId);
@@ -6504,14 +6978,15 @@ function createCommunityAssetCard(asset) {
     glyph.setAttribute("aria-hidden", "true");
     glyph.textContent = "▣";
     fallback.append(glyph);
-    if (isAllowedAssetThumbnailUrl(asset.thumbnailUrl)) {
+    const thumbSrc = resolveAssetImageUrl(asset, BACKEND_URL);
+    if (thumbSrc) {
         const img = document.createElement("img");
         img.className = "asset-thumb-img";
         img.loading = "lazy";
         img.decoding = "async";
         img.referrerPolicy = "no-referrer";
         img.alt = t("communityThumbnailAlt", { title: asset.title || "" });
-        img.src = asset.thumbnailUrl;
+        img.src = thumbSrc;
         img.addEventListener("error", () => {
             img.remove();
             if (!thumb.querySelector(".community-thumb-fallback")) {
@@ -6539,17 +7014,34 @@ function createCommunityAssetCard(asset) {
         authorLink.className = "community-card-author";
         authorLink.href = `/u/${encodeURIComponent(author.username)}`;
         authorLink.dataset.communityAuthor = author.username;
-        authorLink.textContent = `@${author.username}`;
+        authorLink.innerHTML =
+            avatarMarkup(author, "community-author-avatar", { decorative: true }) +
+            `<span>@${escapeHTML(author.username)}</span>`;
         head.append(authorLink);
     }
     body.append(head);
 
     const meta = document.createElement("div");
     meta.className = "community-card-meta";
-    const rig = document.createElement("span");
-    rig.className = "asset-rig-pill";
-    rig.textContent = assetRigLabel(asset);
-    meta.append(rig);
+    const formatPill = document.createElement("span");
+    formatPill.className = `asset-format-pill ${asset.sourceType === "uploaded_model" ? "is-upload" : "is-preset"}`;
+    formatPill.textContent = assetFormatLabel(asset);
+    meta.append(formatPill);
+    if (asset.sourceType !== "uploaded_model") {
+        const rig = document.createElement("span");
+        rig.className = "asset-rig-pill";
+        rig.textContent = assetRigLabel(asset);
+        meta.append(rig);
+    } else {
+        const categoryChip = document.createElement("span");
+        categoryChip.className = "asset-chip";
+        categoryChip.textContent = assetCategoryLabel(asset.category);
+        meta.append(categoryChip);
+        const licenseChip = document.createElement("span");
+        licenseChip.className = "asset-chip";
+        licenseChip.textContent = assetLicenseLabel(asset.license);
+        meta.append(licenseChip);
+    }
     if (Array.isArray(asset.tags) && asset.tags.length) {
         const tags = document.createElement("div");
         tags.className = "asset-tags";
@@ -6581,19 +7073,50 @@ function createCommunityAssetCard(asset) {
     likeBtn.textContent = `♥ ${Number(asset.likeCount) || 0}`;
     actions.append(likeBtn);
 
-    const openBtn = document.createElement("button");
-    openBtn.type = "button";
-    openBtn.className = "primary-button community-open-btn";
-    openBtn.dataset.communityOpen = asset.publicId;
-    openBtn.textContent = t("communityOpenExporter");
-    actions.append(openBtn);
+    if (asset.sourceType === "uploaded_model") {
+        const previewBtn = document.createElement("button");
+        previewBtn.type = "button";
+        previewBtn.className = "account-back-btn community-preview-btn";
+        previewBtn.dataset.communityPreview = asset.publicId;
+        previewBtn.textContent = t("communityPreview3d");
+        actions.append(previewBtn);
 
-    const lookupBtn = document.createElement("button");
-    lookupBtn.type = "button";
-    lookupBtn.className = "account-back-btn";
-    lookupBtn.dataset.communityLookup = asset.publicId;
-    lookupBtn.textContent = t("communityUserLookup");
-    actions.append(lookupBtn);
+        const formatSelect = document.createElement("select");
+        formatSelect.className = "community-download-format";
+        formatSelect.dataset.communityDownloadFormat = asset.publicId;
+        formatSelect.setAttribute("aria-label", t("communityDownloadFormat"));
+        const formats = asset.sourceFormat === "glb"
+            ? [["glb", "formatGlb"]]
+            : [["glb", "formatGlb"], ["gltf", "formatGltf"], ["fbx", "formatFbx"], ["zip", "formatZip"]];
+        for (const [value, key] of formats) {
+            const option = document.createElement("option");
+            option.value = value;
+            option.textContent = t(key);
+            formatSelect.append(option);
+        }
+        actions.append(formatSelect);
+
+        const downloadBtn = document.createElement("button");
+        downloadBtn.type = "button";
+        downloadBtn.className = "primary-button community-download-btn";
+        downloadBtn.dataset.communityDownload = asset.publicId;
+        downloadBtn.textContent = t("communityDownload");
+        actions.append(downloadBtn);
+    } else {
+        const openBtn = document.createElement("button");
+        openBtn.type = "button";
+        openBtn.className = "primary-button community-open-btn";
+        openBtn.dataset.communityOpen = asset.publicId;
+        openBtn.textContent = t("communityOpenExporter");
+        actions.append(openBtn);
+
+        const lookupBtn = document.createElement("button");
+        lookupBtn.type = "button";
+        lookupBtn.className = "account-back-btn";
+        lookupBtn.dataset.communityLookup = asset.publicId;
+        lookupBtn.textContent = t("communityUserLookup");
+        actions.append(lookupBtn);
+    }
     body.append(actions);
 
     card.append(body);
@@ -6721,6 +7244,7 @@ async function toggleCommunityLike(publicId) {
         updatePool(communityState.assets);
         updatePool(accountState.assets);
         updatePool(adminState.assets.items);
+        updatePool(adminState.reviewQueue.items);
         renderCommunity();
         if (accountState.username && accountState.activeTab === "published-assets") {
             renderAccountPanel();
@@ -6770,25 +7294,387 @@ function openCommunityAssetInLookup(publicId) {
     }
 }
 
+function downloadCommunityAsset(publicId, format) {
+    if (!publicId) {
+        return;
+    }
+    const safeFormat = ["glb", "gltf", "fbx", "zip"].includes(format) ? format : "glb";
+    const link = document.createElement("a");
+    link.href = `${BACKEND_URL}/api/community/assets/${encodeURIComponent(publicId)}/download/${safeFormat}`;
+    link.rel = "noopener";
+    link.download = "";
+    link.style.display = "none";
+    document.body.append(link);
+    link.click();
+    link.remove();
+}
+
+let assetPreviewState = {
+    open: false,
+    renderer: null,
+    scene: null,
+    camera: null,
+    controls: null,
+    raf: null,
+    resizeHandler: null,
+    objectUrls: [],
+    object: null
+};
+
+function disposePreviewObject(root) {
+    if (!root) return;
+    const disposedMaterials = new Set();
+    const disposedGeometries = new Set();
+    const disposedTextures = new Set();
+    const disposeMaterial = (material) => {
+        if (!material || disposedMaterials.has(material)) return;
+        disposedMaterials.add(material);
+        for (const value of Object.values(material)) {
+            if (value && typeof value === "object" && value.isTexture && !disposedTextures.has(value)) {
+                disposedTextures.add(value);
+                value.dispose();
+            }
+        }
+        if (typeof material.dispose === "function") {
+            material.dispose();
+        }
+    };
+    root.traverse((child) => {
+        if (child.geometry && !disposedGeometries.has(child.geometry)) {
+            disposedGeometries.add(child.geometry);
+            child.geometry.dispose();
+        }
+        if (Array.isArray(child.material)) {
+            child.material.forEach(disposeMaterial);
+        } else if (child.material) {
+            disposeMaterial(child.material);
+        }
+    });
+}
+
+function closeAssetPreview() {
+    const state = assetPreviewState;
+    if (state.raf) {
+        cancelAnimationFrame(state.raf);
+    }
+    if (state.resizeHandler) {
+        window.removeEventListener("resize", state.resizeHandler);
+    }
+    if (state.controls && typeof state.controls.dispose === "function") {
+        state.controls.dispose();
+    }
+    disposePreviewObject(state.object);
+    if (state.scene) {
+        state.scene.clear();
+    }
+    if (state.renderer) {
+        state.renderer.dispose();
+    }
+    for (const url of state.objectUrls) {
+        try { URL.revokeObjectURL(url); } catch { /* ignore */ }
+    }
+    assetPreviewState = {
+        open: false,
+        renderer: null,
+        scene: null,
+        camera: null,
+        controls: null,
+        raf: null,
+        resizeHandler: null,
+        objectUrls: [],
+        object: null
+    };
+    const modal = document.getElementById("assetPreviewModal");
+    if (modal) {
+        modal.hidden = true;
+    }
+    const stateEl = document.getElementById("assetPreviewState");
+    if (stateEl) stateEl.textContent = "";
+}
+
+function previewBaseUrlForAsset(asset) {
+    if (asset && asset.previewBaseUrl) {
+        return resolveMediaUrl(asset.previewBaseUrl, BACKEND_URL);
+    }
+    const status = asset && asset.reviewStatus === "approved" && asset.moderationStatus === "active"
+        ? "approved"
+        : "pending";
+    return resolveMediaUrl(`/api/media/models/${status}/${asset.publicId}`, BACKEND_URL);
+}
+
+async function fetchPreviewFile(url) {
+    const response = await fetch(url, { credentials: "include" });
+    if (!response.ok) {
+        throw new Error(`Preview fetch failed (${response.status})`);
+    }
+    return response;
+}
+
+async function loadPreviewObject(asset, baseUrl) {
+    const sourceFormat = asset.sourceFormat === "glb" ? "glb" : "obj";
+    if (sourceFormat === "glb") {
+        const response = await fetchPreviewFile(`${baseUrl}/source.glb`);
+        const buffer = await response.arrayBuffer();
+        return new Promise((resolve, reject) => {
+            new GLTFLoader().parse(buffer, `${baseUrl}/`, resolve, reject);
+        });
+    }
+    const objResponse = await fetchPreviewFile(`${baseUrl}/model.obj`);
+    const objText = await objResponse.text();
+    let mtlText = "";
+    try {
+        const mtlResponse = await fetchPreviewFile(`${baseUrl}/model.mtl`);
+        mtlText = await mtlResponse.text();
+    } catch {
+        mtlText = "";
+    }
+    let materials = null;
+    if (mtlText) {
+        const textureMap = new Map();
+        const lines = mtlText.split(/\r?\n/);
+        for (const rawLine of lines) {
+            const line = rawLine.trim();
+            const match = /^(map_\w+|bump|disp|decal|refl|norm)\s+(.*)$/i.exec(line);
+            if (!match) continue;
+            const tokens = match[2].split(/\s+/).filter(Boolean);
+            const token = tokens[tokens.length - 1];
+            if (!token || /^(https?:|data:|blob:)/i.test(token) || token.includes("..") || token.startsWith("/")) {
+                continue;
+            }
+            const clean = token.replace(/^\.\//, "");
+            if (textureMap.has(token)) continue;
+            try {
+                const response = await fetchPreviewFile(`${baseUrl}/${clean}`);
+                const blob = await response.blob();
+                const url = URL.createObjectURL(blob);
+                assetPreviewState.objectUrls.push(url);
+                textureMap.set(token, url);
+            } catch {
+                // Missing texture is non-fatal for preview.
+            }
+        }
+        const rewritten = lines.map((rawLine) => {
+            const trimmed = rawLine.trim();
+            const match = /^(map_\w+|bump|disp|decal|refl|norm)(\s+)(.*)$/i.exec(trimmed);
+            if (!match) return rawLine;
+            const tokens = match[3].split(/\s+/).filter(Boolean);
+            const token = tokens[tokens.length - 1];
+            if (token && textureMap.has(token)) {
+                tokens[tokens.length - 1] = textureMap.get(token);
+                return `${match[1]} ${tokens.join(" ")}`;
+            }
+            return rawLine;
+        }).join("\n");
+        const creator = new MTLLoader().parse(rewritten, "");
+        creator.preload();
+        materials = creator;
+    }
+    const loader = new OBJLoader();
+    if (materials) {
+        loader.setMaterials(materials);
+    }
+    return loader.parse(objText);
+}
+
+async function openAssetPreview(asset) {
+    if (!asset || !asset.publicId) {
+        return;
+    }
+    const modal = document.getElementById("assetPreviewModal");
+    const wrap = document.getElementById("assetPreviewCanvasWrap");
+    const stateEl = document.getElementById("assetPreviewState");
+    const titleEl = document.getElementById("assetPreviewTitle");
+    if (!modal || !wrap) {
+        return;
+    }
+    closeAssetPreview();
+    const oldCanvas = document.getElementById("assetPreviewCanvas");
+    const canvas = oldCanvas ? oldCanvas.cloneNode(false) : document.createElement("canvas");
+    canvas.id = "assetPreviewCanvas";
+    if (oldCanvas && oldCanvas.parentElement) {
+        oldCanvas.replaceWith(canvas);
+    } else {
+        wrap.prepend(canvas);
+    }
+    if (titleEl) {
+        titleEl.textContent = `${asset.title || "—"} · ${t("communityPreview3d")}`;
+    }
+    if (stateEl) {
+        stateEl.textContent = t("previewLoading");
+        stateEl.hidden = false;
+    }
+    modal.hidden = false;
+    assetPreviewState.open = true;
+
+    const width = Math.max(280, wrap.clientWidth || 640);
+    const height = Math.max(240, wrap.clientHeight || 420);
+    let renderer;
+    try {
+        renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+    } catch {
+        if (stateEl) stateEl.textContent = t("previewUnavailable");
+        return;
+    }
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(width, height, false);
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(45, width / height, 0.01, 10000);
+    camera.position.set(2, 2, 3);
+    const controls = new OrbitControls(camera, canvas);
+    controls.enableDamping = true;
+    controls.dampingFactor = 0.08;
+    controls.autoRotate = true;
+    controls.autoRotateSpeed = 1.6;
+    scene.add(new THREE.AmbientLight(0xffffff, 1.6));
+    const keyLight = new THREE.DirectionalLight(0xffffff, 2.2);
+    keyLight.position.set(3, 6, 4);
+    scene.add(keyLight);
+    const fillLight = new THREE.DirectionalLight(0xffffff, 1.0);
+    fillLight.position.set(-4, 2, -3);
+    scene.add(fillLight);
+
+    assetPreviewState.renderer = renderer;
+    assetPreviewState.scene = scene;
+    assetPreviewState.camera = camera;
+    assetPreviewState.controls = controls;
+    assetPreviewState.resizeHandler = () => {
+        if (!assetPreviewState.open) return;
+        const w = Math.max(240, wrap.clientWidth || width);
+        const h = Math.max(200, wrap.clientHeight || height);
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h, false);
+    };
+    window.addEventListener("resize", assetPreviewState.resizeHandler);
+    const animate = () => {
+        if (!assetPreviewState.open) return;
+        assetPreviewState.raf = requestAnimationFrame(animate);
+        controls.update();
+        renderer.render(scene, camera);
+    };
+    animate();
+
+    const baseUrl = previewBaseUrlForAsset(asset);
+    if (!baseUrl) {
+        if (stateEl) stateEl.textContent = t("previewUnavailable");
+        return;
+    }
+    try {
+        const object = await loadPreviewObject(asset, baseUrl);
+        if (!assetPreviewState.open) {
+            disposePreviewObject(object);
+            return;
+        }
+        scene.add(object);
+        assetPreviewState.object = object;
+        const box = new THREE.Box3().setFromObject(object);
+        const center = new THREE.Vector3();
+        const size = new THREE.Vector3();
+        box.getCenter(center);
+        box.getSize(size);
+        const radius = Math.max(size.x, size.y, size.z, 0.25) * 0.5;
+        const distance = Math.max(radius * 3.2, 0.8);
+        camera.position.set(center.x + distance * 0.8, center.y + distance * 0.65, center.z + distance);
+        camera.near = Math.max(0.001, distance / 100);
+        camera.far = Math.max(100, distance * 100);
+        camera.updateProjectionMatrix();
+        controls.target.copy(center);
+        controls.update();
+        if (stateEl) stateEl.hidden = true;
+    } catch {
+        if (stateEl) {
+            stateEl.textContent = t("previewLoadFailed");
+            stateEl.hidden = false;
+        }
+    }
+}
+
+function openCommunityAssetPreview(publicId) {
+    const asset = findPublishedAsset(publicId);
+    if (!asset) {
+        return;
+    }
+    openAssetPreview(asset);
+}
+
 function updateAssetModalTexts() {
     const isEdit = assetModalState.mode === "edit";
+    const isUpload = assetModalState.type === "uploaded_model";
     const titleEl = document.getElementById("assetModalTitle");
     const submitEl = document.getElementById("assetSubmit");
     if (titleEl) {
-        titleEl.textContent = t(isEdit ? "assetModalTitleEdit" : "assetModalTitleCreate");
+        titleEl.textContent = t(
+            isEdit
+                ? "assetModalTitleEdit"
+                : (isUpload ? "assetModalTitleUpload" : "assetModalTitleCreate")
+        );
     }
-    if (submitEl) {
-        submitEl.textContent = t(isEdit ? "assetSaveEdit" : "assetSave");
+    if (submitEl && !submitEl.dataset.busy) {
+        submitEl.textContent = t(
+            isEdit
+                ? "assetSaveEdit"
+                : (isUpload ? "assetUploadSubmit" : "assetSave")
+        );
+    }
+    const toggle = document.getElementById("assetModeToggle");
+    if (toggle) {
+        toggle.hidden = isEdit;
+    }
+    const notice = document.getElementById("assetUploadNotice");
+    if (notice) {
+        notice.hidden = !(isUpload && !isEdit);
     }
 }
 
 function setAssetFormError(message) {
     const el = document.getElementById("assetFormError");
-    if (!el) {
+    const list = document.getElementById("assetFormErrors");
+    if (el) {
+        el.textContent = message || "";
+        el.hidden = !message;
+    }
+    if (list) {
+        list.replaceChildren();
+        list.hidden = true;
+    }
+}
+
+function setAssetFormErrors(errors) {
+    const list = document.getElementById("assetFormErrors");
+    if (!list) {
         return;
     }
-    el.textContent = message || "";
-    el.hidden = !message;
+    list.replaceChildren();
+    const entries = Array.isArray(errors) ? errors.filter(Boolean) : [];
+    if (!entries.length) {
+        list.hidden = true;
+        return;
+    }
+    for (const entry of entries) {
+        const item = document.createElement("li");
+        item.textContent = typeof entry === "string"
+            ? entry
+            : (entry && entry.message) || String(entry);
+        list.append(item);
+    }
+    list.hidden = false;
+}
+
+function setAssetModalMode(mode) {
+    const next = mode === "uploaded_model" ? "uploaded_model" : "roblox_preset";
+    assetModalState.type = next;
+    const isEdit = assetModalState.mode === "edit";
+    const editingUploaded = isEdit && assetModalState.editSourceType === "uploaded_model";
+    const presetOnly = document.getElementById("assetPresetOnly");
+    const uploadOnly = document.getElementById("assetUploadOnly");
+    if (presetOnly) presetOnly.hidden = next !== "roblox_preset" || editingUploaded;
+    if (uploadOnly) uploadOnly.hidden = next !== "uploaded_model" || isEdit;
+    document.querySelectorAll("[data-asset-mode]").forEach((btn) => {
+        const active = btn.dataset.assetMode === next;
+        btn.classList.toggle("is-active", active);
+        btn.setAttribute("aria-selected", String(active));
+    });
+    updateAssetModalTexts();
 }
 
 function openAssetModal({ mode = "create", asset = {} } = {}) {
@@ -6796,9 +7682,13 @@ function openAssetModal({ mode = "create", asset = {} } = {}) {
     if (!modal) {
         return;
     }
+    const isEdit = mode === "edit";
+    const sourceType = asset.sourceType === "uploaded_model" ? "uploaded_model" : "roblox_preset";
     assetModalState = {
-        mode: mode === "edit" ? "edit" : "create",
-        publicId: mode === "edit" ? (asset.publicId || null) : null
+        mode: isEdit ? "edit" : "create",
+        publicId: isEdit ? (asset.publicId || null) : null,
+        type: isEdit ? sourceType : "roblox_preset",
+        editSourceType: sourceType
     };
     const preset = asset.preset && typeof asset.preset === "object"
         ? asset.preset
@@ -6818,13 +7708,19 @@ function openAssetModal({ mode = "create", asset = {} } = {}) {
     setValue("assetRobloxUsername", asset.robloxUsername || "");
     setValue("assetThumbnailUrl", asset.thumbnailUrl || "");
     setValue("assetVisibility", asset.visibility === "unlisted" ? "unlisted" : "public");
+    setValue("assetCategory", ["avatar", "accessory", "rig", "clothing", "other"].includes(asset.category) ? asset.category : "avatar");
+    setValue("assetLicense", asset.license || "personal_use");
     setValue("assetPresetFormat", ["glb", "obj", "gltf", "fbx"].includes(preset.format) ? preset.format : "glb");
     setValue("assetPresetSubdivision", ["0", "1", "2", "3", "4"].includes(String(preset.subdivision)) ? String(preset.subdivision) : "0");
     setValue("assetPresetRigVersion", preset.rigVersion === "standard" ? "standard" : "classic");
     setChecked("assetPresetBendAll", preset.bendAll);
     setChecked("assetPresetAutoRig", preset.autoRig);
+    const modelFile = document.getElementById("assetModelFile");
+    if (modelFile) modelFile.value = "";
+    const thumbFile = document.getElementById("assetThumbnailFile");
+    if (thumbFile) thumbFile.value = "";
     setAssetFormError("");
-    updateAssetModalTexts();
+    setAssetModalMode(assetModalState.type);
     modal.hidden = false;
     const focusTarget = document.getElementById("assetTitle");
     if (focusTarget) {
@@ -6866,6 +7762,8 @@ function openCommunityPublish() {
             robloxUsername: "",
             thumbnailUrl: null,
             visibility: "public",
+            category: "avatar",
+            license: "personal_use",
             preset: presetFromPrefs(typeof getCurrentPrefsSnapshot === "function" ? getCurrentPrefsSnapshot() : {})
         }
     });
@@ -6942,25 +7840,30 @@ async function deleteAccountAsset(publicId) {
         showToast("success", data.message || t("assetDeletedToast"));
         communityState.loaded = false;
         accountState.assetsLoaded = false;
+        adminState.reviewQueue.loaded = false;
         if (accountState.username && accountState.activeTab === "published-assets") {
             await loadAccountAssets();
         }
         if (communityState.loaded === false && document.getElementById("view-community") && !document.getElementById("view-community").hidden) {
             loadCommunityAssets();
         }
+        if (adminState.routeActive && adminState.tab === "review-queue") {
+            loadAdminReviewQueue();
+        }
     } catch {
         showToast("error", t("authOffline"));
     }
 }
 
-async function handleAssetFormSubmit(form) {
+async function handleModelUploadSubmit(form) {
     const title = (document.getElementById("assetTitle")?.value || "").trim();
     const description = (document.getElementById("assetDescription")?.value || "").trim();
     const tagsRaw = document.getElementById("assetTags")?.value || "";
-    const robloxUserId = (document.getElementById("assetRobloxUserId")?.value || "").trim();
-    const robloxUsername = (document.getElementById("assetRobloxUsername")?.value || "").trim();
-    const thumbnailRaw = (document.getElementById("assetThumbnailUrl")?.value || "").trim();
     const visibility = document.getElementById("assetVisibility")?.value || "public";
+    const category = document.getElementById("assetCategory")?.value || "avatar";
+    const license = document.getElementById("assetLicense")?.value || "personal_use";
+    const modelFile = document.getElementById("assetModelFile")?.files?.[0] || null;
+    const thumbFile = document.getElementById("assetThumbnailFile")?.files?.[0] || null;
     const tags = parseTagInput(tagsRaw);
 
     if (title.length < 1 || title.length > 64) {
@@ -6971,7 +7874,111 @@ async function handleAssetFormSubmit(form) {
         setAssetFormError(t("assetInvalidDescription"));
         return;
     }
-    if (!/^[1-9]\d{0,19}$/.test(robloxUserId)) {
+    if (tags.length > 5 || tags.some((tag) => !/^[a-z0-9-]{1,20}$/.test(tag))) {
+        setAssetFormError(t("assetInvalidTags"));
+        return;
+    }
+    const fileError = validateModelUploadFile(modelFile);
+    if (fileError) {
+        setAssetFormError(t(fileError));
+        return;
+    }
+    if (thumbFile) {
+        const thumbError = validateAvatarUploadFile(thumbFile);
+        if (thumbError) {
+            setAssetFormError(t(thumbError === "avatarFileTooLarge" ? "assetThumbnailTooLarge" : "avatarFileType"));
+            return;
+        }
+    }
+    const formData = new FormData();
+    formData.append("title", title);
+    formData.append("description", description);
+    formData.append("tags", JSON.stringify(tags));
+    formData.append("visibility", visibility);
+    formData.append("category", category);
+    formData.append("license", license);
+    formData.append("file", modelFile, modelFile.name);
+    if (thumbFile) {
+        formData.append("thumbnail", thumbFile, thumbFile.name);
+    }
+    setAssetFormError("");
+    const submitBtn = document.getElementById("assetSubmit");
+    if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.dataset.busy = "1";
+        submitBtn.textContent = t("assetUploading");
+    }
+    try {
+        const response = await authApiFetchForm("/api/account/assets/upload", formData);
+        const data = await readJsonSafe(response);
+        if (!response.ok || !data || !data.success) {
+            if (response.status === 401) {
+                closeAssetModal();
+                showToast("info", t("assetSignInRequired"));
+                openAuthModal("login");
+                return;
+            }
+            setAssetFormError((data && data.message) || t("assetErrorGeneric"));
+            if (data && Array.isArray(data.errors)) {
+                setAssetFormErrors(data.errors.map((entry) => entry.message || entry.code || String(entry)));
+            }
+            return;
+        }
+        closeAssetModal();
+        showToast("success", data.message || t("assetUploadSubmittedToast"));
+        communityState.loaded = false;
+        accountState.assetsLoaded = false;
+        adminState.reviewQueue.loaded = false;
+        if (accountState.username) {
+            if (accountState.activeTab === "published-assets") {
+                await loadAccountAssets();
+            } else {
+                renderAccountPanel();
+            }
+        }
+        if (document.getElementById("view-community") && !document.getElementById("view-community").hidden) {
+            loadCommunityAssets();
+        }
+        if (adminState.routeActive && adminState.tab === "review-queue") {
+            loadAdminReviewQueue();
+        }
+    } catch {
+        setAssetFormError(t("authOffline"));
+    } finally {
+        if (submitBtn && submitBtn.isConnected) {
+            submitBtn.disabled = false;
+            delete submitBtn.dataset.busy;
+            updateAssetModalTexts();
+        }
+    }
+}
+
+async function handleAssetFormSubmit(form) {
+    if (assetModalState.mode === "create" && assetModalState.type === "uploaded_model") {
+        return handleModelUploadSubmit(form);
+    }
+    const title = (document.getElementById("assetTitle")?.value || "").trim();
+    const description = (document.getElementById("assetDescription")?.value || "").trim();
+    const tagsRaw = document.getElementById("assetTags")?.value || "";
+    const robloxUserId = (document.getElementById("assetRobloxUserId")?.value || "").trim();
+    const robloxUsername = (document.getElementById("assetRobloxUsername")?.value || "").trim();
+    const thumbnailRaw = (document.getElementById("assetThumbnailUrl")?.value || "").trim();
+    const visibility = document.getElementById("assetVisibility")?.value || "public";
+    const category = document.getElementById("assetCategory")?.value || "avatar";
+    const license = document.getElementById("assetLicense")?.value || "personal_use";
+    const tags = parseTagInput(tagsRaw);
+    const isEdit = assetModalState.mode === "edit" && assetModalState.publicId;
+    const editingUploaded = isEdit && assetModalState.editSourceType === "uploaded_model";
+
+    if (title.length < 1 || title.length > 64) {
+        setAssetFormError(t("assetInvalidTitle"));
+        return;
+    }
+    if (description.length > 280) {
+        setAssetFormError(t("assetInvalidDescription"));
+        return;
+    }
+    if (!editingUploaded && !/^[1-9]\d{0,19}$/.test(robloxUserId)) {
         setAssetFormError(t("assetInvalidRobloxId"));
         return;
     }
@@ -6983,20 +7990,24 @@ async function handleAssetFormSubmit(form) {
         title,
         description,
         tags,
-        robloxUserId,
-        robloxUsername,
-        thumbnailUrl: thumbnailRaw || null,
         visibility,
-        preset: readAssetModalPreset()
+        category,
+        license
     };
+    if (!editingUploaded) {
+        payload.robloxUserId = robloxUserId;
+        payload.robloxUsername = robloxUsername;
+        payload.thumbnailUrl = thumbnailRaw || null;
+        payload.preset = readAssetModalPreset();
+    }
     setAssetFormError("");
     const submitBtn = document.getElementById("assetSubmit");
     if (submitBtn) {
         submitBtn.disabled = true;
+        submitBtn.dataset.busy = "1";
         submitBtn.textContent = t("assetSaving");
     }
     try {
-        const isEdit = assetModalState.mode === "edit" && assetModalState.publicId;
         const pathName = isEdit
             ? `/api/account/assets/${encodeURIComponent(assetModalState.publicId)}`
             : "/api/account/assets";
@@ -7019,6 +8030,7 @@ async function handleAssetFormSubmit(form) {
         showToast("success", data.message || t(isEdit ? "assetUpdatedToast" : "assetPublishedToast"));
         communityState.loaded = false;
         accountState.assetsLoaded = false;
+        adminState.reviewQueue.loaded = false;
         if (accountState.username) {
             if (accountState.activeTab === "published-assets") {
                 await loadAccountAssets();
@@ -7033,11 +8045,15 @@ async function handleAssetFormSubmit(form) {
             adminState.assets.loaded = false;
             loadAdminAssets();
         }
+        if (adminState.routeActive && adminState.tab === "review-queue") {
+            loadAdminReviewQueue();
+        }
     } catch {
         setAssetFormError(t("authOffline"));
     } finally {
         if (submitBtn && submitBtn.isConnected) {
             submitBtn.disabled = false;
+            delete submitBtn.dataset.busy;
             updateAssetModalTexts();
         }
     }
@@ -7102,6 +8118,23 @@ function initAssetsUI() {
             openCommunityAssetInLookup(lookupEl.dataset.communityLookup);
             return;
         }
+        const previewEl = event.target.closest("[data-community-preview]");
+        if (previewEl) {
+            event.preventDefault();
+            openCommunityAssetPreview(previewEl.dataset.communityPreview);
+            return;
+        }
+        const downloadEl = event.target.closest("[data-community-download]");
+        if (downloadEl) {
+            event.preventDefault();
+            const card = downloadEl.closest("[data-community-card]");
+            const select = card?.querySelector("[data-community-download-format]");
+            downloadCommunityAsset(
+                downloadEl.dataset.communityDownload,
+                select?.value || "glb"
+            );
+            return;
+        }
         const authorEl = event.target.closest("[data-community-author]");
         if (authorEl) {
             event.preventDefault();
@@ -7109,6 +8142,13 @@ function initAssetsUI() {
         }
     });
     publishPresetBtn?.addEventListener("click", openPublishPresetModal);
+    document.getElementById("assetModeToggle")?.addEventListener("click", (event) => {
+        const btn = event.target.closest("[data-asset-mode]");
+        if (!btn) {
+            return;
+        }
+        setAssetModalMode(btn.dataset.assetMode);
+    });
     assetForm?.addEventListener("submit", (event) => {
         event.preventDefault();
         handleAssetFormSubmit(assetForm);
@@ -7120,9 +8160,19 @@ function initAssetsUI() {
             closeAssetModal();
         }
     });
+    const previewModal = document.getElementById("assetPreviewModal");
+    document.getElementById("assetPreviewClose")?.addEventListener("click", closeAssetPreview);
+    previewModal?.addEventListener("click", (event) => {
+        if (event.target === previewModal) {
+            closeAssetPreview();
+        }
+    });
     document.addEventListener("keydown", (event) => {
         if (event.key === "Escape" && assetModal && !assetModal.hidden) {
             closeAssetModal();
+        }
+        if (event.key === "Escape" && previewModal && !previewModal.hidden) {
+            closeAssetPreview();
         }
     });
 }
@@ -7239,6 +8289,94 @@ async function loadAdminAssets() {
     }
 }
 
+async function loadAdminReviewQueue(options = {}) {
+    const state = adminState.reviewQueue;
+    const silent = Boolean(options.silent);
+    if (!silent) {
+        state.loading = true;
+        state.error = null;
+        renderAccountPanel();
+    }
+    try {
+        const params = new URLSearchParams({ page: "1", limit: "50", status: state.status || "pending_review" });
+        if (state.q) params.set("q", state.q);
+        const response = await authApiFetch(`/api/admin/review-queue?${params.toString()}`);
+        const data = await readJsonSafe(response);
+        if (!response.ok || !data || !data.success) {
+            if (!silent) {
+                state.items = [];
+                state.error = (data && data.message) || t("adminReviewUnavailable");
+            }
+        } else {
+            state.items = Array.isArray(data.assets) ? data.assets : [];
+            state.total = Number(data.total) || state.items.length;
+            state.pendingCount = Number(data.pendingCount) || 0;
+            state.error = null;
+        }
+    } catch {
+        if (!silent) {
+            state.items = [];
+            state.error = t("authOffline");
+        }
+    } finally {
+        state.loading = false;
+        state.loaded = true;
+        renderAccountPanel();
+    }
+}
+
+async function adminApproveReview(publicId) {
+    if (!publicId) return;
+    const note = (document.getElementById(`adminReviewNote_${publicId}`)?.value || "").trim();
+    const payload = {};
+    if (note) payload.reviewNote = note;
+    try {
+        const response = await authApiFetch(
+            `/api/admin/review-queue/${encodeURIComponent(publicId)}/approve`,
+            { method: "POST", body: JSON.stringify(payload) }
+        );
+        const data = await readJsonSafe(response);
+        if (!response.ok || !data || !data.success) {
+            showToast("error", (data && data.message) || t("adminActionFailed"));
+            return;
+        }
+        showToast("success", data.message || t("adminReviewApprovedToast"));
+        communityState.loaded = false;
+        accountState.assetsLoaded = false;
+        adminState.assets.loaded = false;
+        await loadAdminReviewQueue();
+    } catch {
+        showToast("error", t("authOffline"));
+    }
+}
+
+async function adminRejectReview(publicId) {
+    if (!publicId) return;
+    const reason = (document.getElementById(`adminReviewRejectReason_${publicId}`)?.value || "").trim();
+    if (!reason) {
+        showToast("error", t("adminReviewReasonRequired"));
+        return;
+    }
+    try {
+        const response = await authApiFetch(
+            `/api/admin/review-queue/${encodeURIComponent(publicId)}/reject`,
+            { method: "POST", body: JSON.stringify({ reason }) }
+        );
+        const data = await readJsonSafe(response);
+        if (!response.ok || !data || !data.success) {
+            showToast("error", (data && data.message) || t("adminActionFailed"));
+            return;
+        }
+        showToast("success", data.message || t("adminReviewRejectedToast"));
+        communityState.loaded = false;
+        accountState.assetsLoaded = false;
+        adminState.assets.loaded = false;
+        await loadAdminReviewQueue();
+    } catch {
+        showToast("error", t("authOffline"));
+    }
+}
+
 async function adminModerateAsset(publicId, nextStatus) {
     if (!publicId) {
         return;
@@ -7262,7 +8400,12 @@ async function adminModerateAsset(publicId, nextStatus) {
         showToast("success", data.message || t("adminAssetModeratedToast"));
         communityState.loaded = false;
         accountState.assetsLoaded = false;
-        await loadAdminAssets();
+        adminState.reviewQueue.loaded = false;
+        if (adminState.tab === "review-queue") {
+            await loadAdminReviewQueue();
+        } else {
+            await loadAdminAssets();
+        }
     } catch {
         showToast("error", t("authOffline"));
     }
@@ -7293,7 +8436,7 @@ async function loadAdminHealth() {
 }
 
 async function setAdminTab(tab) {
-    if (!["users", "api-keys", "assets", "audit-logs", "health"].includes(tab)) {
+    if (!["users", "api-keys", "review-queue", "assets", "audit-logs", "health"].includes(tab)) {
         return;
     }
     adminState.tab = tab;
@@ -7302,6 +8445,8 @@ async function setAdminTab(tab) {
         await loadAdminUsers();
     } else if (tab === "api-keys") {
         await loadAdminApiKeys();
+    } else if (tab === "review-queue") {
+        await loadAdminReviewQueue();
     } else if (tab === "assets") {
         await loadAdminAssets();
     } else if (tab === "audit-logs") {
@@ -7390,12 +8535,17 @@ async function handleAdminRoute() {
         await loadAdminUsers();
     } else if (adminState.tab === "api-keys") {
         await loadAdminApiKeys();
+    } else if (adminState.tab === "review-queue") {
+        await loadAdminReviewQueue();
     } else if (adminState.tab === "assets") {
         await loadAdminAssets();
     } else if (adminState.tab === "audit-logs") {
         await loadAdminAuditLogs();
     } else {
         await loadAdminHealth();
+    }
+    if (adminState.tab !== "review-queue" && !adminState.reviewQueue.loading) {
+        await loadAdminReviewQueue({ silent: true });
     }
     return true;
 }
@@ -7568,6 +8718,21 @@ function initAuthAndAccount() {
             return;
         }
 
+        const avatarActionEl = event.target.closest("[data-account-action]");
+        if (avatarActionEl) {
+            const action = avatarActionEl.dataset.accountAction;
+            if (action === "upload-avatar") {
+                event.preventDefault();
+                document.getElementById("accountAvatarInput")?.click();
+                return;
+            }
+            if (action === "remove-avatar") {
+                event.preventDefault();
+                removeAccountAvatar();
+                return;
+            }
+        }
+
         const assetEditEl = event.target.closest("[data-asset-edit]");
         if (assetEditEl) {
             event.preventDefault();
@@ -7608,6 +8773,17 @@ function initAuthAndAccount() {
                 loadAdminHealth();
             } else if (action === "refresh-assets") {
                 loadAdminAssets();
+            } else if (action === "refresh-review") {
+                loadAdminReviewQueue();
+            } else if (action === "approve-review") {
+                adminApproveReview(adminActionEl.dataset.assetPublicId);
+            } else if (action === "reject-review") {
+                adminRejectReview(adminActionEl.dataset.assetPublicId);
+            } else if (action === "preview-review") {
+                const asset = findPublishedAsset(adminActionEl.dataset.assetPublicId);
+                if (asset) {
+                    openAssetPreview(asset);
+                }
             } else if (action === "moderate-asset") {
                 adminModerateAsset(
                     adminActionEl.dataset.assetPublicId,
@@ -7699,12 +8875,25 @@ function initAuthAndAccount() {
             adminState.assets.q = (document.getElementById("adminAssetSearch")?.value || "").trim();
             adminState.assets.status = document.getElementById("adminAssetStatusFilter")?.value || "";
             loadAdminAssets();
+        } else if (form.id === "adminReviewFilters") {
+            event.preventDefault();
+            adminState.reviewQueue.q = (document.getElementById("adminReviewSearch")?.value || "").trim();
+            adminState.reviewQueue.status = document.getElementById("adminReviewStatusFilter")?.value || "pending_review";
+            loadAdminReviewQueue();
         }
     });
 
     accountPanelEl?.addEventListener("change", (event) => {
         const target = event.target;
         if (!target || !target.id) {
+            return;
+        }
+        if (target.id === "accountAvatarInput") {
+            const file = target.files && target.files[0];
+            target.value = "";
+            if (file) {
+                handleAvatarUpload(file);
+            }
             return;
         }
         if (
@@ -7726,6 +8915,10 @@ function initAuthAndAccount() {
             adminState.assets.q = (document.getElementById("adminAssetSearch")?.value || "").trim();
             adminState.assets.status = target.value || "";
             loadAdminAssets();
+        } else if (target.id === "adminReviewStatusFilter") {
+            adminState.reviewQueue.q = (document.getElementById("adminReviewSearch")?.value || "").trim();
+            adminState.reviewQueue.status = target.value || "pending_review";
+            loadAdminReviewQueue();
         }
     });
 
@@ -7758,6 +8951,7 @@ function initAuthAndAccount() {
     }
 }
 
+initImageFallbackHandling();
 initAuthAndAccount();
 initAssetsUI();
 
