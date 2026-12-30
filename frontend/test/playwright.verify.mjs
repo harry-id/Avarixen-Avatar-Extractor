@@ -3934,9 +3934,14 @@ test.describe("v1.4.0-beta.2 account security and sync", () => {
         });
         page.on("pageerror", (err) => consoleErrors.push(err.message));
         page.on("response", (res) => {
-            if (res.url().startsWith(BASE) && res.status() >= 400) {
-                failedResponses.push({ url: res.url(), status: res.status() });
+            if (!res.url().startsWith(BASE) || res.status() < 400) {
+                return;
             }
+            // The wrong-current-password step intentionally triggers a 401.
+            if (res.status() === 401 && res.url().endsWith("/api/account/password")) {
+                return;
+            }
+            failedResponses.push({ url: res.url(), status: res.status() });
         });
 
         const mocks = installAuthMocks(page, {
