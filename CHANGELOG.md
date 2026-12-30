@@ -2,6 +2,22 @@
 
 All notable changes to Avarixen Avatar Extractor are documented here.
 
+## [1.4.0-beta.7] - 2026-12-31
+
+### Added
+- **Roles & limits:** migration `006_roles_site_controls.sql` expands `users.role` to `user`/`trusted`/`admin`; central `backend/roles.js` `ROLE_LIMITS` map drives per-role multi-download limits (`8`/`24`/`24`), upload/review, storage quota, API key count/rate limits, published asset caps, and account rate-limit scaling. `GET /api/auth/me` now exposes safe role `limits`.
+- **Trusted role:** `trusted` bypasses manual upload review only (valid uploads move straight to `approved/` with `asset_auto_approved_trusted` audit) while all automated validation, quota, and SHA-256 checks still run; trusted accounts receive `403` on `/api/admin/*` and on other users' pending media.
+- **Site controls:** `site_settings` table and cached `backend/site-settings.js` service (10s TTL, immediate invalidation) with `registrations_paused`, `api_keys_frozen`, `uploads_paused`, `queues_paused`, `maintenance_mode`, and `announcement`. Public `GET /api/site/status`; admin `GET/PATCH /api/admin/site-controls`, `POST /api/admin/site-controls/prune`, `POST /api/admin/site-controls/flush-cache`. Enforcement covers password/Discord signup pause, `aae_live_` API-key freeze, upload pause, maintenance-mode mutation blocking for non-admins, and persisted/exposed queue pause state.
+- **Storage prune extension:** `storage-prune.js` now purges revoked API keys older than 7 days, expired sessions, and expired challenges, returns `{ rejectedUploadsDeleted, revokedApiKeysPurged, expiredSessionsPurged, expiredChallengesPurged }`, and never deletes `audit_logs`.
+- **Dynamic Admin Inspector & asset power tools:** scoped `?user=` filters on admin API keys/assets/audit logs; `GET/PATCH/DELETE /api/admin/users/:usernameOrId` and `POST /api/admin/users/:usernameOrId/revoke-sessions` with self/last-admin guards and typed username confirmation; extended `PATCH /api/admin/assets/:publicId` metadata edits; `POST /api/admin/assets/:publicId/transfer`; `DELETE /api/admin/assets/:publicId` with disk cleanup; `POST /api/admin/assets/bulk` (max 25, per-item results); all audited.
+- **Frontend:** global announcement banner and maintenance/paused notices, Trusted badge/role labels, role limits summary, dynamic Admin card (global tabs incl. Site Controls on own profile and `/admin`; scoped User Inspector on other users), admin asset checkboxes/bulk bar/inline edit/transfer/delete, Site Controls UI with disk usage/prune/cache flush, EN/ID strings, responsive 360–390px styling, and theme-safe styles.
+
+### Changed
+- Bumped active version strings to `1.4.0-beta.7`; documented roles, site controls, User Inspector, asset power tools, and prune behavior in `docs/API.md`.
+
+### Tests
+- Added `backend/test/batch2-roles-controls.test.js` covering `ROLE_LIMITS`, trusted auto-approve/validation/admin denial, all site-control enforcement paths, prune counts, User Inspector guards/scoped filters/hard delete cleanup, and asset edit/transfer/delete/bulk flows; updated `db-migrate.test.js` for migration `006`.
+
 ## [1.4.0-beta.1] - 2026-12-27
 
 ### Added

@@ -81,7 +81,7 @@ Service info.
 
 **200**
 ```json
-{ "status": "online", "name": "Avarixen Avatar Extractor", "version": "1.4.0-beta.6" }
+{ "status": "online", "name": "Avarixen Avatar Extractor", "version": "1.4.0-beta.7" }
 ```
 
 ---
@@ -91,7 +91,7 @@ Lightweight health probe.
 
 **200**
 ```json
-{ "status": "online", "version": "1.4.0-beta.6" }
+{ "status": "online", "version": "1.4.0-beta.7" }
 ```
 
 ---
@@ -202,7 +202,8 @@ Public community reads strictly require `visibility = 'public' AND moderation_st
 | `GET` | `/api/community/assets/:publicId/download/:format` | Guest/owner/admin | Approved uploaded model download. `format=zip` streams `model.obj`/`model.mtl`/`textures/*` for OBJ sources; `glb`/`gltf`/`fbx` run on-demand through the OBJ conversion worker pool and cache under `downloads/` (cleaned periodically, not stored permanently). `source_format='glb'` serves `source.glb` directly for `glb` and returns `501` for other formats (full GLB re-conversion is deferred to v1.5.0). |
 | `GET` | `/api/media/avatars/:userPublicId/:filename` | Guest | Strict regex (`^[A-Za-z0-9_-]{8,24}$` + `^[a-f0-9]{16}\.webp$`), `Cache-Control: public, max-age=86400, immutable`, `X-Content-Type-Options: nosniff`, `Cross-Origin-Resource-Policy: cross-origin`. |
 | `GET` | `/api/media/models/approved/:assetPublicId/*` | Guest/owner/admin | Allowlisted relative paths (`model.obj`, `model.mtl`, `source.glb`, `thumb.webp`, `textures/<safe>`); only when approved+active, visibility public or owner/admin. `Cache-Control: public, max-age=3600`. |
-| `GET` | `/api/media/models/pending/:assetPublicId/*` | Session owner/admin | Private preview files; `401` for guests, `403` for other users, `Cache-Control: private, no-store`. |
+| `GET` | `/api/media/models/pending/:assetPublicId/*` | Session owner/admin | Private preview files; `401` for guests, `403` for other users (including `trusted`), `Cache-Control: private, no-store`. |
+| `GET` | `/api/site/status` | Guest | Public cached site controls snapshot: `registrationsPaused`, `apiKeysFrozen`, `uploadsPaused`, `queuesPaused`, `maintenanceMode`, and `announcement` (`enabled`, `level`, `message`). |
 
 Admin moderation routes (session + `role === 'admin'` + Origin CSRF + JSON):
 | Method | Path | Description |
@@ -210,10 +211,13 @@ Admin moderation routes (session + `role === 'admin'` + Origin CSRF + JSON):
 | `GET` | `/api/admin/review-queue` | Paginated (`?status=pending_review\|approved\|rejected\|hidden\|all&q=&page=&limit=`, default `pending_review`) queue with author username/avatar/email, validation stats, duplicate SHA-256 warnings, thumbnail/preview URLs, and `pendingCount`. |
 | `POST` | `/api/admin/review-queue/:publicId/approve` | Move `pending/<id>` → `approved/<id>` (EXDEV copy+unlink fallback), set `review_status='approved'`, `moderation_status='active'`, reviewer/timestamp/optional note; audit `admin_asset_approved`. |
 | `POST` | `/api/admin/review-queue/:publicId/reject` | Require `reason` (1–280 chars); set `review_status='rejected'`, `review_note`, reviewer/timestamp; audit `admin_asset_rejected`. Files remain private until pruned. |
-| `GET` | `/api/admin/assets` | Paginated global moderation list (`?q=&status=active\|hidden&page=&limit=`). |
-| `PATCH` | `/api/admin/assets/:publicId` | Hide or restore an asset (`moderationStatus`, optional `moderationReason` 0–200 chars). Audit `admin_asset_moderated`. |
+| `GET` | `/api/admin/assets` | Paginated global moderation list (`?q=&status=active\|hidden&user=&page=&limit=`). |
+| `PATCH` | `/api/admin/assets/:publicId` | Hide/restore (`moderationStatus`, optional `moderationReason` 0–200 chars) and/or edit metadata (`title`, `description`, `tags`, `category`, `license`, `visibility`). Audit `admin_asset_moderated` / `admin_asset_updated`. |
+| `POST` | `/api/admin/assets/:publicId/transfer` | Transfer ownership to `targetUsername` (active target, not same owner). Audit `admin_asset_transferred`. |
+| `DELETE` | `/api/admin/assets/:publicId` | Permanently delete an asset row and its stored model/download files. Audit `admin_asset_deleted`. |
+| `POST` | `/api/admin/assets/bulk` | Bulk `approve`, `reject`, `hide`, `restore`, or `delete` up to 25 `publicIds` with optional `reason`; returns `{ succeeded, failed }` per-item results. |
 
-`npm run storage:prune` (and a daily unref'd timer in `server.js`) runs `pruneRejectedUploads()`, deleting rejected folders older than `REJECTED_UPLOAD_TTL_DAYS` and never touching approved assets.
+`npm run storage:prune` (and a daily unref'd timer in `server.js`) runs `pruneRejectedUploads()`, deleting rejected folders older than `REJECTED_UPLOAD_TTL_DAYS`, purging revoked API keys older than 7 days, expired sessions, and expired auth challenges, and never touching approved assets or `audit_logs`. It returns `{ rejectedUploadsDeleted, revokedApiKeysPurged, expiredSessionsPurged, expiredChallengesPurged }`.
 
 ### Example — profile and preferences
 ```bash
@@ -241,6 +245,10 @@ API keys are optional programmatic credentials for `/api/roblox/*` (user lookup,
 
 Raw keys are `aae_live_` + 32 random bytes base64url. Only the short `key_prefix` (e.g. `aae_live_9f2a`) and SHA-256 `key_hash` are stored (`backend/migrations/002_api_keys.sql`). A presented key must be unrevoked, unexpired, owned by an `active` user, and carry the `roblox:read` scope; otherwise the request returns `401`. Valid keys bypass `BLOCK_CF_WORKERS` but never `BLOCKED_IPS`. Usage counters (`request_count`, `last_used_at`) are updated best-effort so database hiccups never stall requests.
 
+Roles: `user`, `trusted`, and `admin`. Central limits live in `backend/roles.js` (`ROLE_LIMITS`); `GET /api/auth/me` exposes safe per-role `limits`. `trusted` bypasses manual upload review only — all automated validation, quota, and SHA-256 checks still run — and receives `403` on `/api/admin/*` and on other users' pending media. `admin` and `trusted` accounts receive higher API-key/account rate limits, storage quota, pending upload, API key, and published asset limits.
+
+Global site controls are stored in `site_settings` (`backend/migrations/006_roles_site_controls.sql`) and cached for 10 seconds with immediate invalidation on write. `registrations_paused` blocks password registration and new Discord account creation (`503`) while existing logins keep working; `api_keys_frozen` returns `503` `code: "api_keys_frozen"` for `aae_live_...` keys without affecting sessions; `uploads_paused` returns `503` on upload routes; `maintenance_mode` blocks non-admin mutations (`503`, except login/logout/health/site-status) while reads and admin actions remain available; `queues_paused` is persisted and exposed for workers/UI.
+
 Promote an existing account to admin from the CLI (no default admin accounts or passwords):
 ```bash
 cd backend && npm run admin:promote -- <username>
@@ -251,17 +259,26 @@ Guests receive `401`; authenticated non-admins receive `403` (`code: "admin_forb
 
 | Method | Path | Description |
 |---|---|---|
-| `GET` | `/api/admin/users` | Paginated search (`?q=&role=&status=&page=&limit=`). Returns safe user fields plus active key/session counts. |
-| `PATCH` | `/api/admin/users/:publicId` | Update `role` (`user`/`admin`) and/or `status` (`active`/`suspended`). Self-demote/self-suspend is blocked (`409`). Suspending revokes all target sessions. Audit-logged as `admin_user_updated`. |
-| `POST` | `/api/admin/users/:publicId/revoke-sessions` | Force-logout a user (revoke all sessions). Audit-logged as `admin_sessions_revoked`. |
-| `GET` | `/api/admin/api-keys` | Paginated list across all users (prefix, owner username, usage, status; never `keyHash`). |
+| `GET` | `/api/admin/users` | Paginated search (`?q=&role=user\|trusted\|admin&status=&page=&limit=`). Returns safe user fields plus active key/session counts and role limits. |
+| `GET` | `/api/admin/users/:usernameOrId` | User Inspector detail (username, public ID, or numeric ID): safe profile, role limits, and summary stats (uploads, assets, keys, passkeys, OAuth providers, account age, last login). |
+| `PATCH` | `/api/admin/users/:usernameOrId` | Update `displayName`, `bio`, `robloxUserId`, `role` (`user`/`trusted`/`admin`), and/or `status` (`active`/`suspended`). Self-demote/self-suspend is blocked (`409`). Suspending revokes all target sessions. Audit-logged as `admin_user_updated` / `admin_user_suspended`. |
+| `POST` | `/api/admin/users/:usernameOrId/revoke-sessions` | Force-logout a user (revoke all sessions). Audit-logged as `admin_sessions_revoked` / `admin_user_sessions_revoked`. |
+| `DELETE` | `/api/admin/users/:usernameOrId` | Hard-delete a user and owned rows/files; requires `confirmUsername` matching the target, blocks self-delete and last-admin deletion (`409`). Audit-logged as `admin_user_deleted`. |
+| `GET` | `/api/admin/api-keys` | Paginated list across all users (prefix, owner username, usage, status; never `keyHash`); supports scoped `?user=`. |
 | `DELETE` | `/api/admin/api-keys/:publicId` | Revoke any key. Audit-logged as `admin_api_key_revoked`. |
-| `GET` | `/api/admin/assets` | Paginated global published asset list (`?q=&status=active\|hidden&page=&limit=`) with author username, visibility, moderation status, and like count. |
-| `PATCH` | `/api/admin/assets/:publicId` | Hide or restore an asset (`moderationStatus`, optional `moderationReason` 0–200 chars). Audit-logged as `admin_asset_moderated`. |
+| `GET` | `/api/admin/assets` | Paginated global published asset list (`?q=&status=active\|hidden&user=&page=&limit=`) with author username, visibility, moderation status, and like count. |
+| `PATCH` | `/api/admin/assets/:publicId` | Edit metadata and/or hide/restore an asset (`title`, `description`, `tags`, `category`, `license`, `visibility`, `moderationStatus`, optional `moderationReason` 0–200 chars). Audit-logged as `admin_asset_updated` / `admin_asset_moderated`. |
+| `POST` | `/api/admin/assets/:publicId/transfer` | Transfer ownership to `targetUsername`. Audit-logged as `admin_asset_transferred`. |
+| `DELETE` | `/api/admin/assets/:publicId` | Delete an asset and its stored files. Audit-logged as `admin_asset_deleted`. |
+| `POST` | `/api/admin/assets/bulk` | Bulk actions (`approve`, `reject`, `hide`, `restore`, `delete`) for up to 25 assets. |
+| `GET` | `/api/admin/site-controls` | Current cached site controls, per-key update metadata (user/timestamp), cache state, and disk usage breakdown. |
+| `PATCH` | `/api/admin/site-controls` | Update any of `registrationsPaused`, `apiKeysFrozen`, `uploadsPaused`, `queuesPaused`, `maintenanceMode`, and `announcement` (`enabled`, `level: info\|warn`, `message` ≤ 240 chars). Invalidates cache immediately; audit `admin_site_controls_updated`. |
+| `POST` | `/api/admin/site-controls/prune` | Run storage/database cleanup now; returns the four structured prune counts; audit `admin_site_controls_pruned`. |
+| `POST` | `/api/admin/site-controls/flush-cache` | Flush site-settings cache and profile/runtime caches; audit `admin_cache_flushed`. |
 | `GET` | `/api/admin/review-queue` | Paginated upload review queue (`?status=pending_review\|approved\|rejected\|hidden\|all&q=&page=&limit=`) with `pendingCount`, validation stats, duplicate SHA-256 warnings, and private preview base URLs. |
 | `POST` | `/api/admin/review-queue/:publicId/approve` | Approve a pending uploaded model (moves storage `pending/` → `approved/`). Audit `admin_asset_approved`. |
 | `POST` | `/api/admin/review-queue/:publicId/reject` | Reject a pending uploaded model with required `reason` (1–280 chars). Audit `admin_asset_rejected`. |
-| `GET` | `/api/admin/audit-logs` | Paginated newest-first audit log with actor username, action, target, parsed metadata, timestamp; optional `?action=` filter. |
+| `GET` | `/api/admin/audit-logs` | Paginated newest-first audit log with actor username, action, target, parsed metadata, timestamp; optional `?action=` filter and scoped `?user=`. |
 | `GET` | `/api/admin/health` | Live non-secret runtime snapshot: uptime, version, auth flag, DB ping status, RSS/heap memory, worker pool stats, queue depths, and profile cache entries/TTL. |
 
 ---
