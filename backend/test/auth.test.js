@@ -566,8 +566,9 @@ test("GET /api/users/:username exposes only strictly public fields", async (t) =
     assert.equal(body.success, true);
     assert.deepEqual(
         Object.keys(body.user).sort(),
-        ["bio", "createdAt", "displayName", "publicId", "robloxUserId", "role", "username"].sort()
+        ["avatarUrl", "bio", "createdAt", "displayName", "publicId", "robloxUserId", "role", "username"].sort()
     );
+    assert.equal(body.user.avatarUrl, null);
     assert.equal(body.user.username, "demo_user");
     assert.equal(body.user.displayName, "Demo User");
     assert.equal(body.user.email, undefined);

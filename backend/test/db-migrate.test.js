@@ -185,8 +185,16 @@ test("mapPublishedAsset parses tags_json/preset_json and hides internal fields",
     assert.deepEqual(fromStrings.author, {
         publicId: "pubauthor",
         username: "demo",
-        displayName: "Demo"
+        displayName: "Demo",
+        avatarKey: null
     });
+    assert.equal(fromStrings.sourceType, "roblox_preset");
+    assert.equal(fromStrings.reviewStatus, "approved");
+    assert.equal(fromStrings.category, "avatar");
+    assert.equal(fromStrings.license, "personal_use");
+    assert.equal(fromStrings.sourceFormat, "roblox");
+    assert.equal(fromStrings.fileSizeBytes, 0);
+    assert.equal(fromStrings.validation, null);
 
     const parsedObjects = mapPublishedAsset({
         public_id: "assetpub2",
@@ -346,13 +354,15 @@ test("runMigrations applies each file once and records it in schema_migrations",
         "001_init_accounts.sql",
         "002_api_keys.sql",
         "003_passkeys_oauth.sql",
-        "004_published_assets.sql"
+        "004_published_assets.sql",
+        "005_uploads_review_queue.sql"
     ]);
-    assert.equal(appliedRows.length, 4);
+    assert.equal(appliedRows.length, 5);
     assert.equal(appliedRows[0], "001_init_accounts.sql");
     assert.equal(appliedRows[1], "002_api_keys.sql");
     assert.equal(appliedRows[2], "003_passkeys_oauth.sql");
     assert.equal(appliedRows[3], "004_published_assets.sql");
+    assert.equal(appliedRows[4], "005_uploads_review_queue.sql");
 
     const countAfterFirst = executed.length;
     const second = await runMigrations(fakePool);

@@ -83,6 +83,16 @@ function createMemoryRepository() {
             preset: asset.preset && typeof asset.preset === "object"
                 ? clone(asset.preset)
                 : null,
+            sourceType: asset.sourceType || "roblox_preset",
+            reviewStatus: asset.reviewStatus || "approved",
+            category: asset.category || "avatar",
+            license: asset.license || "personal_use",
+            sourceFormat: asset.sourceFormat || "roblox",
+            fileSizeBytes: Number(asset.fileSizeBytes) || 0,
+            validation: asset.validation ?? null,
+            reviewedByUserId: asset.reviewedByUserId ?? null,
+            reviewedAt: asset.reviewedAt ?? null,
+            reviewNote: asset.reviewNote ?? null,
             likedByMe: viewerUserId !== null && viewerUserId !== undefined
                 ? likedSet.has(viewerUserId)
                 : false,
@@ -200,6 +210,21 @@ function createMemoryRepository() {
             }
             return null;
         },
+        async findPublicPublishedAssetByPublicId(publicId, viewerUserId = null) {
+            for (const asset of assets.values()) {
+                const author = users.get(asset.userId);
+                if (
+                    asset.publicId === publicId &&
+                    author && author.status === "active" &&
+                    asset.visibility === "public" &&
+                    asset.moderationStatus === "active" &&
+                    (asset.reviewStatus || "approved") === "approved"
+                ) {
+                    return assetOut(asset, viewerUserId);
+                }
+            }
+            return null;
+        },
         async findPublishedAssetByPublicIdForUser(publicId, userId) {
             for (const asset of assets.values()) {
                 if (asset.publicId === publicId && asset.userId === userId) {
@@ -212,7 +237,7 @@ function createMemoryRepository() {
             const matched = [...assets.values()].filter((asset) => {
                 const author = users.get(asset.userId);
                 if (!author || author.status !== "active") return false;
-                if (asset.visibility !== "public" || asset.moderationStatus !== "active") return false;
+                if (asset.visibility !== "public" || asset.moderationStatus !== "active" || (asset.reviewStatus || "approved") !== "approved") return false;
                 if (!matchesQuery(asset, q)) return false;
                 if (tag && !(Array.isArray(asset.tags) && asset.tags.includes(tag))) return false;
                 if (rig && !(asset.preset && asset.preset.rigVersion === rig)) return false;
@@ -230,7 +255,8 @@ function createMemoryRepository() {
             return sortAssets([...assets.values()].filter((asset) => {
                 return asset.userId === user.id
                     && asset.visibility === "public"
-                    && asset.moderationStatus === "active";
+                    && asset.moderationStatus === "active"
+                    && (asset.reviewStatus || "approved") === "approved";
             })).map((asset) => assetOut(asset, viewerUserId));
         },
         async listPublishedAssetsByUserId(userId) {
@@ -243,7 +269,7 @@ function createMemoryRepository() {
         async updatePublishedAsset(publicId, userId, changes, when) {
             for (const asset of assets.values()) {
                 if (asset.publicId !== publicId || asset.userId !== userId) continue;
-                for (const key of ["title", "description", "tags", "preset", "thumbnailUrl", "visibility"]) {
+                for (const key of ["title", "description", "tags", "preset", "thumbnailUrl", "visibility", "category", "license"]) {
                     if (Object.prototype.hasOwnProperty.call(changes, key)) {
                         asset[key] = clone(changes[key]);
                     }
@@ -529,7 +555,11 @@ test("guest reads succeed and exclude hidden/unlisted assets from community and 
     const publicSingle = await fetch(`${srv.base}/api/community/assets/${created[0].publicId}`);
     assert.equal(publicSingle.status, 200);
     const unlistedSingle = await fetch(`${srv.base}/api/community/assets/${created[1].publicId}`);
-    assert.equal(unlistedSingle.status, 200);
+    assert.equal(unlistedSingle.status, 404);
+    const unlistedOwner = await fetch(`${srv.base}/api/community/assets/${created[1].publicId}`, {
+        headers: { cookie: ownerCookie }
+    });
+    assert.equal(unlistedOwner.status, 200);
     const hiddenGuest = await fetch(`${srv.base}/api/community/assets/${hidden.publicId}`);
     assert.equal(hiddenGuest.status, 404);
     const hiddenOwner = await fetch(`${srv.base}/api/community/assets/${hidden.publicId}`, {
