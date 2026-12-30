@@ -652,6 +652,8 @@ test("passkey registration: options/challenge, verify, replay rejection, list pr
         "userID bytes are opaque public_id"
     );
     assert.deepEqual(regOptions.excludeCredentials, []);
+    assert.equal(regOptions.authenticatorSelection.userVerification, "preferred");
+    assert.equal(regOptions.authenticatorSelection.residentKey, "preferred");
 
     const regChallenge = [...repo.challenges.values()].find((entry) => entry.kind === "webauthn_reg");
     assert.ok(regChallenge);
@@ -683,6 +685,8 @@ test("passkey registration: options/challenge, verify, replay rejection, list pr
     assert.equal(verifyBody.passkey.publicKey, undefined);
     assert.equal(verifyBody.passkey.credentialId, undefined);
     assert.equal(repo.challenges.size, 0, "challenge deleted on verify");
+    const regVerifyCall = webauthn.calls.registrationVerify.at(-1);
+    assert.equal(regVerifyCall.requireUserVerification, false, "preferred UV must not require UV");
 
     const stored = [...repo.passkeys.values()][0];
     assert.equal(stored.userId, owner.id);
@@ -925,6 +929,7 @@ test("passkey sign-in: discoverable + identifier options, verify/counter/session
     const optionsBody = await optionsRes.json();
     assert.ok(optionsBody.options.challenge);
     assert.equal(webauthn.calls.authenticationOptions[0].rpID, "rblx.harrycore.web.id");
+    assert.equal(webauthn.calls.authenticationOptions[0].userVerification, "preferred");
     assert.equal("allowCredentials" in webauthn.calls.authenticationOptions[0], false);
     const authChallenge = [...repo.challenges.values()].find((entry) => entry.kind === "webauthn_auth");
     assert.ok(authChallenge);
@@ -973,6 +978,7 @@ test("passkey sign-in: discoverable + identifier options, verify/counter/session
     assert.equal(verifyCall.expectedOrigin, ALLOWED_ORIGIN);
     assert.equal(verifyCall.expectedRPID, "rblx.harrycore.web.id");
     assert.equal(verifyCall.expectedChallenge, freshChallenge);
+    assert.equal(verifyCall.requireUserVerification, false, "preferred UV must not require UV");
     assert.equal(verifyCall.credential.id, "cred-login");
     assert.deepEqual([...verifyCall.credential.publicKey], [5, 6, 7]);
     assert.equal(verifyCall.credential.counter, 1);

@@ -4,11 +4,13 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const express = require("express");
 
+const path = require("path");
 const {
     parseNonNegativeNumber,
     parsePositiveNumber,
     parseTrustProxy,
-    resolveTrustProxy
+    resolveTrustProxy,
+    resolveDownloadsDir
 } = require("../config");
 
 test("parseTrustProxy accepts booleans, hop counts, and CIDR lists", () => {
@@ -62,4 +64,15 @@ test("TRUST_PROXY=true is rejected in production", () => {
         () => resolveTrustProxy("true", { production: true }),
         /not allowed in production/
     );
+});
+
+test("resolveDownloadsDir defaults to repo downloads and honors DOWNLOADS_DIR", () => {
+    const defaultDir = resolveDownloadsDir({});
+    assert.equal(defaultDir, path.resolve(__dirname, "../../downloads"));
+
+    const explicit = resolveDownloadsDir({ DOWNLOADS_DIR: "/opt/avarixen/backend/downloads" });
+    assert.equal(explicit, "/opt/avarixen/backend/downloads");
+
+    const relative = resolveDownloadsDir({ DOWNLOADS_DIR: "var/cache/downloads" });
+    assert.equal(relative, path.resolve("var/cache/downloads"));
 });
