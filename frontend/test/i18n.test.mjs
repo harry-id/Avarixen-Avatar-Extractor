@@ -241,3 +241,41 @@ test("User Lookup strings are localized in English and Indonesian", () => {
     assert.equal(t("lookupAssetTypeUnknown"), "Item");
     setLang("en");
 });
+
+
+test("v1.5.0 Roblox Converter strings are localized in EN and ID", () => {
+    setLang("en");
+    assert.equal(t("navConverter"), "Roblox Converter");
+    assert.equal(t("converterTitle"), "Roblox Converter");
+    assert.equal(t("converterStageBadge"), "Stage 1");
+    assert.equal(t("converterExportBtn"), "Convert & Download");
+    assert.equal(t("converterErrorInvalidMagic"), "This does not look like a valid Roblox file (corrupt or wrong format).");
+    assert.equal(t("converterErrorExpired"), "This conversion session expired. Upload the file again.");
+    assert.equal(t("converterSummarySkippedItem", { className: "MeshPart", reason: "MeshPart not supported", count: 2 }), "MeshPart — MeshPart not supported (2)");
+    setLang("id");
+    for (const key of [
+        "navConverter",
+        "converterTitle",
+        "converterSubtitle",
+        "converterStepUpload",
+        "converterStepFilter",
+        "converterStepExport",
+        "converterDropTitle",
+        "converterStageNote",
+        "converterSkipTransparent",
+        "converterSkipBaseplate",
+        "converterCenterOrigin",
+        "converterExportBtn",
+        "converterPreviewBtn",
+        "converterErrorInvalidMagic",
+        "converterErrorXxe",
+        "converterErrorTimeout",
+        "converterErrorExpired",
+        "converterSummaryIncluded",
+        "converterReason_meshpart_not_supported"
+    ]) {
+        assert.notEqual(t(key), key, `expected Indonesian translation for ${key}`);
+    }
+    assert.equal(t("converterStepUpload"), "Unggah");
+    setLang("en");
+});

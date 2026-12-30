@@ -47,6 +47,9 @@ import {
     resolveAssetImageUrl,
     validateAvatarUploadFile,
     validateModelUploadFile,
+    validateConverterUploadFile,
+    parseConverterKeywords,
+    converterErrorKey,
     assetStatusKey,
     assetFormatLabel,
     parseTagInput,
@@ -641,4 +644,31 @@ test("equipped item filtering matches name and asset type categories", () => {
     assert.deepEqual(filterEquipped(items, "hat").map((item) => item.id), [3]);
     assert.deepEqual(filterEquipped(items, "nothing"), []);
     assert.deepEqual(filterEquipped(null, "hat"), []);
+});
+
+
+test("v1.5.0 converter upload, keyword, and error helpers behave safely", () => {
+    assert.equal(validateConverterUploadFile({ name: "place.rbxl", size: 100 }), null);
+    assert.equal(validateConverterUploadFile({ name: "PLACE.RBXLX", size: 100 }), null);
+    assert.equal(validateConverterUploadFile({ name: "model.rbxm", size: 100 }), null);
+    assert.equal(validateConverterUploadFile({ name: "model.RBXMX", size: 100 }), null);
+    assert.equal(validateConverterUploadFile({ name: "model.glb", size: 100 }), "converterFileType");
+    assert.equal(validateConverterUploadFile({ name: "place.rbxl", size: 20 * 1024 * 1024 + 1 }), "converterFileTooLarge");
+    assert.equal(validateConverterUploadFile(null), "converterFileRequired");
+
+    assert.deepEqual(parseConverterKeywords("Baseplate, SpawnLocation,  Hitbox ,, Barrier"), [
+        "baseplate", "spawnlocation", "hitbox", "barrier"
+    ]);
+    assert.deepEqual(parseConverterKeywords(""), []);
+    assert.deepEqual(parseConverterKeywords(["Wheel", " Block "]), ["wheel", "block"]);
+    assert.equal(parseConverterKeywords(null).length, 0);
+
+    assert.equal(converterErrorKey("converter_invalid_magic"), "converterErrorInvalidMagic");
+    assert.equal(converterErrorKey("converter_xxe_rejected"), "converterErrorXxe");
+    assert.equal(converterErrorKey("converter_encrypted_chunk"), "converterErrorEncryptedChunk");
+    assert.equal(converterErrorKey("converter_too_many_triangles"), "converterErrorTooManyTriangles");
+    assert.equal(converterErrorKey("converter_job_expired"), "converterErrorExpired");
+    assert.equal(converterErrorKey("converter_rate_limited"), "converterErrorRateLimited");
+    assert.equal(converterErrorKey("converter_failed"), "converterErrorGeneric");
+    assert.equal(converterErrorKey("something_else"), null);
 });

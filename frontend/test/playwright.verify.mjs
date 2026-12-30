@@ -7260,3 +7260,605 @@ test.describe("v1.4.0-beta.6 media uploads and review queue", () => {
         }, 90000);
     });
 });
+
+// ---- v1.5.0: Roblox Converter (Stage 1) ----
+
+function installConverterMocks(page, options = {}) {
+    const state = {
+        jobId: "job1234567890abcdef",
+        inspectCalls: [],
+        exportCalls: [],
+        deleteCalls: [],
+        currentFile: "",
+        inspectError: options.inspectError || null,
+        exportError: options.exportError || null,
+        inspectDelayMs: options.inspectDelayMs || 0
+    };
+    const tree = [
+        {
+            id: "ws1",
+            name: "Workspace",
+            className: "Workspace",
+            path: "Workspace",
+            isContainer: true,
+            childCount: 5,
+            totalInstances: 18,
+            classCounts: { Part: 7, WedgePart: 1, CornerWedgePart: 1, TrussPart: 1, MeshPart: 1, Script: 1 },
+            sampleChildren: ["Car", "Terrain", "UnionOperation", "Sound", "SpawnLocation"],
+            truncated: false,
+            children: [
+                {
+                    id: "car1",
+                    name: "Car",
+                    className: "Model",
+                    path: "Workspace.Car",
+                    isContainer: true,
+                    childCount: 12,
+                    totalInstances: 12,
+                    classCounts: { Part: 6, WedgePart: 1, CornerWedgePart: 1, TrussPart: 1, MeshPart: 1, Script: 1 },
+                    sampleChildren: ["Block", "Ball", "Cylinder", "Invisible", "Baseplate"],
+                    truncated: false,
+                    children: [
+                        {
+                            id: "nested1",
+                            name: "Nested",
+                            className: "Model",
+                            path: "Workspace.Car.Nested",
+                            isContainer: true,
+                            childCount: 1,
+                            totalInstances: 1,
+                            classCounts: { Part: 1 },
+                            sampleChildren: ["NestedPart"],
+                            truncated: false,
+                            children: []
+                        }
+                    ]
+                }
+            ]
+        }
+    ];
+    const parts = [
+        { id: "p1", name: "Block", className: "Part", container: "car1", pos: [10, 5, -2], transparency: 0, triangles: 12 },
+        { id: "p2", name: "Ball", className: "Part", container: "car1", pos: [0, 0, 0], transparency: 0, triangles: 224 },
+        { id: "p3", name: "Cylinder", className: "Part", container: "car1", pos: [-6, 2, 0], transparency: 0, triangles: 96 },
+        { id: "p4", name: "Baseplate", className: "Part", container: "car1", pos: [0, -1, 0], transparency: 0, triangles: 12 },
+        { id: "p5", name: "Wedge", className: "WedgePart", container: "car1", pos: [8, 1, 0], transparency: 0, triangles: 8 },
+        { id: "p6", name: "Corner", className: "CornerWedgePart", container: "car1", pos: [12, 1, 0], transparency: 0, triangles: 6 },
+        { id: "p7", name: "Truss", className: "TrussPart", container: "car1", pos: [-10, 1, 0], transparency: 0, triangles: 192 },
+        { id: "p8", name: "Mesh", className: "MeshPart", container: "car1", pos: [0, 3, 5], transparency: 0, triangles: 12 },
+        { id: "p9", name: "Invisible", className: "Part", container: "car1", pos: [0, 10, 0], transparency: 1, triangles: 12 },
+        { id: "p10", name: "NestedPart", className: "Part", container: "nested1", pos: [100, 0, 0], transparency: 0, triangles: 12 },
+        { id: "p11", name: "Hitbox", className: "Part", container: "car1", pos: [0, 0, 0], transparency: 0, triangles: 12 }
+    ];
+    const containerMembers = {
+        ws1: parts.map((p) => p.id),
+        car1: parts.filter((p) => p.container === "car1").map((p) => p.id),
+        nested1: ["p10"]
+    };
+    const terms = (value) => String(value || "")
+        .split(",")
+        .map((entry) => entry.trim().toLowerCase())
+        .filter(Boolean);
+
+    function summarize(body) {
+        const filters = body.filters || {};
+        const opts = body.options || {};
+        const selected = Array.isArray(filters.selectedIds) && filters.selectedIds.length
+            ? new Set(filters.selectedIds.flatMap((id) => containerMembers[id] || []))
+            : new Set(parts.map((p) => p.id));
+        const classes = Array.isArray(filters.classes) ? new Set(filters.classes) : null;
+        const skipTransparent = filters.skipTransparent !== undefined ? Boolean(filters.skipTransparent) : true;
+        const includeTerms = terms(filters.includeNamePattern);
+        const excludeTerms = terms(filters.excludeNamePattern);
+        const bounds = filters.bounds || null;
+        const placeholders = Boolean(filters.meshPartPlaceholders || opts.meshPartPlaceholders);
+        const skipped = [];
+        const included = [];
+        for (const part of parts) {
+            if (!selected.has(part.id)) continue;
+            if (classes && !classes.has(part.className)) {
+                skipped.push({ className: part.className, reason: "class_filtered" });
+                continue;
+            }
+            if (skipTransparent && part.transparency >= 1) {
+                skipped.push({ className: part.className, reason: "transparent" });
+                continue;
+            }
+            const nameLower = part.name.toLowerCase();
+            if (includeTerms.length && !includeTerms.some((term) => nameLower.includes(term))) {
+                skipped.push({ className: part.className, reason: "name_not_included" });
+                continue;
+            }
+            if (excludeTerms.length && excludeTerms.some((term) => nameLower.includes(term))) {
+                skipped.push({ className: part.className, reason: "name_excluded" });
+                continue;
+            }
+            if (bounds) {
+                const dx = part.pos[0] - bounds.centerX;
+                const dy = part.pos[1] - bounds.centerY;
+                const dz = part.pos[2] - bounds.centerZ;
+                if (Math.hypot(dx, dy, dz) > bounds.radius) {
+                    skipped.push({ className: part.className, reason: "out_of_bounds" });
+                    continue;
+                }
+            }
+            if (part.className === "MeshPart" && !placeholders) {
+                skipped.push({ className: part.className, reason: "meshpart_not_supported" });
+                continue;
+            }
+            included.push(part);
+        }
+        if (selected.has("p1") || selected.size === parts.length) {
+            for (const extra of [
+                { className: "MeshPart", reason: "meshpart_not_supported" },
+                { className: "Script", reason: "script_skipped" },
+                { className: "Terrain", reason: "terrain_not_supported" },
+                { className: "UnionOperation", reason: "csg_not_supported" },
+                { className: "Sound", reason: "sound_skipped" }
+            ]) {
+                if (extra.className === "MeshPart" && placeholders) continue;
+                skipped.push(extra);
+            }
+        }
+        const merged = new Map();
+        for (const entry of skipped) {
+            const key = `${entry.className}|${entry.reason}`;
+            const found = merged.get(key);
+            if (found) found.count += 1;
+            else merged.set(key, { className: entry.className, reason: entry.reason, count: 1 });
+        }
+        const skippedList = [...merged.values()].sort((a, b) => a.className.localeCompare(b.className) || a.reason.localeCompare(b.reason));
+        const skippedByClass = {};
+        const skippedByReason = {};
+        for (const entry of skippedList) {
+            skippedByClass[entry.className] = (skippedByClass[entry.className] || 0) + entry.count;
+            skippedByReason[entry.reason] = (skippedByReason[entry.reason] || 0) + entry.count;
+        }
+        const triangles = included.reduce((sum, part) => sum + part.triangles, 0);
+        return {
+            includedParts: included.length,
+            triangles,
+            vertices: included.length * 8,
+            materials: new Set(included.map((part) => part.className)).size,
+            groups: opts.grouping === "merged" ? 1 : Math.max(1, included.length ? 1 : 0),
+            skippedTotal: skippedList.reduce((sum, entry) => sum + entry.count, 0),
+            skipped: skippedList,
+            skippedByClass,
+            skippedByReason,
+            bounds: { min: [-1, -1, -1], max: [1, 1, 1], center: [0, 0, 0], size: [2, 2, 2] }
+        };
+    }
+
+    page.route(/\/api\/converter(?:\/.*)?$/, async (route) => {
+        const request = route.request();
+        const url = new URL(request.url());
+        if (request.method() === "POST" && url.pathname === "/api/converter/inspect") {
+            const buffer = request.postDataBuffer() || Buffer.alloc(0);
+            const raw = buffer.toString("latin1");
+            const filenameMatch = /filename="([^"]*)"/.exec(raw);
+            const filename = filenameMatch ? filenameMatch[1] : "";
+            state.inspectCalls.push({ filename, size: buffer.length });
+            state.currentFile = filename;
+            if (state.inspectDelayMs) {
+                await new Promise((resolve) => setTimeout(resolve, state.inspectDelayMs));
+            }
+            const error = state.inspectError;
+            if (error) {
+                await route.fulfill({
+                    status: error.status || 400,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, code: error.code, message: error.message || error.code })
+                });
+                return;
+            }
+            const lower = filename.toLowerCase();
+            if (lower.includes("xxe")) {
+                await route.fulfill({
+                    status: 400,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, code: "converter_xxe_rejected", message: "XML DTD rejected." })
+                });
+                return;
+            }
+            if (lower.includes("big")) {
+                await route.fulfill({
+                    status: 413,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, code: "converter_too_large", message: "Too large." })
+                });
+                return;
+            }
+            if (lower.includes("slow")) {
+                await route.fulfill({
+                    status: 504,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, code: "converter_timeout", message: "Timed out." })
+                });
+                return;
+            }
+            if (lower.includes("corrupt")) {
+                await route.fulfill({
+                    status: 400,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, code: "converter_invalid_magic", message: "Invalid magic." })
+                });
+                return;
+            }
+            const ext = lower.endsWith(".rbxlx") ? "rbxlx" : lower.endsWith(".rbxmx") ? "rbxmx" : lower.endsWith(".rbxm") ? "rbxm" : "rbxl";
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({
+                    success: true,
+                    jobId: state.jobId,
+                    fileName: filename || "stage1.rbxlx",
+                    fileFormat: ext,
+                    totalInstances: 19,
+                    classCounts: {
+                        Workspace: 1,
+                        Model: 2,
+                        Part: 7,
+                        WedgePart: 1,
+                        CornerWedgePart: 1,
+                        TrussPart: 1,
+                        MeshPart: 1,
+                        Script: 1,
+                        Terrain: 1,
+                        UnionOperation: 1,
+                        Sound: 1,
+                        SpawnLocation: 1
+                    },
+                    tree,
+                    skippedSummary: {
+                        total: 6,
+                        byClass: { MeshPart: 1, Script: 1, Terrain: 1, UnionOperation: 1, Sound: 1, SpawnLocation: 1 },
+                        byReason: {
+                            meshpart_not_supported: 1,
+                            script_skipped: 1,
+                            terrain_not_supported: 1,
+                            csg_not_supported: 1,
+                            sound_skipped: 1,
+                            unsupported_class: 1
+                        },
+                        items: [
+                            { className: "MeshPart", reason: "meshpart_not_supported", count: 1 },
+                            { className: "Script", reason: "script_skipped", count: 1 },
+                            { className: "Sound", reason: "sound_skipped", count: 1 },
+                            { className: "SpawnLocation", reason: "unsupported_class", count: 1 },
+                            { className: "Terrain", reason: "terrain_not_supported", count: 1 },
+                            { className: "UnionOperation", reason: "csg_not_supported", count: 1 }
+                        ]
+                    },
+                    expiresAt: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+                    treeTruncated: false
+                })
+            });
+            return;
+        }
+        if (request.method() === "POST" && url.pathname === "/api/converter/export") {
+            const body = request.postDataJSON() || {};
+            state.exportCalls.push(body);
+            if (state.exportError) {
+                await route.fulfill({
+                    status: state.exportError.status || 400,
+                    contentType: "application/json",
+                    body: JSON.stringify({
+                        success: false,
+                        code: state.exportError.code,
+                        message: state.exportError.message || state.exportError.code
+                    })
+                });
+                return;
+            }
+            if (body.jobId !== state.jobId) {
+                await route.fulfill({
+                    status: 404,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, code: "converter_job_not_found", message: "Job not found." })
+                });
+                return;
+            }
+            const summary = summarize(body);
+            if (body.options && (body.options.dryRun || body.options.summaryOnly)) {
+                await route.fulfill({
+                    status: 200,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: true, dryRun: true, summary, report: { summary } })
+                });
+                return;
+            }
+            const opts = body.options || {};
+            if (opts.outputFormat === "obj") {
+                const objText = opts.includeMtl === false && !opts.dryRun
+                    ? "o model\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"
+                    : "# Avarixen Roblox Converter\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+                await route.fulfill({
+                    status: 200,
+                    headers: {
+                        "content-type": "text/plain; charset=utf-8",
+                        "content-disposition": 'attachment; filename="stage1_converted.obj"',
+                        "x-content-type-options": "nosniff",
+                        "cache-control": "no-store"
+                    },
+                    body: objText
+                });
+                return;
+            }
+            await route.fulfill({
+                status: 200,
+                headers: {
+                    "content-type": "application/zip",
+                    "content-disposition": 'attachment; filename="stage1_converted.zip"',
+                    "x-content-type-options": "nosniff",
+                    "cache-control": "no-store"
+                },
+                body: Buffer.from("PK\u0003\u0004mock-zip")
+            });
+            return;
+        }
+        if (request.method() === "DELETE" && /^\/api\/converter\/[A-Za-z0-9_-]+$/.test(url.pathname)) {
+            state.deleteCalls.push(url.pathname.split("/").pop());
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({ success: true, discarded: true })
+            });
+            return;
+        }
+        await route.fulfill({ status: 404, body: "" });
+    });
+
+    return state;
+}
+
+test.describe("v1.5.0 Roblox Converter", () => {
+    const RBXLX_BUFFER = Buffer.from(`<roblox version="4"><Item class="Workspace" referent="RBXWS"><Properties><string name="Name">Workspace</string></Properties></Item></roblox>`);
+
+    async function openConverter(page) {
+        await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        await dismissChangelog(page);
+        await page.locator('button.nav-item[data-view="converter"]').click();
+        await expect(page.locator("#view-converter")).toBeVisible();
+    }
+
+    test("guest upload → inspect → filter summary → export zip/obj → preview → reset", async ({ page }) => {
+        await trackCspViolations(page);
+        const consoleErrors = [];
+        page.on("console", (msg) => {
+            if (msg.type() === "error" && !isApiError(msg.text())) consoleErrors.push(msg.text());
+        });
+        page.on("pageerror", (err) => consoleErrors.push(err.message));
+
+        installAuthMocks(page, { users: [] });
+        const mocks = installConverterMocks(page);
+        await openConverter(page);
+
+        await expect(page.locator("#converterFilterEmpty")).toBeVisible();
+        await expect(page.locator("#converterExportEmpty")).toBeVisible();
+        await expect(page.locator("#converterExportBtn")).toBeDisabled();
+
+        // Client-side extension validation.
+        await page.locator("#converterFileInput").setInputFiles({
+            name: "notes.txt",
+            mimeType: "text/plain",
+            buffer: Buffer.from("nope")
+        });
+        await expect(page.locator("#converterUploadError")).toBeVisible();
+        await expect(page.locator("#converterUploadError")).toContainText("Only .rbxl, .rbxlx, .rbxm, and .rbxmx");
+        expect(mocks.inspectCalls.length).toBe(0);
+
+        // Valid upload -> inspect.
+        await page.locator("#converterFileInput").setInputFiles({
+            name: "stage1.rbxlx",
+            mimeType: "application/xml",
+            buffer: RBXLX_BUFFER
+        });
+        await expect(page.locator("#converterUploadError")).toBeHidden();
+        await expect(page.locator("#converterFileSummary")).toBeVisible();
+        await expect(page.locator("#converterFileSummary")).toContainText("stage1.rbxlx");
+        await expect(page.locator("#converterFileSummary")).toContainText("RBXLX");
+        await expect(page.locator("#converterFileSummary")).toContainText("19");
+        await expect(page.locator("#converterFilterPanel")).toBeVisible();
+        await expect(page.locator("#converterExportPanel")).toBeVisible();
+        await expect(page.locator("#converterTree")).toContainText("Workspace");
+        await expect(page.locator("#converterTree")).toContainText("Car");
+        await expect(page.locator("#converterTree")).toContainText("Nested");
+        await expect(page.locator("#converterTree")).toContainText("Block, Ball, Cylinder");
+        await expect(page.locator('[data-converter-node-id="ws1"]')).toBeChecked();
+        await expect(page.locator("#converterClassPills")).toContainText("Part (7)");
+        await expect(page.locator("#converterClassPills")).toContainText("MeshPart (1)");
+
+        // Initial summary.
+        await expect(page.locator("#converterSummary")).toContainText("Included parts");
+        await expect(page.locator("#converterSummary")).toContainText("574");
+        await expect(page.locator("#converterSummary")).toContainText("MeshPart — MeshPart not supported (1)");
+        await expect(page.locator("#converterSummary")).toContainText("Part — transparent (1)");
+        await expect(page.locator("#converterExportBtn")).toBeEnabled();
+
+        // Quick toggle: skip Baseplate/hitboxes.
+        await page.locator("#converterSkipBaseplate").check();
+        await expect(page.locator("#converterExcludeKeywords")).toHaveValue("Baseplate, SpawnLocation, Hitbox, Barrier");
+        await expect.poll(() => page.locator("#converterSummary").innerText()).toContain("Part — name excluded (2)");
+        expect(mocks.exportCalls.at(-1).filters.excludeNamePattern).toBe("Baseplate, SpawnLocation, Hitbox, Barrier");
+
+        // Searchable tree.
+        await page.locator("#converterTreeSearch").fill("Nested");
+        await expect(page.locator("#converterTree")).toContainText("Nested");
+        await page.locator("#converterTreeSearch").fill("NoSuchContainer");
+        await expect(page.locator("#converterTree")).toContainText("No matching containers.");
+        await page.locator("#converterTreeSearch").fill("");
+
+        // Bounds filter.
+        await page.locator("#converterBoundsEnabled").check();
+        await expect(page.locator("#converterBoundsFields")).toBeVisible();
+        await page.locator("#converterBoundsRadius").fill("2");
+        await expect.poll(() => mocks.exportCalls.at(-1)?.filters?.bounds?.radius).toBe(2);
+        await expect.poll(() => page.locator("#converterSummary").innerText()).toContain("Included parts");
+        await page.locator("#converterBoundsEnabled").uncheck();
+
+        // MeshPart placeholder checkbox auto-enables MeshPart class.
+        await page.locator("#converterSkipBaseplate").uncheck();
+        await page.locator("#converterMeshPartPlaceholders").check();
+        await expect(page.locator('[data-converter-class="MeshPart"]')).toHaveClass(/is-active/);
+        await expect.poll(() => page.locator("#converterSummary").innerText()).not.toContain("MeshPart — MeshPart not supported");
+
+        // Export OBJ download.
+        await page.locator("#converterOutputFormat").selectOption("obj");
+        const objDownloadPromise = page.waitForEvent("download");
+        await page.locator("#converterExportBtn").click();
+        const objDownload = await objDownloadPromise;
+        expect(objDownload.suggestedFilename()).toBe("stage1_converted.obj");
+        expect(mocks.exportCalls.at(-1).options.outputFormat).toBe("obj");
+
+        // Export ZIP download.
+        await page.locator("#converterOutputFormat").selectOption("zip");
+        const zipDownloadPromise = page.waitForEvent("download");
+        await page.locator("#converterExportBtn").click();
+        const zipDownload = await zipDownloadPromise;
+        expect(zipDownload.suggestedFilename()).toBe("stage1_converted.zip");
+
+        // 3D preview opens and closes.
+        await page.locator("#converterPreviewBtn").click();
+        await expect(page.locator("#converterPreviewWrap")).toBeVisible();
+        await expect(page.locator("#converterPreviewState")).toContainText("Drag to orbit", { timeout: 15000 });
+        await expect(page.locator("#converterPreviewCanvas")).toBeVisible();
+        await page.locator("#converterPreviewClose").click();
+        await expect(page.locator("#converterPreviewWrap")).toBeHidden();
+
+        // Navigate away disposes preview and keeps state; reset discards job.
+        await page.locator("#converterPreviewBtn").click();
+        await expect(page.locator("#converterPreviewWrap")).toBeVisible();
+        await page.locator('button.nav-item[data-view="community"]').click();
+        await expect(page.locator("#converterPreviewWrap")).toBeHidden();
+        await page.locator('button.nav-item[data-view="converter"]').click();
+        await expect(page.locator("#view-converter")).toBeVisible();
+        await page.locator("#converterResetBtn").click();
+        await expect(page.locator("#converterFilterEmpty")).toBeVisible();
+        await expect(page.locator("#converterExportEmpty")).toBeVisible();
+        await expect(page.locator("#converterFileSummary")).toBeHidden();
+        expect(mocks.deleteCalls).toContain("job1234567890abcdef");
+
+        await page.waitForTimeout(300);
+        expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
+        expect(consoleErrors).toEqual([]);
+    }, 90000);
+
+    test("converter shows clear error states and localized EN/ID labels", async ({ page }) => {
+        await trackCspViolations(page);
+        const consoleErrors = [];
+        page.on("console", (msg) => {
+            if (msg.type() === "error" && !isApiError(msg.text())) consoleErrors.push(msg.text());
+        });
+        page.on("pageerror", (err) => consoleErrors.push(err.message));
+
+        installAuthMocks(page, { users: [] });
+        const mocks = installConverterMocks(page);
+        await openConverter(page);
+
+        const uploadErrorFile = async (name, text) => {
+            await page.locator("#converterFileInput").setInputFiles({
+                name,
+                mimeType: "application/octet-stream",
+                buffer: Buffer.from(text)
+            });
+            await expect(page.locator("#converterUploadError")).toBeVisible();
+            await expect(page.locator("#converterUploadError")).toContainText(text);
+        };
+        await uploadErrorFile("hostile-xxe.rbxlx", "XML DTD/entity declarations are blocked");
+        await uploadErrorFile("corrupt.rbxlx", "does not look like a valid Roblox file");
+        await uploadErrorFile("big.rbxlx", "exceeds the converter size limit");
+        await uploadErrorFile("slow.rbxlx", "Conversion timed out");
+
+        // Language switch to Indonesian.
+        await page.locator("#langSelector").selectOption("id");
+        await expect(page.locator("#view-converter h2")).toHaveText("Roblox Converter");
+        await expect(page.locator(".converter-drop-title")).toContainText("Letakkan berkas");
+        await expect(page.locator("#converterExportBtn")).toHaveText("Konversi & Unduh");
+        await expect(page.locator("#converterPreviewBtn")).toHaveText("Pratinjau 3D");
+        await expect(page.locator("#converterUploadError")).toContainText("melebihi batas waktu");
+        await page.locator("#langSelector").selectOption("en");
+        await expect(page.locator("#converterExportBtn")).toHaveText("Convert & Download");
+
+        // Successful inspect then expired export error.
+        await page.locator("#converterFileInput").setInputFiles({
+            name: "stage1.rbxlx",
+            mimeType: "application/xml",
+            buffer: RBXLX_BUFFER
+        });
+        await expect(page.locator("#converterSummary")).toContainText("Included parts");
+        mocks.exportError = { status: 410, code: "converter_job_expired", message: "Job expired." };
+        await page.locator("#converterExportBtn").click();
+        await expect(page.locator("#converterExportError")).toBeVisible();
+        await expect(page.locator("#converterExportError")).toContainText("conversion session expired");
+        await expect(page.locator("#converterExportBtn")).toBeDisabled();
+
+        await page.waitForTimeout(300);
+        expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
+        expect(consoleErrors).toEqual([]);
+    }, 60000);
+
+    test.describe("mobile 360px", () => {
+        test.use({ viewport: { width: 360, height: 740 } });
+
+        test("converter workflow fits at 360px across all 3 themes with zero overflow", async ({ page }) => {
+            await trackCspViolations(page);
+            const consoleErrors = [];
+            page.on("console", (msg) => {
+                if (msg.type() === "error" && !isApiError(msg.text())) consoleErrors.push(msg.text());
+            });
+            page.on("pageerror", (err) => consoleErrors.push(err.message));
+
+            installAuthMocks(page, { users: [] });
+            installConverterMocks(page);
+
+            const assertNoOverflow = async (label) => {
+                const metrics = await page.evaluate(() => ({
+                    scrollWidth: document.documentElement.scrollWidth,
+                    bodyScrollWidth: document.body.scrollWidth,
+                    innerWidth: window.innerWidth
+                }));
+                expect(metrics.scrollWidth, `${label} document scrollWidth`).toBeLessThanOrEqual(metrics.innerWidth);
+                expect(metrics.bodyScrollWidth, `${label} body scrollWidth`).toBeLessThanOrEqual(metrics.innerWidth);
+            };
+            const checkThemes = async (label) => {
+                for (const theme of ["dark", "light", "blue"]) {
+                    await page.evaluate((value) => document.documentElement.setAttribute("data-theme", value), theme);
+                    await assertNoOverflow(`${label} ${theme}`);
+                }
+            };
+
+            await page.goto(BASE, { waitUntil: "domcontentloaded" });
+            await dismissChangelog(page);
+            const openBtn = page.locator("#sidebarOpenBtn");
+            if (await openBtn.isVisible()) {
+                await openBtn.click();
+                await page.waitForTimeout(200);
+            }
+            await page.locator('button.nav-item[data-view="converter"]').click();
+            await expect(page.locator("#view-converter")).toBeVisible();
+            await checkThemes("converter upload");
+
+            await page.locator("#converterFileInput").setInputFiles({
+                name: "very-long-stage1-place-file-name-for-mobile.rbxlx",
+                mimeType: "application/xml",
+                buffer: RBXLX_BUFFER
+            });
+            await expect(page.locator("#converterSummary")).toContainText("Included parts");
+            await expect(page.locator("#converterTree")).toContainText("Workspace");
+            await page.locator("#converterBoundsEnabled").check();
+            await page.locator("#converterSkipBaseplate").check();
+            await expect(page.locator("#converterExcludeKeywords")).toHaveValue("Baseplate, SpawnLocation, Hitbox, Barrier");
+            await checkThemes("converter inspect");
+
+            await page.locator("#converterPreviewBtn").click();
+            await expect(page.locator("#converterPreviewWrap")).toBeVisible();
+            await expect(page.locator("#converterPreviewState")).toContainText("Drag to orbit", { timeout: 15000 });
+            await checkThemes("converter preview");
+            await page.locator("#converterPreviewClose").click();
+
+            await page.waitForTimeout(300);
+            expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
+            expect(consoleErrors).toEqual([]);
+        }, 90000);
+    });
+});
