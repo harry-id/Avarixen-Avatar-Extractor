@@ -63,6 +63,9 @@ import {
     resolveAssetImageUrl,
     validateAvatarUploadFile,
     validateModelUploadFile,
+    validateConverterUploadFile,
+    parseConverterKeywords,
+    converterErrorKey,
     assetStatusKey,
     assetFormatLabel,
     parseTagInput,
@@ -113,6 +116,10 @@ function setLanguage(lang) {
     const sel = document.getElementById("langSelector");
     if (sel) {
         sel.value = lang;
+    }
+
+    if (document.getElementById("view-converter")) {
+        renderConverter();
     }
 
     // Re-apply the last tracked dynamic status so it translates too.
@@ -3595,6 +3602,12 @@ let onLocalPrefsChanged = null;
             setSidebarOpen(false);
         }
         window.scrollTo({ top: 0 });
+        if (viewName !== "converter" && typeof disposeConverterPreview === "function") {
+            disposeConverterPreview();
+        }
+        if (viewName === "converter" && typeof renderConverter === "function") {
+            renderConverter();
+        }
         if (viewName === "community" && typeof onCommunityViewActivated === "function") {
             onCommunityViewActivated();
         }
@@ -4619,6 +4632,9 @@ function showAccountPanelView() {
     });
     if (window.innerWidth < 960 && typeof setSidebarOpenExternal === "function") {
         setSidebarOpenExternal(false);
+    }
+    if (typeof disposeConverterPreview === "function") {
+        disposeConverterPreview();
     }
     window.scrollTo({ top: 0 });
 }
@@ -8951,9 +8967,945 @@ function initAuthAndAccount() {
     }
 }
 
+
+// ============================================================================
+// Roblox Converter (Stage 1)
+// ============================================================================
+
+const CONVERTER_DEFAULT_CLASSES = Object.freeze(["Part", "WedgePart", "CornerWedgePart", "TrussPart"]);
+const CONVERTER_GEOMETRY_CLASSES = Object.freeze(["Part", "WedgePart", "CornerWedgePart", "TrussPart", "MeshPart"]);
+const CONVERTER_DEFAULT_EXCLUDE = "Baseplate, SpawnLocation, Hitbox, Barrier";
+const CONVERTER_UPLOAD_MAX_BYTES = 20 * 1024 * 1024;
+
+function createConverterState() {
+    return {
+        jobId: null,
+        fileName: "",
+        fileFormat: "",
+        expiresAt: null,
+        inspect: null,
+        selectedIds: new Set(),
+        classes: new Set(CONVERTER_DEFAULT_CLASSES),
+        skipTransparent: true,
+        skipBaseplate: false,
+        centerOrigin: false,
+        meshPartPlaceholders: false,
+        includeKeywords: "",
+        excludeKeywords: "",
+        boundsEnabled: false,
+        bounds: { centerX: 0, centerY: 0, centerZ: 0, radius: 50 },
+        scale: "1",
+        grouping: "by-model",
+        includeMtl: true,
+        outputFormat: "zip",
+        loadingInspect: false,
+        loadingExport: false,
+        loadingPreview: false,
+        summaryLoading: false,
+        summary: null,
+        summaryError: "",
+        summarySeq: 0,
+        summaryTimer: null,
+        uploadError: null,
+        exportError: null,
+        previewOpen: false,
+        previewRenderer: null,
+        previewScene: null,
+        previewCamera: null,
+        previewControls: null,
+        previewRaf: null,
+        previewResizeHandler: null,
+        previewObject: null
+    };
+}
+
+let converterState = createConverterState();
+
+function converterErrorMessage(code, fallback) {
+    const key = converterErrorKey(code);
+    if (key) {
+        const translated = t(key);
+        if (translated && translated !== key) return translated;
+    }
+    return fallback || t("converterErrorGeneric");
+}
+
+function converterDisplayError(error) {
+    if (!error) return "";
+    if (error.key) {
+        const translated = t(error.key);
+        if (translated && translated !== error.key) return translated;
+    }
+    if (error.code) {
+        const translated = converterErrorMessage(error.code, error.message);
+        if (translated) return translated;
+    }
+    return error.message || t("converterErrorGeneric");
+}
+
+function converterReasonLabel(reason) {
+    const key = `converterReason_${reason}`;
+    const translated = t(key);
+    return translated && translated !== key ? translated : reason;
+}
+
+function converterFormatExpiry(iso) {
+    if (!iso) return "";
+    const date = new Date(iso);
+    if (!Number.isFinite(date.getTime())) return "";
+    try {
+        return date.toLocaleTimeString(getCurrentLang() === "id" ? "id-ID" : "en-US", {
+            hour: "2-digit",
+            minute: "2-digit"
+        });
+    } catch {
+        return date.toISOString().slice(11, 16);
+    }
+}
+
+function buildConverterFilters() {
+    const state = converterState;
+    const filters = {
+        selectedIds: [...state.selectedIds],
+        classes: [...state.classes],
+        skipTransparent: Boolean(state.skipTransparent),
+        excludeNamePattern: state.excludeKeywords.trim(),
+        meshPartPlaceholders: Boolean(state.meshPartPlaceholders)
+    };
+    if (state.includeKeywords.trim()) {
+        filters.includeNamePattern = state.includeKeywords.trim();
+    }
+    if (state.boundsEnabled) {
+        filters.bounds = {
+            centerX: Number(state.bounds.centerX) || 0,
+            centerY: Number(state.bounds.centerY) || 0,
+            centerZ: Number(state.bounds.centerZ) || 0,
+            radius: Number(state.bounds.radius) || 0
+        };
+    }
+    return filters;
+}
+
+function buildConverterOptions(extra = {}) {
+    const state = converterState;
+    return {
+        scale: Number(state.scale) || 1,
+        centerOrigin: Boolean(state.centerOrigin),
+        grouping: state.grouping,
+        includeMtl: Boolean(state.includeMtl),
+        outputFormat: state.outputFormat,
+        meshPartPlaceholders: Boolean(state.meshPartPlaceholders),
+        ...extra
+    };
+}
+
+function disposeConverterPreview() {
+    const state = converterState;
+    if (!state) return;
+    if (state.previewRaf) {
+        cancelAnimationFrame(state.previewRaf);
+        state.previewRaf = null;
+    }
+    if (state.previewResizeHandler) {
+        window.removeEventListener("resize", state.previewResizeHandler);
+        state.previewResizeHandler = null;
+    }
+    if (state.previewControls && typeof state.previewControls.dispose === "function") {
+        state.previewControls.dispose();
+        state.previewControls = null;
+    }
+    if (state.previewObject) {
+        disposePreviewObject(state.previewObject);
+        state.previewObject = null;
+    }
+    if (state.previewScene) {
+        state.previewScene.clear();
+        state.previewScene = null;
+    }
+    if (state.previewRenderer) {
+        state.previewRenderer.dispose();
+        state.previewRenderer = null;
+    }
+    state.previewCamera = null;
+    state.previewOpen = false;
+    const wrap = document.getElementById("converterPreviewWrap");
+    if (wrap) wrap.hidden = true;
+    const stateEl = document.getElementById("converterPreviewState");
+    if (stateEl) {
+        stateEl.textContent = "";
+        stateEl.hidden = true;
+    }
+}
+
+function closeConverterPreview() {
+    disposeConverterPreview();
+}
+
+async function discardConverterJob(jobId) {
+    if (!jobId) return;
+    try {
+        await fetch(`${BACKEND_URL}/api/converter/${encodeURIComponent(jobId)}`, {
+            method: "DELETE",
+            credentials: "include",
+            headers: acceptLanguageHeaders()
+        });
+    } catch {
+        // Best-effort cleanup; server TTL also removes staged jobs.
+    }
+}
+
+function resetConverter(options = {}) {
+    const oldJobId = converterState.jobId;
+    if (converterState.summaryTimer) {
+        clearTimeout(converterState.summaryTimer);
+    }
+    converterState.summarySeq += 1;
+    disposeConverterPreview();
+    if (!options.skipDiscard && oldJobId) {
+        discardConverterJob(oldJobId);
+    }
+    converterState = createConverterState();
+    const fileInput = document.getElementById("converterFileInput");
+    if (fileInput) fileInput.value = "";
+    syncConverterInputs();
+    renderConverter();
+}
+
+function syncConverterInputs() {
+    const state = converterState;
+    const setChecked = (id, value) => {
+        const el = document.getElementById(id);
+        if (el) el.checked = Boolean(value);
+    };
+    const setValue = (id, value) => {
+        const el = document.getElementById(id);
+        if (el) el.value = String(value);
+    };
+    setChecked("converterSkipTransparent", state.skipTransparent);
+    setChecked("converterSkipBaseplate", state.skipBaseplate);
+    setChecked("converterCenterOrigin", state.centerOrigin);
+    setChecked("converterMeshPartPlaceholders", state.meshPartPlaceholders);
+    setChecked("converterBoundsEnabled", state.boundsEnabled);
+    setChecked("converterIncludeMtl", state.includeMtl);
+    setValue("converterIncludeKeywords", state.includeKeywords);
+    setValue("converterExcludeKeywords", state.excludeKeywords);
+    setValue("converterBoundsX", state.bounds.centerX);
+    setValue("converterBoundsY", state.bounds.centerY);
+    setValue("converterBoundsZ", state.bounds.centerZ);
+    setValue("converterBoundsRadius", state.bounds.radius);
+    setValue("converterScale", state.scale);
+    setValue("converterGrouping", state.grouping);
+    setValue("converterOutputFormat", state.outputFormat);
+    const boundsFields = document.getElementById("converterBoundsFields");
+    if (boundsFields) boundsFields.hidden = !state.boundsEnabled;
+}
+
+function renderConverterFileSummary() {
+    const el = document.getElementById("converterFileSummary");
+    if (!el) return;
+    const state = converterState;
+    el.replaceChildren();
+    if (!state.inspect) {
+        el.hidden = true;
+        return;
+    }
+    el.hidden = false;
+    const title = document.createElement("strong");
+    title.className = "converter-file-name";
+    title.textContent = state.fileName;
+    const info = document.createElement("span");
+    info.className = "converter-file-meta";
+    info.textContent = t("converterFileInfo", {
+        format: String(state.fileFormat || "").toUpperCase(),
+        instances: state.inspect.totalInstances
+    });
+    const expiry = document.createElement("span");
+    expiry.className = "converter-file-expiry";
+    expiry.textContent = t("converterExpiresAt", { time: converterFormatExpiry(state.expiresAt) });
+    el.append(title, info, expiry);
+}
+
+function renderConverterTree() {
+    const container = document.getElementById("converterTree");
+    if (!container) return;
+    container.replaceChildren();
+    const state = converterState;
+    const inspect = state.inspect;
+    if (!inspect) return;
+    const query = String(document.getElementById("converterTreeSearch")?.value || "").trim().toLowerCase();
+    const matches = (node) => {
+        if (!query) return true;
+        const haystack = `${node.name || ""} ${node.className || ""} ${node.path || ""}`.toLowerCase();
+        if (haystack.includes(query)) return true;
+        return (node.children || []).some((child) => matches(child));
+    };
+    const nodeClassSummary = (node) => {
+        const entries = Object.entries(node.classCounts || {})
+            .filter(([, count]) => Number(count) > 0)
+            .sort((a, b) => b[1] - a[1])
+            .slice(0, 3)
+            .map(([cls, count]) => `${cls}: ${count}`);
+        return entries.join(", ") || "—";
+    };
+    const build = (node) => {
+        if (!matches(node)) return null;
+        const wrapper = document.createElement("div");
+        wrapper.className = "converter-tree-node";
+        const row = document.createElement("label");
+        row.className = "converter-tree-row";
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.checked = state.selectedIds.has(node.id);
+        checkbox.dataset.converterNodeId = node.id;
+        checkbox.addEventListener("change", () => {
+            if (checkbox.checked) converterState.selectedIds.add(node.id);
+            else converterState.selectedIds.delete(node.id);
+            scheduleConverterSummary();
+        });
+        const name = document.createElement("span");
+        name.className = "converter-tree-name";
+        name.textContent = node.name || node.className;
+        const cls = document.createElement("span");
+        cls.className = "converter-tree-class";
+        cls.textContent = node.className;
+        const meta = document.createElement("span");
+        meta.className = "converter-tree-meta";
+        meta.textContent = t("converterNodeMeta", {
+            classes: nodeClassSummary(node),
+            count: Number(node.totalInstances) || 0
+        });
+        row.append(checkbox, name, cls, meta);
+        wrapper.append(row);
+        if (Array.isArray(node.sampleChildren) && node.sampleChildren.length) {
+            const samples = document.createElement("div");
+            samples.className = "converter-tree-samples";
+            samples.textContent = node.sampleChildren.join(", ");
+            samples.title = node.sampleChildren.join(", ");
+            wrapper.append(samples);
+        }
+        const childNodes = (node.children || []).map(build).filter(Boolean);
+        if (childNodes.length) {
+            const childrenEl = document.createElement("div");
+            childrenEl.className = "converter-tree-children";
+            for (const childEl of childNodes) childrenEl.append(childEl);
+            wrapper.append(childrenEl);
+        }
+        if (node.truncated) {
+            const truncated = document.createElement("div");
+            truncated.className = "converter-tree-truncated";
+            truncated.textContent = t("converterTreeTruncated");
+            wrapper.append(truncated);
+        }
+        return wrapper;
+    };
+    const treeEls = (inspect.tree || []).map(build).filter(Boolean);
+    if (!treeEls.length) {
+        const empty = document.createElement("div");
+        empty.className = "converter-tree-empty";
+        empty.textContent = t("converterTreeEmpty");
+        container.append(empty);
+        return;
+    }
+    for (const el of treeEls) container.append(el);
+}
+
+function renderConverterPills() {
+    const container = document.getElementById("converterClassPills");
+    if (!container) return;
+    container.replaceChildren();
+    const inspect = converterState.inspect;
+    if (!inspect) return;
+    for (const cls of CONVERTER_GEOMETRY_CLASSES) {
+        const count = Number((inspect.classCounts || {})[cls]) || 0;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "converter-pill";
+        btn.dataset.converterClass = cls;
+        const active = converterState.classes.has(cls);
+        btn.classList.toggle("is-active", active);
+        btn.setAttribute("aria-pressed", active ? "true" : "false");
+        btn.textContent = `${cls} (${count})`;
+        container.append(btn);
+    }
+}
+
+function renderConverterSummary() {
+    const el = document.getElementById("converterSummary");
+    const errEl = document.getElementById("converterSummaryError");
+    if (!el) return;
+    el.replaceChildren();
+    const state = converterState;
+    if (errEl) {
+        errEl.hidden = !state.summaryError;
+        errEl.textContent = state.summaryError || "";
+    }
+    if (!state.jobId) return;
+    if (state.summaryLoading) {
+        const loading = document.createElement("p");
+        loading.className = "converter-summary-loading";
+        loading.textContent = t("converterSummaryLoading");
+        el.append(loading);
+        return;
+    }
+    const summary = state.summary;
+    if (!summary) return;
+    const title = document.createElement("h4");
+    title.className = "converter-summary-title";
+    title.textContent = t("converterSummaryTitle");
+    el.append(title);
+    const grid = document.createElement("div");
+    grid.className = "converter-summary-grid";
+    const facts = [
+        [t("converterSummaryIncluded"), summary.includedParts],
+        [t("converterSummaryTriangles"), summary.triangles],
+        [t("converterSummaryVertices"), summary.vertices],
+        [t("converterSummaryMaterials"), summary.materials],
+        [t("converterSummaryGroups"), summary.groups],
+        [t("converterSummarySkipped"), summary.skippedTotal]
+    ];
+    for (const [label, value] of facts) {
+        const fact = document.createElement("div");
+        fact.className = "converter-summary-fact";
+        const dt = document.createElement("span");
+        dt.className = "converter-summary-label";
+        dt.textContent = label;
+        const dd = document.createElement("strong");
+        dd.className = "converter-summary-value";
+        dd.textContent = String(Number(value) || 0);
+        fact.append(dt, dd);
+        grid.append(fact);
+    }
+    el.append(grid);
+    if (!summary.includedParts) {
+        const empty = document.createElement("p");
+        empty.className = "converter-summary-empty";
+        empty.textContent = t("converterSummaryEmpty");
+        el.append(empty);
+    }
+    const skippedTitle = document.createElement("div");
+    skippedTitle.className = "converter-skipped-title";
+    skippedTitle.textContent = t("converterSummarySkipped");
+    el.append(skippedTitle);
+    if (Array.isArray(summary.skipped) && summary.skipped.length) {
+        const list = document.createElement("ul");
+        list.className = "converter-skipped-list";
+        for (const entry of summary.skipped) {
+            const li = document.createElement("li");
+            li.textContent = t("converterSummarySkippedItem", {
+                className: entry.className,
+                reason: converterReasonLabel(entry.reason),
+                count: entry.count
+            });
+            list.append(li);
+        }
+        el.append(list);
+    } else {
+        const none = document.createElement("p");
+        none.className = "converter-summary-empty";
+        none.textContent = t("converterSummaryNoSkipped");
+        el.append(none);
+    }
+}
+
+function renderConverterControls() {
+    const state = converterState;
+    const chooseBtn = document.getElementById("converterChooseBtn");
+    const exportBtn = document.getElementById("converterExportBtn");
+    const previewBtn = document.getElementById("converterPreviewBtn");
+    const dropzone = document.getElementById("converterDropzone");
+    if (chooseBtn) chooseBtn.disabled = state.loadingInspect;
+    if (exportBtn) {
+        exportBtn.disabled = !state.jobId || state.loadingExport;
+        exportBtn.textContent = state.loadingExport ? t("converterExporting") : t("converterExportBtn");
+    }
+    if (previewBtn) previewBtn.disabled = !state.jobId || state.loadingPreview;
+    if (dropzone) dropzone.classList.toggle("is-loading", state.loadingInspect);
+    document.querySelectorAll("[data-converter-step-chip]").forEach((chip) => {
+        const step = chip.dataset.converterStepChip;
+        const active = step === "1" ? !state.jobId : step === "2" ? Boolean(state.jobId) : Boolean(state.summary);
+        const done = step === "1" ? Boolean(state.jobId) : step === "2" ? Boolean(state.summary) : false;
+        chip.classList.toggle("is-active", active);
+        chip.classList.toggle("is-done", done);
+    });
+    const uploadError = document.getElementById("converterUploadError");
+    if (uploadError) {
+        const message = converterDisplayError(state.uploadError);
+        uploadError.hidden = !message;
+        uploadError.textContent = message;
+    }
+    const exportError = document.getElementById("converterExportError");
+    if (exportError) {
+        const message = converterDisplayError(state.exportError);
+        exportError.hidden = !message;
+        exportError.textContent = message;
+    }
+    const filterEmpty = document.getElementById("converterFilterEmpty");
+    const filterPanel = document.getElementById("converterFilterPanel");
+    const exportEmpty = document.getElementById("converterExportEmpty");
+    const exportPanel = document.getElementById("converterExportPanel");
+    const showExport = Boolean(state.jobId) || Boolean(state.exportError);
+    if (filterEmpty) filterEmpty.hidden = Boolean(state.jobId);
+    if (filterPanel) filterPanel.hidden = !state.jobId;
+    if (exportEmpty) exportEmpty.hidden = showExport;
+    if (exportPanel) exportPanel.hidden = !showExport;
+}
+
+function renderConverter() {
+    renderConverterFileSummary();
+    renderConverterTree();
+    renderConverterPills();
+    renderConverterSummary();
+    renderConverterControls();
+}
+
+function scheduleConverterSummary() {
+    const state = converterState;
+    if (!state.jobId) return;
+    if (state.summaryTimer) clearTimeout(state.summaryTimer);
+    state.summaryTimer = setTimeout(() => {
+        converterState.summaryTimer = null;
+        fetchConverterSummary();
+    }, 350);
+}
+
+async function fetchConverterSummary() {
+    const state = converterState;
+    const jobId = state.jobId;
+    if (!jobId) return;
+    const seq = ++state.summarySeq;
+    state.summaryLoading = true;
+    state.summaryError = "";
+    renderConverterSummary();
+    renderConverterControls();
+    try {
+        const response = await fetch(`${BACKEND_URL}/api/converter/export`, {
+            method: "POST",
+            credentials: "include",
+            headers: { ...acceptLanguageHeaders(), "Content-Type": "application/json" },
+            body: JSON.stringify({
+                jobId,
+                filters: buildConverterFilters(),
+                options: buildConverterOptions({ dryRun: true })
+            })
+        });
+        const data = await readJsonSafe(response);
+        if (seq !== state.summarySeq) return;
+        if (!response.ok || !data || !data.success) {
+            state.summary = null;
+            state.summaryError = converterErrorMessage(data && data.code, data && data.message) || t("converterSummaryError");
+            if (response.status === 404 || response.status === 410) {
+                state.jobId = null;
+            }
+        } else {
+            state.summary = data.summary;
+            state.summaryError = "";
+        }
+    } catch {
+        if (seq === state.summarySeq) {
+            state.summary = null;
+            state.summaryError = t("converterErrorOffline");
+        }
+    } finally {
+        if (seq === state.summarySeq) {
+            state.summaryLoading = false;
+            renderConverterSummary();
+            renderConverterControls();
+        }
+    }
+}
+
+async function handleConverterFile(file) {
+    const state = converterState;
+    if (state.loadingInspect) return;
+    const validationKey = validateConverterUploadFile(file, CONVERTER_UPLOAD_MAX_BYTES);
+    if (validationKey) {
+        state.uploadError = { key: validationKey };
+        renderConverterControls();
+        return;
+    }
+    const oldJobId = state.jobId;
+    if (state.summaryTimer) clearTimeout(state.summaryTimer);
+    state.summarySeq += 1;
+    disposeConverterPreview();
+    converterState = createConverterState();
+    converterState.loadingInspect = true;
+    renderConverter();
+    if (oldJobId) discardConverterJob(oldJobId);
+
+    const form = new FormData();
+    form.append("file", file, file.name);
+    try {
+        const response = await fetch(`${BACKEND_URL}/api/converter/inspect`, {
+            method: "POST",
+            credentials: "include",
+            headers: acceptLanguageHeaders(),
+            body: form
+        });
+        const data = await readJsonSafe(response);
+        if (!response.ok || !data || !data.success) {
+            converterState.loadingInspect = false;
+            converterState.uploadError = {
+                code: data && data.code,
+                message: data && data.message
+            };
+            renderConverter();
+            return;
+        }
+        const next = converterState;
+        next.loadingInspect = false;
+        next.jobId = data.jobId;
+        next.fileName = data.fileName;
+        next.fileFormat = data.fileFormat;
+        next.expiresAt = data.expiresAt;
+        next.inspect = data;
+        next.selectedIds = new Set();
+        const workspaceNodes = (data.tree || []).filter((node) => node.className === "Workspace");
+        const initialNodes = workspaceNodes.length ? workspaceNodes : (data.tree || []);
+        for (const node of initialNodes) next.selectedIds.add(node.id);
+        next.classes = new Set(CONVERTER_DEFAULT_CLASSES);
+        next.uploadError = null;
+        syncConverterInputs();
+        renderConverter();
+        fetchConverterSummary();
+    } catch {
+        converterState.loadingInspect = false;
+        converterState.uploadError = { key: "converterErrorOffline" };
+        renderConverter();
+    }
+}
+
+async function runConverterExport() {
+    const state = converterState;
+    if (!state.jobId || state.loadingExport) return;
+    state.loadingExport = true;
+    state.exportError = null;
+    renderConverterControls();
+    try {
+        const response = await fetch(`${BACKEND_URL}/api/converter/export`, {
+            method: "POST",
+            credentials: "include",
+            headers: { ...acceptLanguageHeaders(), "Content-Type": "application/json" },
+            body: JSON.stringify({
+                jobId: state.jobId,
+                filters: buildConverterFilters(),
+                options: buildConverterOptions()
+            })
+        });
+        if (!response.ok) {
+            const data = await readJsonSafe(response);
+            throw Object.assign(new Error("export failed"), {
+                code: data && data.code,
+                message: data && data.message
+            });
+        }
+        const blob = await response.blob();
+        const disposition = response.headers.get("content-disposition") || "";
+        const match = /filename="([^"]+)"/.exec(disposition);
+        const ext = state.outputFormat === "zip" ? "zip" : "obj";
+        const fallbackStem = String(state.fileName || "model").replace(/\.[^.]+$/, "").replace(/[^A-Za-z0-9._ -]/g, "_") || "model";
+        const filename = match ? match[1] : `${fallbackStem}_converted.${ext}`;
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = filename;
+        link.rel = "noopener";
+        link.style.display = "none";
+        document.body.append(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 2000);
+        showToast("success", t("converterExportSuccess"));
+        if (!state.summary) fetchConverterSummary();
+    } catch (error) {
+        if (error && (error.code === "converter_job_not_found" || error.code === "converter_job_expired")) {
+            state.jobId = null;
+        }
+        state.exportError = error && error.code
+            ? { code: error.code, message: error.message }
+            : { key: "converterErrorGeneric" };
+    } finally {
+        converterState.loadingExport = false;
+        renderConverterControls();
+    }
+}
+
+async function runConverterPreview() {
+    const state = converterState;
+    if (!state.jobId || state.loadingPreview) return;
+    disposeConverterPreview();
+    state.loadingPreview = true;
+    state.exportError = null;
+    const wrap = document.getElementById("converterPreviewWrap");
+    const canvasWrap = document.getElementById("converterPreviewCanvasWrap");
+    const stateEl = document.getElementById("converterPreviewState");
+    if (wrap) wrap.hidden = false;
+    if (stateEl) {
+        stateEl.textContent = t("converterPreviewLoading");
+        stateEl.hidden = false;
+    }
+    renderConverterControls();
+    try {
+        const response = await fetch(`${BACKEND_URL}/api/converter/export`, {
+            method: "POST",
+            credentials: "include",
+            headers: { ...acceptLanguageHeaders(), "Content-Type": "application/json" },
+            body: JSON.stringify({
+                jobId: state.jobId,
+                filters: buildConverterFilters(),
+                options: buildConverterOptions({ outputFormat: "obj", includeMtl: false })
+            })
+        });
+        if (!response.ok) {
+            const data = await readJsonSafe(response);
+            throw Object.assign(new Error("preview failed"), {
+                code: data && data.code,
+                message: data && data.message
+            });
+        }
+        const objText = await response.text();
+        const parsed = new OBJLoader().parse(objText);
+        let meshCount = 0;
+        parsed.traverse((child) => {
+            if (child.isMesh) meshCount += 1;
+        });
+        if (!meshCount) {
+            if (stateEl) {
+                stateEl.textContent = t("converterPreviewEmpty");
+                stateEl.hidden = false;
+            }
+            return;
+        }
+        if (!canvasWrap) return;
+        const oldCanvas = document.getElementById("converterPreviewCanvas");
+        const canvas = oldCanvas ? oldCanvas.cloneNode(false) : document.createElement("canvas");
+        canvas.id = "converterPreviewCanvas";
+        if (oldCanvas && oldCanvas.parentElement) oldCanvas.replaceWith(canvas);
+        else canvasWrap.prepend(canvas);
+        const width = Math.max(240, canvasWrap.clientWidth || 640);
+        const height = Math.max(200, canvasWrap.clientHeight || 360);
+        let renderer;
+        try {
+            renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
+        } catch {
+            if (stateEl) {
+                stateEl.textContent = t("converterPreviewUnavailable");
+                stateEl.hidden = false;
+            }
+            return;
+        }
+        renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+        renderer.setSize(width, height, false);
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(45, width / height, 0.01, 10000);
+        const controls = new OrbitControls(camera, canvas);
+        controls.enableDamping = true;
+        controls.dampingFactor = 0.08;
+        controls.autoRotate = true;
+        controls.autoRotateSpeed = 1.4;
+        scene.add(new THREE.AmbientLight(0xffffff, 1.5));
+        const keyLight = new THREE.DirectionalLight(0xffffff, 2.2);
+        keyLight.position.set(4, 8, 5);
+        scene.add(keyLight);
+        const fillLight = new THREE.DirectionalLight(0xffffff, 0.9);
+        fillLight.position.set(-5, 2, -4);
+        scene.add(fillLight);
+
+        const box = new THREE.Box3().setFromObject(parsed);
+        const sphere = box.getBoundingSphere(new THREE.Sphere());
+        const radius = Number.isFinite(sphere.radius) && sphere.radius > 0 ? sphere.radius : 1;
+        const center = sphere.center.clone();
+        parsed.position.sub(center);
+        camera.position.set(radius * 1.8, radius * 1.35, radius * 2.2);
+        camera.near = Math.max(radius / 1000, 0.001);
+        camera.far = Math.max(radius * 100, 100);
+        camera.updateProjectionMatrix();
+        controls.target.set(0, 0, 0);
+        controls.update();
+        scene.add(parsed);
+
+        converterState.previewOpen = true;
+        converterState.previewRenderer = renderer;
+        converterState.previewScene = scene;
+        converterState.previewCamera = camera;
+        converterState.previewControls = controls;
+        converterState.previewObject = parsed;
+        converterState.previewResizeHandler = () => {
+            if (!converterState.previewOpen) return;
+            const w = Math.max(220, canvasWrap.clientWidth || width);
+            const h = Math.max(180, canvasWrap.clientHeight || height);
+            camera.aspect = w / h;
+            camera.updateProjectionMatrix();
+            renderer.setSize(w, h, false);
+        };
+        window.addEventListener("resize", converterState.previewResizeHandler);
+        const animate = () => {
+            if (!converterState.previewOpen) return;
+            converterState.previewRaf = requestAnimationFrame(animate);
+            controls.update();
+            renderer.render(scene, camera);
+        };
+        animate();
+        if (stateEl) {
+            stateEl.textContent = t("converterPreviewHint");
+            stateEl.hidden = false;
+        }
+    } catch (error) {
+        if (error && (error.code === "converter_job_not_found" || error.code === "converter_job_expired")) {
+            converterState.jobId = null;
+        }
+        if (stateEl) {
+            stateEl.textContent = converterErrorMessage(error && error.code, error && error.message) || t("converterPreviewFailed");
+            stateEl.hidden = false;
+        }
+    } finally {
+        converterState.loadingPreview = false;
+        renderConverterControls();
+    }
+}
+
+function initConverterUI() {
+    const dropzone = document.getElementById("converterDropzone");
+    const fileInput = document.getElementById("converterFileInput");
+    const chooseBtn = document.getElementById("converterChooseBtn");
+    const resetBtn = document.getElementById("converterResetBtn");
+    const treeSearch = document.getElementById("converterTreeSearch");
+    const pills = document.getElementById("converterClassPills");
+    const exportBtn = document.getElementById("converterExportBtn");
+    const previewBtn = document.getElementById("converterPreviewBtn");
+    const previewClose = document.getElementById("converterPreviewClose");
+    if (!dropzone || !fileInput) return;
+
+    const openPicker = () => {
+        if (!converterState.loadingInspect) fileInput.click();
+    };
+    dropzone.addEventListener("click", openPicker);
+    dropzone.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            openPicker();
+        }
+    });
+    chooseBtn?.addEventListener("click", openPicker);
+    fileInput.addEventListener("change", () => {
+        const file = fileInput.files && fileInput.files[0];
+        fileInput.value = "";
+        if (file) handleConverterFile(file);
+    });
+    dropzone.addEventListener("dragenter", (event) => {
+        event.preventDefault();
+        dropzone.classList.add("is-dragover");
+    });
+    dropzone.addEventListener("dragover", (event) => {
+        event.preventDefault();
+        dropzone.classList.add("is-dragover");
+    });
+    dropzone.addEventListener("dragleave", () => {
+        dropzone.classList.remove("is-dragover");
+    });
+    dropzone.addEventListener("drop", (event) => {
+        event.preventDefault();
+        dropzone.classList.remove("is-dragover");
+        const file = event.dataTransfer && event.dataTransfer.files ? event.dataTransfer.files[0] : null;
+        if (file) handleConverterFile(file);
+    });
+    resetBtn?.addEventListener("click", () => resetConverter());
+    treeSearch?.addEventListener("input", () => renderConverterTree());
+    pills?.addEventListener("click", (event) => {
+        const btn = event.target.closest("[data-converter-class]");
+        if (!btn) return;
+        const cls = btn.dataset.converterClass;
+        if (converterState.classes.has(cls)) converterState.classes.delete(cls);
+        else converterState.classes.add(cls);
+        renderConverterPills();
+        scheduleConverterSummary();
+    });
+
+    document.getElementById("converterSkipTransparent")?.addEventListener("change", (event) => {
+        converterState.skipTransparent = event.target.checked;
+        scheduleConverterSummary();
+    });
+    document.getElementById("converterSkipBaseplate")?.addEventListener("change", (event) => {
+        converterState.skipBaseplate = event.target.checked;
+        const input = document.getElementById("converterExcludeKeywords");
+        if (event.target.checked) {
+            converterState.excludeKeywords = CONVERTER_DEFAULT_EXCLUDE;
+            if (input) input.value = CONVERTER_DEFAULT_EXCLUDE;
+        } else if (input && input.value.trim() === CONVERTER_DEFAULT_EXCLUDE) {
+            converterState.excludeKeywords = "";
+            input.value = "";
+        }
+        scheduleConverterSummary();
+    });
+    document.getElementById("converterExcludeKeywords")?.addEventListener("input", (event) => {
+        converterState.excludeKeywords = event.target.value;
+        const terms = parseConverterKeywords(event.target.value);
+        const defaults = parseConverterKeywords(CONVERTER_DEFAULT_EXCLUDE);
+        const hasAllDefaults = defaults.every((term) => terms.includes(term));
+        converterState.skipBaseplate = hasAllDefaults;
+        const checkbox = document.getElementById("converterSkipBaseplate");
+        if (checkbox) checkbox.checked = hasAllDefaults;
+        scheduleConverterSummary();
+    });
+    document.getElementById("converterIncludeKeywords")?.addEventListener("input", (event) => {
+        converterState.includeKeywords = event.target.value;
+        scheduleConverterSummary();
+    });
+    document.getElementById("converterCenterOrigin")?.addEventListener("change", (event) => {
+        converterState.centerOrigin = event.target.checked;
+        scheduleConverterSummary();
+    });
+    document.getElementById("converterMeshPartPlaceholders")?.addEventListener("change", (event) => {
+        converterState.meshPartPlaceholders = event.target.checked;
+        if (event.target.checked) {
+            converterState.classes.add("MeshPart");
+            renderConverterPills();
+        }
+        scheduleConverterSummary();
+    });
+    document.getElementById("converterBoundsEnabled")?.addEventListener("change", (event) => {
+        converterState.boundsEnabled = event.target.checked;
+        const fields = document.getElementById("converterBoundsFields");
+        if (fields) fields.hidden = !converterState.boundsEnabled;
+        scheduleConverterSummary();
+    });
+    for (const [id, key] of [
+        ["converterBoundsX", "centerX"],
+        ["converterBoundsY", "centerY"],
+        ["converterBoundsZ", "centerZ"],
+        ["converterBoundsRadius", "radius"]
+    ]) {
+        document.getElementById(id)?.addEventListener("input", (event) => {
+            const value = Number(event.target.value);
+            converterState.bounds[key] = Number.isFinite(value) ? value : 0;
+            scheduleConverterSummary();
+        });
+    }
+    document.getElementById("converterScale")?.addEventListener("change", (event) => {
+        converterState.scale = event.target.value || "1";
+        scheduleConverterSummary();
+    });
+    document.getElementById("converterGrouping")?.addEventListener("change", (event) => {
+        converterState.grouping = event.target.value || "by-model";
+        scheduleConverterSummary();
+    });
+    document.getElementById("converterIncludeMtl")?.addEventListener("change", (event) => {
+        converterState.includeMtl = event.target.checked;
+        scheduleConverterSummary();
+    });
+    document.getElementById("converterOutputFormat")?.addEventListener("change", (event) => {
+        converterState.outputFormat = event.target.value === "obj" ? "obj" : "zip";
+    });
+    exportBtn?.addEventListener("click", runConverterExport);
+    previewBtn?.addEventListener("click", runConverterPreview);
+    previewClose?.addEventListener("click", closeConverterPreview);
+    syncConverterInputs();
+    renderConverter();
+}
+
 initImageFallbackHandling();
 initAuthAndAccount();
 initAssetsUI();
+initConverterUI();
 
 setLanguage(getCurrentLang());
 

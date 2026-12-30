@@ -52,6 +52,9 @@
         <button type="button" class="nav-item" data-view="lookup">
             <span data-i18n="navUserLookup">User Lookup</span>
         </button>
+        <button type="button" class="nav-item" data-view="converter">
+            <span data-i18n="navConverter">Roblox Converter</span>
+        </button>
         <button type="button" class="nav-item" data-view="community">
             <span data-i18n="navCommunity">Community Assets</span>
         </button>
@@ -309,6 +312,144 @@
         <div id="communityTagChips" class="community-tag-chips" role="group" aria-label="Tags"></div>
         <div id="communityState" class="community-state" role="status" aria-live="polite"></div>
         <div id="communityGrid" class="community-grid"></div>
+    </div>
+</section>
+
+<section id="view-converter" class="app-view" hidden>
+    <div class="converter-view">
+        <div class="converter-header">
+            <div class="converter-heading">
+                <h2 data-i18n="converterTitle">Roblox Converter</h2>
+                <p data-i18n="converterSubtitle">Convert uploaded Roblox places and models (.rbxl, .rbxlx, .rbxm, .rbxmx) into filtered OBJ + MTL files.</p>
+            </div>
+            <span class="converter-stage-badge" data-i18n="converterStageBadge">Stage 1</span>
+        </div>
+
+        <div class="converter-steps" aria-hidden="true">
+            <span class="converter-step-chip is-active" data-converter-step-chip="1"><strong>1</strong> <span data-i18n="converterStepUpload">Upload</span></span>
+            <span class="converter-step-chip" data-converter-step-chip="2"><strong>2</strong> <span data-i18n="converterStepFilter">Inspect &amp; Filter</span></span>
+            <span class="converter-step-chip" data-converter-step-chip="3"><strong>3</strong> <span data-i18n="converterStepExport">Convert &amp; Download</span></span>
+        </div>
+
+        <div class="converter-grid">
+            <section class="converter-card" id="converterStepUpload" aria-labelledby="converterUploadHeading">
+                <div class="converter-card-head">
+                    <span class="converter-step-number">1</span>
+                    <h3 id="converterUploadHeading" data-i18n="converterStepUploadTitle">Upload Place or Model</h3>
+                </div>
+                <div id="converterDropzone" class="converter-dropzone" tabindex="0" role="button" aria-label="Upload Roblox file">
+                    <input type="file" id="converterFileInput" class="visually-hidden" accept=".rbxl,.rbxlx,.rbxm,.rbxmx">
+                    <span class="converter-drop-icon" aria-hidden="true">⬆</span>
+                    <p class="converter-drop-title" data-i18n="converterDropTitle">Drop a .rbxl, .rbxlx, .rbxm, or .rbxmx file here</p>
+                    <p class="converter-drop-sub" data-i18n="converterDropSub">or click to choose a file (max 20 MB)</p>
+                </div>
+                <p class="converter-stage-note" data-i18n="converterStageNote">Stage 1 converts Part shapes (Block, Ball, Cylinder), WedgePart, CornerWedgePart, and TrussPart. MeshParts (optional bounding-box placeholders), CSG UnionOperations, Terrain, Scripts, and Sounds are skipped and counted in report.json.</p>
+                <p id="converterUploadError" class="auth-error" role="alert" hidden></p>
+                <div id="converterFileSummary" class="converter-file-summary" hidden></div>
+                <div class="converter-upload-actions">
+                    <button type="button" id="converterChooseBtn" class="primary-button" data-i18n="converterChooseFile">Choose File</button>
+                    <button type="button" id="converterResetBtn" class="account-back-btn" data-i18n="converterReset">Reset</button>
+                </div>
+            </section>
+
+            <section class="converter-card" id="converterStepInspect" aria-labelledby="converterFilterHeading">
+                <div class="converter-card-head">
+                    <span class="converter-step-number">2</span>
+                    <h3 id="converterFilterHeading" data-i18n="converterStepFilterTitle">Inspect &amp; Filter</h3>
+                </div>
+                <div id="converterFilterEmpty" class="converter-empty" data-i18n="converterFilterEmpty">Upload a file to inspect its instance tree.</div>
+                <div id="converterFilterPanel" hidden>
+                    <div class="converter-field">
+                        <label for="converterTreeSearch" data-i18n="converterTreeSearch">Search containers</label>
+                        <input type="search" id="converterTreeSearch" data-i18n-placeholder="converterTreeSearchPlaceholder" placeholder="Search Workspace, Models, Folders...">
+                    </div>
+                    <div class="converter-tree" id="converterTree" role="group" aria-label="Container tree"></div>
+                    <div class="converter-field">
+                        <span class="converter-field-label" data-i18n="converterClassesLabel">Classes</span>
+                        <div id="converterClassPills" class="converter-pills" role="group" aria-label="Classes"></div>
+                    </div>
+                    <div class="converter-toggles">
+                        <label class="converter-check"><input type="checkbox" id="converterSkipTransparent" checked> <span data-i18n="converterSkipTransparent">Skip invisible parts</span></label>
+                        <label class="converter-check"><input type="checkbox" id="converterSkipBaseplate"> <span data-i18n="converterSkipBaseplate">Skip Baseplate/hitboxes</span></label>
+                        <label class="converter-check"><input type="checkbox" id="converterCenterOrigin"> <span data-i18n="converterCenterOrigin">Center at origin</span></label>
+                        <label class="converter-check"><input type="checkbox" id="converterMeshPartPlaceholders"> <span data-i18n="converterMeshPartPlaceholders">MeshPart bounding boxes</span></label>
+                    </div>
+                    <div class="converter-field-grid">
+                        <div class="converter-field">
+                            <label for="converterIncludeKeywords" data-i18n="converterIncludeKeywords">Include name keywords</label>
+                            <input type="text" id="converterIncludeKeywords" data-i18n-placeholder="converterKeywordsPlaceholder" placeholder="e.g. Block, Wheel (comma separated)" autocomplete="off">
+                        </div>
+                        <div class="converter-field">
+                            <label for="converterExcludeKeywords" data-i18n="converterExcludeKeywords">Exclude name keywords</label>
+                            <input type="text" id="converterExcludeKeywords" data-i18n-placeholder="converterExcludePlaceholder" placeholder="Baseplate, SpawnLocation, Hitbox, Barrier" autocomplete="off">
+                        </div>
+                    </div>
+                    <div class="converter-field">
+                        <label class="converter-check"><input type="checkbox" id="converterBoundsEnabled"> <span data-i18n="converterBoundsToggle">Filter by radius around point</span></label>
+                        <div id="converterBoundsFields" class="converter-bounds-grid" hidden>
+                            <input type="number" id="converterBoundsX" step="any" value="0" data-i18n-aria-label="converterBoundsCenterX" aria-label="Center X" placeholder="X">
+                            <input type="number" id="converterBoundsY" step="any" value="0" data-i18n-aria-label="converterBoundsCenterY" aria-label="Center Y" placeholder="Y">
+                            <input type="number" id="converterBoundsZ" step="any" value="0" data-i18n-aria-label="converterBoundsCenterZ" aria-label="Center Z" placeholder="Z">
+                            <input type="number" id="converterBoundsRadius" step="any" min="0" value="50" data-i18n-aria-label="converterBoundsRadius" aria-label="Radius" placeholder="Radius">
+                        </div>
+                    </div>
+                    <div class="converter-field-grid">
+                        <div class="converter-field">
+                            <label for="converterScale" data-i18n="converterScale">Scale</label>
+                            <select id="converterScale">
+                                <option value="1" data-i18n="converterScaleStuds">1 (studs)</option>
+                                <option value="0.28" data-i18n="converterScaleMeters">0.28 (meters)</option>
+                            </select>
+                        </div>
+                        <div class="converter-field">
+                            <label for="converterGrouping" data-i18n="converterGrouping">Grouping</label>
+                            <select id="converterGrouping">
+                                <option value="by-model" data-i18n="converterGroupingModel">By model</option>
+                                <option value="by-material" data-i18n="converterGroupingMaterial">By material</option>
+                                <option value="merged" data-i18n="converterGroupingMerged">Merged</option>
+                            </select>
+                        </div>
+                    </div>
+                    <div class="converter-toggles">
+                        <label class="converter-check"><input type="checkbox" id="converterIncludeMtl" checked> <span data-i18n="converterIncludeMtl">Include MTL materials</span></label>
+                    </div>
+                </div>
+            </section>
+
+            <section class="converter-card" id="converterStepExport" aria-labelledby="converterExportHeading">
+                <div class="converter-card-head">
+                    <span class="converter-step-number">3</span>
+                    <h3 id="converterExportHeading" data-i18n="converterStepExportTitle">Convert &amp; Download</h3>
+                </div>
+                <div id="converterExportEmpty" class="converter-empty" data-i18n="converterExportEmpty">Filters and export summary will appear after inspection.</div>
+                <div id="converterExportPanel" hidden>
+                    <div id="converterSummary" class="converter-summary" aria-live="polite"></div>
+                    <div id="converterSummaryError" class="auth-error" role="alert" hidden></div>
+                    <div class="converter-field">
+                        <label for="converterOutputFormat" data-i18n="converterOutputFormat">Output format</label>
+                        <select id="converterOutputFormat">
+                            <option value="zip" data-i18n="converterFormatZip">ZIP (.obj + .mtl + report.json)</option>
+                            <option value="obj" data-i18n="converterFormatObj">OBJ only</option>
+                        </select>
+                    </div>
+                    <div class="converter-export-actions">
+                        <button type="button" id="converterExportBtn" class="primary-button" data-i18n="converterExportBtn">Convert &amp; Download</button>
+                        <button type="button" id="converterPreviewBtn" class="account-back-btn" data-i18n="converterPreviewBtn">Preview 3D</button>
+                    </div>
+                    <p id="converterExportError" class="auth-error" role="alert" hidden></p>
+                    <div id="converterPreviewWrap" class="converter-preview-wrap" hidden>
+                        <div class="converter-preview-head">
+                            <strong data-i18n="converterPreviewTitle">3D Preview</strong>
+                            <button type="button" id="converterPreviewClose" class="account-back-btn" data-i18n="converterPreviewClose">Close Preview</button>
+                        </div>
+                        <div id="converterPreviewCanvasWrap" class="converter-preview-canvas-wrap">
+                            <canvas id="converterPreviewCanvas"></canvas>
+                            <div id="converterPreviewState" class="asset-preview-state" role="status" aria-live="polite"></div>
+                        </div>
+                    </div>
+                </div>
+            </section>
+        </div>
     </div>
 </section>
 

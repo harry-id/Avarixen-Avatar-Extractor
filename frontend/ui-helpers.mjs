@@ -916,3 +916,57 @@ export function assetFormatLabel(asset) {
     }
     return "Model";
 }
+
+export function validateConverterUploadFile(file, maxBytes = 20 * 1024 * 1024) {
+    if (!file) {
+        return "converterFileRequired";
+    }
+    const name = String(file.name || "").toLowerCase();
+    if (!/\.(rbxl|rbxlx|rbxm|rbxmx)$/.test(name)) {
+        return "converterFileType";
+    }
+    if (Number(file.size) > maxBytes) {
+        return "converterFileTooLarge";
+    }
+    return null;
+}
+
+export function parseConverterKeywords(value) {
+    if (Array.isArray(value)) {
+        return value.map((entry) => String(entry || "").trim().toLowerCase()).filter(Boolean).slice(0, 64);
+    }
+    if (typeof value !== "string") {
+        return [];
+    }
+    return value.split(",").map((entry) => entry.trim().toLowerCase()).filter(Boolean).slice(0, 64);
+}
+
+const CONVERTER_ERROR_KEY_MAP = Object.freeze({
+    converter_file_missing: "converterErrorFileMissing",
+    converter_invalid_type: "converterErrorInvalidType",
+    converter_empty_file: "converterErrorEmptyFile",
+    converter_too_large: "converterErrorTooLarge",
+    converter_invalid_magic: "converterErrorInvalidMagic",
+    converter_extension_mismatch: "converterErrorExtensionMismatch",
+    converter_xxe_rejected: "converterErrorXxe",
+    converter_corrupt_file: "converterErrorCorrupt",
+    converter_unsupported_chunk: "converterErrorUnsupportedChunk",
+    converter_encrypted_chunk: "converterErrorEncryptedChunk",
+    converter_decompression_bomb: "converterErrorBomb",
+    converter_too_many_instances: "converterErrorTooManyInstances",
+    converter_too_many_triangles: "converterErrorTooManyTriangles",
+    converter_timeout: "converterErrorTimeout",
+    converter_job_not_found: "converterErrorExpired",
+    converter_job_expired: "converterErrorExpired",
+    converter_invalid_job_id: "converterErrorExpired",
+    converter_rate_limited: "converterErrorRateLimited",
+    converter_invalid_request: "converterErrorGeneric",
+    converter_invalid_multipart: "converterErrorGeneric",
+    converter_invalid_filters: "converterErrorGeneric",
+    converter_invalid_options: "converterErrorGeneric",
+    converter_failed: "converterErrorGeneric"
+});
+
+export function converterErrorKey(code) {
+    return CONVERTER_ERROR_KEY_MAP[String(code || "")] || null;
+}
