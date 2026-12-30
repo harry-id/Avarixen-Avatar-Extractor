@@ -22,7 +22,8 @@ The live demo is hosted on GitHub Pages, with the API running on a server in Eur
 - `backend/` – Express API server (Roblox lookup, avatar metadata/download)
 - `frontend/` – Express static server + Three.js viewer UI
 - `downloads/` – generated avatar assets served by the frontend at `/assets/...`
-- `backend/storage/` – gitignored user uploads (profile pictures, pending/approved 3D models, temporary conversion cache); served only through `/api/media/*`
+- `backend/storage/` – gitignored user uploads (profile pictures, pending/approved 3D models, temporary conversion cache) and temporary converter jobs under `tmp/converter/`; served only through `/api/media/*`
+- Roblox Converter (Stage 1) – sidebar page converting uploaded `.rbxl`/`.rbxlx`/`.rbxm`/`.rbxmx` places/models into filtered OBJ/MTL ZIP exports via an isolated worker; limits are configurable with `CONVERTER_*` variables documented in `backend/.env.example`
 - `docs/` – API reference and test matrix
 
 ## Setup

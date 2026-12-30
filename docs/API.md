@@ -63,11 +63,12 @@ Auth and account endpoints use a split limit:
 - **Strict per-IP limiter** (`AUTH_RATE_LIMIT_MAX=10` / `AUTH_RATE_LIMIT_WINDOW_MS=900000`) applies only to `POST /api/auth/login`, `POST /api/auth/register`, and `POST /api/account/password`.
 - **Generous per-account limiter** (`ACCOUNT_RATE_LIMIT_MAX=60` / `ACCOUNT_RATE_LIMIT_WINDOW_MS=60000`) applies to normal authenticated account endpoints (`/api/account/profile`, `/api/account/sessions*`, `/api/account/prefs`, `/api/account/api-keys*`), keyed by authenticated account ID with IP fallback.
 - **Dedicated upload limiter** (`UPLOAD_RATE_LIMIT_MAX=10` / `UPLOAD_RATE_LIMIT_WINDOW_MS=900000`) applies only to multipart upload routes (`POST /api/account/avatar`, `POST /api/account/assets/upload`), keyed by account ID, so upload bursts never starve normal account calls.
+- **Dedicated converter limiter** (`CONVERTER_RATE_LIMIT_MAX=30` / `CONVERTER_RATE_LIMIT_WINDOW_MS=900000`) applies only to `/api/converter/*`, keyed by optional session account ID with IP fallback, separate from auth/account/upload buckets.
 
 Valid API keys presented on `/api/roblox/*` use their own per-key limit (`rate_limit_max`/minute, default 60) instead of the anonymous per-IP bucket. Requests carrying an invalid, revoked, or expired key return `401` and never fall back to guest access.
 
 ### Resource limits
-Downloads are admitted by `MAX_CONCURRENT_DOWNLOADS` / `MAX_DOWNLOAD_QUEUE` and bounded by `MAX_ASSET_BYTES`, `MAX_AVATAR_BYTES`, and `DOWNLOAD_TIMEOUT_MS`. Conversion and explorer parsing are admitted by `MAX_CONCURRENT_CONVERSIONS` / `MAX_CONVERSION_QUEUE` and `MAX_CONCURRENT_PARTS` / `MAX_PARTS_QUEUE`. OBJ inputs are limited by `MAX_OBJ_BYTES`, `MAX_OBJ_VERTICES`, and `MAX_OBJ_FACES`. Oversized inputs return `413`; exhausted queues return `503`.
+Downloads are admitted by `MAX_CONCURRENT_DOWNLOADS` / `MAX_DOWNLOAD_QUEUE` and bounded by `MAX_ASSET_BYTES`, `MAX_AVATAR_BYTES`, and `DOWNLOAD_TIMEOUT_MS`. Conversion and explorer parsing are admitted by `MAX_CONCURRENT_CONVERSIONS` / `MAX_CONVERSION_QUEUE` and `MAX_CONCURRENT_PARTS` / `MAX_PARTS_QUEUE`. OBJ inputs are limited by `MAX_OBJ_BYTES`, `MAX_OBJ_VERTICES`, and `MAX_OBJ_FACES`. Roblox Converter uploads are bounded by `CONVERTER_UPLOAD_MAX_BYTES`, `CONVERTER_MAX_DECOMPRESSED_BYTES`, `CONVERTER_MAX_INSTANCES`, `CONVERTER_MAX_OUTPUT_TRIANGLES`, and `CONVERTER_WORKER_TIMEOUT_MS`; oversized inputs return `413`, triangle overflow returns `422`, and timeouts return `504`. Oversized inputs return `413`; exhausted queues return `503`.
 
 ### CORS
 Controlled by `CORS_ORIGINS` (comma-separated). Credentialed requests echo only exact allowlisted origins (never `*`) and set `Access-Control-Allow-Credentials: true`. If unset in development, CORS is permissive with a warning. Production requires explicit origins.
@@ -213,6 +214,19 @@ Admin moderation routes (session + `role === 'admin'` + Origin CSRF + JSON):
 | `PATCH` | `/api/admin/assets/:publicId` | Hide or restore an asset (`moderationStatus`, optional `moderationReason` 0–200 chars). Audit `admin_asset_moderated`. |
 
 `npm run storage:prune` (and a daily unref'd timer in `server.js`) runs `pruneRejectedUploads()`, deleting rejected folders older than `REJECTED_UPLOAD_TTL_DAYS` and never touching approved assets.
+
+### Roblox Converter (Stage 1)
+Guest-accessible conversion of uploaded Roblox places/models (`.rbxl`, `.rbxlx`, `.rbxm`, `.rbxmx`) into filtered `.obj` + `.mtl` (ZIP) or `.obj` only. Parsing and export run strictly inside an isolated worker thread (`backend/worker/roblox-converter-worker.js`, empty env; limits/paths passed via `workerData`). Uploads are validated by content magic, not extension alone; XML rejects DTD/ENTITY declarations (XXE/billion-laughs); binary parsing supports `META`/`SSTR`/`INST`/`PROP`/`PRNT` with LZ4 and Zstd chunks using Node 22 built-in Zstd + a self-contained LZ4 block decoder (no new native dependencies). Staged sessions live under `<STORAGE_DIR>/tmp/converter/<jobId>/` with a 15-minute TTL and automatic maintenance/timer cleanup; nothing is served statically.
+
+Limits (`backend/.env.example` § Roblox Converter): `CONVERTER_UPLOAD_MAX_BYTES` (20 MiB), `CONVERTER_MAX_DECOMPRESSED_BYTES` (64 MiB cumulative), `CONVERTER_MAX_INSTANCES` (50000), `CONVERTER_MAX_OUTPUT_TRIANGLES` (250000), `CONVERTER_WORKER_TIMEOUT_MS` (30000), `CONVERTER_JOB_TTL_MS` (900000), `CONVERTER_MAX_TREE_NODES` (400), `CONVERTER_MAX_TREE_DEPTH` (6), and `CONVERTER_RATE_LIMIT_*` (30 / 15 min).
+
+| Method | Path | Auth | Description |
+|---|---|---|---|
+| `POST` | `/api/converter/inspect` | Guest (optional session) + Origin CSRF | Multipart `file` upload. Returns `{ jobId, fileName, fileFormat, totalInstances, classCounts, tree, skippedSummary, expiresAt }`. Tree is capped by node/depth limits and exposes container nodes with `childCount`, `totalInstances`, `classCounts`, and `sampleChildren`. Errors: `400` invalid magic/type/XXE/corrupt/unsupported chunk, `413` oversize, `504` timeout, `429` `converter_rate_limited`. |
+| `POST` | `/api/converter/export` | Guest (optional session) + Origin CSRF | JSON `{ jobId, filters, options }`. Filters: `selectedIds`/`includePaths` (default `Workspace`), `classes` allowlist (`Part`, `WedgePart`, `CornerWedgePart`, `TrussPart`, `MeshPart`), `skipTransparent` (default `true`), `minTransparency`, `includeNamePattern`/`excludeNamePattern` (plain comma-separated substrings), `bounds { centerX, centerY, centerZ, radius }`, `meshPartPlaceholders`. Options: `scale` (default `1`, preset `0.28`), `centerOrigin`, `grouping` (`by-model`/`by-material`/`merged`), `includeMtl`, `outputFormat` (`zip`/`obj`), and `dryRun`/`summaryOnly` (returns JSON summary/report without writing a file). ZIP bundles `model.obj`, `model.mtl`, and `report.json`. Streams output with `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, and safe `<stem>_converted.(zip|obj)` filename. |
+| `DELETE` | `/api/converter/:jobId` | Guest (optional session) + Origin CSRF | Discard a staged job early (`{ success: true, discarded }`). |
+
+Geometry supports `Part` (`Block`, `Ball`, `Cylinder`), `WedgePart`, `CornerWedgePart`, and `TrussPart` with exact `CFrame` (position + 3x3 matrix) and `Size`; `Script`/`LocalScript`/`ModuleScript`, `Sound`, `Terrain`, `UnionOperation`, and raw `MeshPart` (unless placeholder boxes are enabled) are skipped and recorded by class/reason in `report.json`. Oversized output returns `422 converter_too_many_triangles`; expired jobs return `410 converter_job_expired`.
 
 ### Example — profile and preferences
 ```bash
