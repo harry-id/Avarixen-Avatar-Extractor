@@ -25,6 +25,7 @@ const {
     attachDiscordAuthRoutes,
     attachOauthAccountRoutes
 } = require("./oauth");
+const { attachAccountAssetRoutes } = require("./assets");
 const {
     MAX_ACTIVE_KEYS,
     DEFAULT_API_KEY_SCOPES,
@@ -1098,6 +1099,15 @@ function createAccountRouter(options = {}) {
         sessionHelpers: { issueSession, setSessionCookie, toSelfUser, safeAudit }
     });
     attachOauthAccountRoutes(router, { service: oauthService });
+
+    // Published Assets owner routes (session + CSRF + account limiter; no API keys).
+    const assetService = options.assetService || require("./assets").createAssetsService({
+        repository,
+        config,
+        now,
+        log
+    });
+    attachAccountAssetRoutes(router, { service: assetService });
 
     router.patch("/profile", async (req, res) => {
         const lang = getLang(req);

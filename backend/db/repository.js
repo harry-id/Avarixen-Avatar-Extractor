@@ -191,6 +191,46 @@ function mapAuthChallenge(row) {
     };
 }
 
+function mapPublishedAsset(row) {
+    if (!row) {
+        return null;
+    }
+    const tags = parseJsonColumn(row.tags_json);
+    const preset = parseJsonColumn(row.preset_json);
+    return {
+        id: row.id,
+        publicId: row.public_id,
+        userId: row.user_id,
+        robloxUserId: row.roblox_user_id === null || row.roblox_user_id === undefined
+            ? null
+            : String(row.roblox_user_id),
+        robloxUsername: row.roblox_username || "",
+        title: row.title,
+        description: row.description || "",
+        tags: Array.isArray(tags)
+            ? tags.filter((tag) => typeof tag === "string")
+            : [],
+        preset: preset && typeof preset === "object" && !Array.isArray(preset)
+            ? preset
+            : null,
+        thumbnailUrl: row.thumbnail_url ?? null,
+        visibility: row.visibility || "public",
+        moderationStatus: row.moderation_status || "active",
+        moderationReason: row.moderation_reason ?? null,
+        likeCount: Number(row.like_count) || 0,
+        likedByMe: row.liked_by_me === true || Number(row.liked_by_me) === 1,
+        author: row.author_username
+            ? {
+                publicId: row.author_public_id,
+                username: row.author_username,
+                displayName: row.author_display_name || row.author_username
+            }
+            : null,
+        createdAt: row.created_at ?? null,
+        updatedAt: row.updated_at ?? null
+    };
+}
+
 function mapSession(row, prefix = "s_") {
     if (!row) {
         return null;
@@ -898,6 +938,340 @@ function createMysqlRepository(pool) {
             return result && result.affectedRows ? result.affectedRows : 0;
         },
 
+        async createPublishedAsset(asset) {
+            const [result] = await pool.execute(
+                `INSERT INTO published_assets
+                    (public_id, user_id, roblox_user_id, roblox_username, title,
+                     description, tags_json, preset_json, thumbnail_url, visibility,
+                     moderation_status, moderation_reason, like_count, created_at, updated_at)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                [
+                    asset.publicId,
+                    asset.userId,
+                    asset.robloxUserId,
+                    asset.robloxUsername || "",
+                    asset.title,
+                    asset.description || "",
+                    asset.tags === undefined || asset.tags === null
+                        ? null
+                        : JSON.stringify(asset.tags),
+                    asset.preset === undefined || asset.preset === null
+                        ? null
+                        : JSON.stringify(asset.preset),
+                    asset.thumbnailUrl ?? null,
+                    asset.visibility || "public",
+                    asset.moderationStatus || "active",
+                    asset.moderationReason ?? null,
+                    Number(asset.likeCount) || 0,
+                    asset.createdAt || new Date(),
+                    asset.updatedAt || asset.createdAt || new Date()
+                ]
+            );
+            return repository.findPublishedAssetById(result.insertId);
+        },
+
+        async findPublishedAssetById(id) {
+            const [rows] = await pool.execute(
+                `SELECT a.*, u.public_id AS author_public_id,
+                        u.username AS author_username,
+                        u.display_name AS author_display_name,
+                        0 AS liked_by_me
+                 FROM published_assets a
+                 JOIN users u ON u.id = a.user_id
+                 WHERE a.id = ?
+                 LIMIT 1`,
+                [id]
+            );
+            return mapPublishedAsset(rows[0]);
+        },
+
+        async findPublishedAssetByPublicId(publicId, viewerUserId = null) {
+            const [rows] = await pool.execute(
+                `SELECT a.*, u.public_id AS author_public_id,
+                        u.username AS author_username,
+                        u.display_name AS author_display_name,
+                        (SELECT COUNT(*) FROM published_asset_likes l
+                          WHERE l.asset_id = a.id AND l.user_id = ?) AS liked_by_me
+                 FROM published_assets a
+                 JOIN users u ON u.id = a.user_id
+                 WHERE a.public_id = ?
+                 LIMIT 1`,
+                [viewerUserId ?? null, publicId]
+            );
+            return mapPublishedAsset(rows[0]);
+        },
+
+        async findPublishedAssetByPublicIdForUser(publicId, userId) {
+            const [rows] = await pool.execute(
+                `SELECT a.*, u.public_id AS author_public_id,
+                        u.username AS author_username,
+                        u.display_name AS author_display_name,
+                        (SELECT COUNT(*) FROM published_asset_likes l
+                          WHERE l.asset_id = a.id AND l.user_id = ?) AS liked_by_me
+                 FROM published_assets a
+                 JOIN users u ON u.id = a.user_id
+                 WHERE a.public_id = ? AND a.user_id = ?
+                 LIMIT 1`,
+                [userId, publicId, userId]
+            );
+            return mapPublishedAsset(rows[0]);
+        },
+
+        async listPublishedAssets({
+            q = "",
+            tag = "",
+            rig = "",
+            sort = "newest",
+            limit = 12,
+            offset = 0,
+            viewerUserId = null
+        } = {}) {
+            const where = [
+                "a.visibility = 'public'",
+                "a.moderation_status = 'active'",
+                "u.status = 'active'"
+            ];
+            const params = [];
+            if (q) {
+                const like = `%${String(q).replace(/[\\%_]/g, "\\$&")}%`;
+                where.push(
+                    "(a.title LIKE ? OR a.description LIKE ? OR a.roblox_username LIKE ? OR u.username LIKE ? OR a.public_id LIKE ? OR a.tags_json LIKE ?)"
+                );
+                params.push(like, like, like, like, like, like);
+            }
+            if (tag) {
+                where.push("JSON_CONTAINS(a.tags_json, JSON_QUOTE(?))");
+                params.push(tag);
+            }
+            if (rig) {
+                where.push("JSON_UNQUOTE(JSON_EXTRACT(a.preset_json, '$.rigVersion')) = ?");
+                params.push(rig);
+            }
+            const whereSql = `WHERE ${where.join(" AND ")}`;
+            const [[countRow]] = await pool.execute(
+                `SELECT COUNT(*) AS n
+                 FROM published_assets a
+                 JOIN users u ON u.id = a.user_id
+                 ${whereSql}`,
+                params
+            );
+            const orderSql = sort === "popular"
+                ? "a.like_count DESC, a.created_at DESC, a.id DESC"
+                : "a.created_at DESC, a.id DESC";
+            const [rows] = await pool.execute(
+                `SELECT a.*, u.public_id AS author_public_id,
+                        u.username AS author_username,
+                        u.display_name AS author_display_name,
+                        (SELECT COUNT(*) FROM published_asset_likes l
+                          WHERE l.asset_id = a.id AND l.user_id = ?) AS liked_by_me
+                 FROM published_assets a
+                 JOIN users u ON u.id = a.user_id
+                 ${whereSql}
+                 ORDER BY ${orderSql}
+                 LIMIT ? OFFSET ?`,
+                [viewerUserId ?? null, ...params, limit, offset]
+            );
+            return {
+                assets: rows.map(mapPublishedAsset),
+                total: Number(countRow && countRow.n) || 0
+            };
+        },
+
+        async listPublishedAssetsByUsername(username, viewerUserId = null) {
+            const [rows] = await pool.execute(
+                `SELECT a.*, u.public_id AS author_public_id,
+                        u.username AS author_username,
+                        u.display_name AS author_display_name,
+                        (SELECT COUNT(*) FROM published_asset_likes l
+                          WHERE l.asset_id = a.id AND l.user_id = ?) AS liked_by_me
+                 FROM published_assets a
+                 JOIN users u ON u.id = a.user_id
+                 WHERE u.username = ?
+                   AND u.status = 'active'
+                   AND a.visibility = 'public'
+                   AND a.moderation_status = 'active'
+                 ORDER BY a.created_at DESC, a.id DESC`,
+                [viewerUserId ?? null, username]
+            );
+            return rows.map(mapPublishedAsset);
+        },
+
+        async listPublishedAssetsByUserId(userId) {
+            const [rows] = await pool.execute(
+                `SELECT a.*, u.public_id AS author_public_id,
+                        u.username AS author_username,
+                        u.display_name AS author_display_name,
+                        (SELECT COUNT(*) FROM published_asset_likes l
+                          WHERE l.asset_id = a.id AND l.user_id = ?) AS liked_by_me
+                 FROM published_assets a
+                 JOIN users u ON u.id = a.user_id
+                 WHERE a.user_id = ?
+                 ORDER BY a.created_at DESC, a.id DESC`,
+                [userId, userId]
+            );
+            return rows.map(mapPublishedAsset);
+        },
+
+        async countPublishedAssetsByUserId(userId) {
+            const [[row]] = await pool.execute(
+                "SELECT COUNT(*) AS n FROM published_assets WHERE user_id = ?",
+                [userId]
+            );
+            return Number(row && row.n) || 0;
+        },
+
+        async updatePublishedAsset(publicId, userId, changes, when) {
+            const sets = [];
+            const params = [];
+            if (Object.prototype.hasOwnProperty.call(changes, "title")) {
+                sets.push("title = ?");
+                params.push(changes.title);
+            }
+            if (Object.prototype.hasOwnProperty.call(changes, "description")) {
+                sets.push("description = ?");
+                params.push(changes.description);
+            }
+            if (Object.prototype.hasOwnProperty.call(changes, "tags")) {
+                sets.push("tags_json = ?");
+                params.push(changes.tags === null ? null : JSON.stringify(changes.tags));
+            }
+            if (Object.prototype.hasOwnProperty.call(changes, "preset")) {
+                sets.push("preset_json = ?");
+                params.push(changes.preset === null ? null : JSON.stringify(changes.preset));
+            }
+            if (Object.prototype.hasOwnProperty.call(changes, "thumbnailUrl")) {
+                sets.push("thumbnail_url = ?");
+                params.push(changes.thumbnailUrl ?? null);
+            }
+            if (Object.prototype.hasOwnProperty.call(changes, "visibility")) {
+                sets.push("visibility = ?");
+                params.push(changes.visibility);
+            }
+            sets.push("updated_at = ?");
+            params.push(when || new Date());
+            const [result] = await pool.execute(
+                `UPDATE published_assets SET ${sets.join(", ")}
+                 WHERE public_id = ? AND user_id = ?`,
+                [...params, publicId, userId]
+            );
+            if (!result || !result.affectedRows) {
+                return null;
+            }
+            return repository.findPublishedAssetByPublicIdForUser(publicId, userId);
+        },
+
+        async deletePublishedAssetForUser(publicId, userId) {
+            const [result] = await pool.execute(
+                "DELETE FROM published_assets WHERE public_id = ? AND user_id = ?",
+                [publicId, userId]
+            );
+            return Boolean(result && result.affectedRows > 0);
+        },
+
+        async togglePublishedAssetLike(assetId, userId, when) {
+            const connection = await pool.getConnection();
+            try {
+                await connection.beginTransaction();
+                const [assetRows] = await connection.execute(
+                    "SELECT id FROM published_assets WHERE id = ? FOR UPDATE",
+                    [assetId]
+                );
+                if (!assetRows.length) {
+                    await connection.rollback();
+                    return null;
+                }
+                const [insertResult] = await connection.execute(
+                    `INSERT IGNORE INTO published_asset_likes (asset_id, user_id, created_at)
+                     VALUES (?, ?, ?)`,
+                    [assetId, userId, when || new Date()]
+                );
+                let liked;
+                if (insertResult && insertResult.affectedRows > 0) {
+                    liked = true;
+                } else {
+                    await connection.execute(
+                        "DELETE FROM published_asset_likes WHERE asset_id = ? AND user_id = ?",
+                        [assetId, userId]
+                    );
+                    liked = false;
+                }
+                const [[countRow]] = await connection.execute(
+                    "SELECT COUNT(*) AS n FROM published_asset_likes WHERE asset_id = ?",
+                    [assetId]
+                );
+                const likeCount = Number(countRow && countRow.n) || 0;
+                await connection.execute(
+                    "UPDATE published_assets SET like_count = ? WHERE id = ?",
+                    [likeCount, assetId]
+                );
+                await connection.commit();
+                return { liked, likeCount };
+            } catch (error) {
+                await connection.rollback().catch(() => {});
+                throw error;
+            } finally {
+                connection.release();
+            }
+        },
+
+        async listAdminAssets({ q = "", status = "", limit = 20, offset = 0 } = {}) {
+            const where = [];
+            const params = [];
+            if (q) {
+                const like = `%${String(q).replace(/[\\%_]/g, "\\$&")}%`;
+                where.push(
+                    "(a.title LIKE ? OR a.description LIKE ? OR a.roblox_username LIKE ? OR u.username LIKE ? OR a.public_id LIKE ? OR a.tags_json LIKE ?)"
+                );
+                params.push(like, like, like, like, like, like);
+            }
+            if (status) {
+                where.push("a.moderation_status = ?");
+                params.push(status);
+            }
+            const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
+            const [[countRow]] = await pool.execute(
+                `SELECT COUNT(*) AS n
+                 FROM published_assets a
+                 JOIN users u ON u.id = a.user_id
+                 ${whereSql}`,
+                params
+            );
+            const [rows] = await pool.execute(
+                `SELECT a.*, u.public_id AS author_public_id,
+                        u.username AS author_username,
+                        u.display_name AS author_display_name,
+                        0 AS liked_by_me
+                 FROM published_assets a
+                 JOIN users u ON u.id = a.user_id
+                 ${whereSql}
+                 ORDER BY a.created_at DESC, a.id DESC
+                 LIMIT ? OFFSET ?`,
+                [...params, limit, offset]
+            );
+            return {
+                assets: rows.map(mapPublishedAsset),
+                total: Number(countRow && countRow.n) || 0
+            };
+        },
+
+        async moderatePublishedAsset(publicId, changes, when) {
+            const [result] = await pool.execute(
+                `UPDATE published_assets
+                 SET moderation_status = ?, moderation_reason = ?, updated_at = ?
+                 WHERE public_id = ?`,
+                [
+                    changes.moderationStatus,
+                    changes.moderationReason ?? null,
+                    when || new Date(),
+                    publicId
+                ]
+            );
+            if (!result || !result.affectedRows) {
+                return null;
+            }
+            return repository.findPublishedAssetByPublicId(publicId, null);
+        },
+
         async ping() {
             const started = Date.now();
             await pool.query("SELECT 1");
@@ -920,5 +1294,6 @@ module.exports = {
     mapPasskey,
     mapOauthAccount,
     mapAuthChallenge,
+    mapPublishedAsset,
     DEFAULT_API_KEY_SCOPES
 };

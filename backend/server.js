@@ -55,6 +55,10 @@ const {
     createPublicUserHandler,
     createProvidersHandler
 } = require("./auth");
+const {
+    createCommunityAssetsRouter,
+    createUserAssetsHandler
+} = require("./assets");
 
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -648,6 +652,31 @@ app.use(
         clientIdentityMode: clientIdentity.mode,
         accountRateLimitMax: accountRateMax,
         accountRateLimitWindowMs: accountRateWindowMs,
+        log: (...args) => console.error(...args)
+    })
+);
+
+// Public community assets (guest-accessible reads + authenticated like toggle).
+app.use(
+    "/api/community",
+    createCommunityAssetsRouter({
+        repository: authRepository,
+        config: authConfig,
+        corsOrigins,
+        production: isProduction,
+        getClientIp,
+        clientIdentityMode: clientIdentity.mode,
+        accountRateLimitMax: accountRateMax,
+        accountRateLimitWindowMs: accountRateWindowMs,
+        log: (...args) => console.error(...args)
+    })
+);
+
+app.get(
+    "/api/users/:username/assets",
+    createUserAssetsHandler({
+        repository: authRepository,
+        config: authConfig,
         log: (...args) => console.error(...args)
     })
 );

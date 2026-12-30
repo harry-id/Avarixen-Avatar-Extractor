@@ -13,6 +13,11 @@ const { getLang, t } = require("./i18n");
 const { createSessionMiddleware, isAllowedOrigin } = require("./auth");
 const { toPublicApiKey, apiKeyStatus } = require("./api-keys");
 const { version: APP_VERSION } = require("./package.json");
+const {
+    toPublicAsset,
+    validateModerationReason,
+    MODERATION_STATUSES
+} = require("./assets");
 
 const ROLES = ["user", "admin"];
 const STATUSES = ["active", "suspended"];
@@ -412,6 +417,122 @@ function createAdminRouter(options = {}) {
             });
         } catch (error) {
             log("[admin] api key revoke failed:", error && error.message);
+            return res.status(500).json({
+                success: false,
+                message: t(lang, "error.internal")
+            });
+        }
+    });
+
+    router.get("/assets", async (req, res) => {
+        const lang = getLang(req);
+        try {
+            const { page, limit, offset } = parsePageLimit(req.query);
+            const q = typeof req.query.q === "string" ? req.query.q.trim().slice(0, 100) : "";
+            const status = typeof req.query.status === "string" ? req.query.status.trim() : "";
+            if (status && !MODERATION_STATUSES.includes(status)) {
+                return res.status(400).json({
+                    success: false,
+                    message: t(lang, "admin.invalid_status")
+                });
+            }
+            const result = await repository.listAdminAssets({
+                q,
+                status,
+                limit,
+                offset
+            });
+            return res.json({
+                success: true,
+                assets: (result.assets || []).map((asset) => toPublicAsset(asset, {
+                    includeModeration: true
+                })),
+                total: result.total || 0,
+                page,
+                limit
+            });
+        } catch (error) {
+            log("[admin] asset list failed:", error && error.message);
+            return res.status(500).json({
+                success: false,
+                message: t(lang, "error.internal")
+            });
+        }
+    });
+
+    router.patch("/assets/:publicId", async (req, res) => {
+        const lang = getLang(req);
+        const publicId = typeof req.params.publicId === "string"
+            ? req.params.publicId.trim()
+            : "";
+        const body = isPlainObject(req.body) ? req.body : {};
+        const statusRaw = Object.prototype.hasOwnProperty.call(body, "moderationStatus")
+            ? body.moderationStatus
+            : body.moderation_status;
+        if (typeof statusRaw !== "string" || !MODERATION_STATUSES.includes(statusRaw)) {
+            return res.status(400).json({
+                success: false,
+                message: t(lang, "admin.invalid_status")
+            });
+        }
+        const hasReason = Object.prototype.hasOwnProperty.call(body, "moderationReason")
+            || Object.prototype.hasOwnProperty.call(body, "moderation_reason");
+        const reasonRaw = Object.prototype.hasOwnProperty.call(body, "moderationReason")
+            ? body.moderationReason
+            : body.moderation_reason;
+        const reason = validateModerationReason(reasonRaw);
+        if (!reason.ok) {
+            return res.status(400).json({
+                success: false,
+                message: t(lang, "admin.invalid_moderation_reason")
+            });
+        }
+        try {
+            const target = await repository.findPublishedAssetByPublicId(publicId, null);
+            if (!target) {
+                return res.status(404).json({
+                    success: false,
+                    message: t(lang, "admin.asset_not_found")
+                });
+            }
+            const nextReason = statusRaw === "active"
+                ? (hasReason ? reason.value : null)
+                : (hasReason ? reason.value : (target.moderationReason ?? null));
+            const nowDate = now();
+            const updated = await repository.moderatePublishedAsset(
+                publicId,
+                {
+                    moderationStatus: statusRaw,
+                    moderationReason: nextReason
+                },
+                nowDate
+            );
+            if (!updated) {
+                return res.status(404).json({
+                    success: false,
+                    message: t(lang, "admin.asset_not_found")
+                });
+            }
+            await safeAudit(repository, {
+                actorUserId: req.auth.user.id,
+                targetType: "asset",
+                targetId: publicId,
+                action: "admin_asset_moderated",
+                metadata: {
+                    title: target.title,
+                    moderationStatus: statusRaw,
+                    moderationReason: nextReason,
+                    ownerUsername: target.author ? target.author.username : null
+                },
+                createdAt: nowDate
+            }, log);
+            return res.json({
+                success: true,
+                message: t(lang, "admin.asset_moderated"),
+                asset: toPublicAsset(updated, { includeModeration: true })
+            });
+        } catch (error) {
+            log("[admin] asset moderation failed:", error && error.message);
             return res.status(500).json({
                 success: false,
                 message: t(lang, "error.internal")
