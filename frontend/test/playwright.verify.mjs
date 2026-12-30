@@ -835,7 +835,7 @@ test.describe("batch 2 regressions", () => {
             page.locator("#unsetApiBaseUrl").click()
         ]);
         await expect.poll(() =>
-            healthUrls.slice(beforeUnset).some((u) => u.includes("api.harrycore.web.id/api/health"))
+            healthUrls.slice(beforeUnset).some((u) => u === `${BASE}/api/health`)
         ).toBe(true);
         expect(await page.evaluate(() => localStorage.getItem("aae_api_base_url"))).toBeNull();
     }, 30000);
@@ -6926,7 +6926,18 @@ test.describe("v1.4.0-beta.6 media uploads and review queue", () => {
         const downloadPromise = page.waitForEvent("download");
         await uploadedCard.locator("[data-community-download]").click();
         const download = await downloadPromise;
-        expect(download.suggestedFilename()).toContain("model.gltf");
+        expect(download.url()).toBe(`${BASE}/api/community/assets/assetup000000001/download/gltf`);
+        const downloadHeaders = await page.evaluate(async (url) => {
+            const response = await fetch(url);
+            return {
+                status: response.status,
+                contentType: response.headers.get("content-type"),
+                disposition: response.headers.get("content-disposition")
+            };
+        }, download.url());
+        expect(downloadHeaders.status).toBe(200);
+        expect(downloadHeaders.contentType).toContain("model/gltf+json");
+        expect(downloadHeaders.disposition).toContain("model.gltf");
 
         // 3D preview modal opens and closes cleanly.
         await uploadedCard.locator("[data-community-preview]").click();

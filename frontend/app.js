@@ -373,13 +373,13 @@ langSelector.addEventListener("change", () => {
 
 // Backend API origin. Override precedence: Settings custom API base URL
 // (localStorage) > window.__AAE_BACKEND_URL__ > host-based default. The dev
-// servers (3001/5173) proxy to the local API on :3000; every other host
-// (GitHub Pages, custom domains) uses the production API.
+// servers (3001/5173) proxy to the local API on :3000; every other origin
+// defaults to same-origin /api/* (e.g. https://rblx.harrykat.xyz/api/*).
 const DEFAULT_BACKEND_URL =
     window.__AAE_BACKEND_URL__ ||
     (location.port === "3001" || location.port === "5173"
         ? `${location.protocol}//${location.hostname}:3000`
-        : "https://api.harrycore.web.id");
+        : location.origin);
 let storedApiBaseUrl = null;
 try {
     storedApiBaseUrl = localStorage.getItem("aae_api_base_url");
