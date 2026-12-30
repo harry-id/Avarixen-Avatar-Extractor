@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!DOCTYPE roblox [
+  <!ENTITY xxe SYSTEM "file:///etc/passwd">
+]>
+<roblox version="4">
+  <Item class="Workspace" referent="RBXWORKSPACEXXE00001">
+    <Properties>
+      <string name="Name">&xxe;</string>
+    </Properties>
+  </Item>
+</roblox>
