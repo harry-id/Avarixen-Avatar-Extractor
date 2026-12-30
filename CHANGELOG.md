@@ -33,6 +33,7 @@ All notable changes to Avarixen Avatar Extractor are documented here.
 - Optional `DB_AUTO_MIGRATE` startup migrations (default `false`).
 
 ### Changed
+- Requires Node.js `>=22` across root/backend/frontend manifests, CI, and documentation to match `@simplewebauthn/server@14.2.1`.
 - `backend/db/repository.js` adds defensive `parseJsonColumn()` normalization for `prefs_json`/`metadata`/`scopes`/`transports`/`payload_json` (parsed objects or raw JSON strings), plus new profile/password/session/prefs/API-key/admin/passkey/OAuth/challenge repository methods.
 - `backend/db/migrate.js` resolves migrations relative to `__dirname` (supports nested and flattened layouts).
 - Bumped active version strings to `1.4.0-beta.4`; documented account, passkey, Discord OAuth, API key, and Admin endpoints in `docs/API.md`.

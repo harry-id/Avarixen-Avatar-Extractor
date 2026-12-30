@@ -14,7 +14,7 @@ The live demo is hosted on GitHub Pages, with the API running on a server in Eur
 
 ## Requirements
 
-- **Node.js 18+** (backend relies on the built-in `fetch` API)
+- **Node.js 22+** (required by `@simplewebauthn/server` and the backend's built-in `fetch` API)
 - npm
 
 ## Project structure

@@ -4,7 +4,7 @@
   "description": "Roblox Avatar 3D Extractor by Avarixen",
   "private": true,
   "engines": {
-    "node": ">=18"
+    "node": ">=22"
   },
   "scripts": {
     "postinstall": "npm install --prefix backend && npm install --prefix frontend",

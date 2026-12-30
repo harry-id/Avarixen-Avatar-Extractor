@@ -6,6 +6,7 @@ REST API for the AAE backend. It resolves Roblox users, downloads/caches avatar 
 - **Base URL (local dev):** `http://localhost:3000`
 - **Content type:** `application/json` for requests/responses (conversions return binary).
 - **Localization:** error `message` fields honor the `Accept-Language` header (`en`, `id`).
+- **Runtime:** requires Node.js 22+ (for `@simplewebauthn/server` v14).
 
 ---
 
