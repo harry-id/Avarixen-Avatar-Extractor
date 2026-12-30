@@ -32,6 +32,9 @@ function parseJsonColumn(value) {
     if (typeof value === "object") {
         return value;
     }
+    if (typeof value === "boolean" || typeof value === "number") {
+        return value;
+    }
     return null;
 }
 
@@ -495,6 +498,114 @@ function createMysqlRepository(pool) {
             return rows.map(mapAuditLog);
         },
 
+        async listSiteSettings() {
+            const [rows] = await pool.execute(
+                `SELECT setting_key, value_json, updated_by_user_id, updated_at
+                 FROM site_settings
+                 ORDER BY setting_key ASC`
+            );
+            return rows.map((row) => ({
+                settingKey: row.setting_key,
+                value: parseJsonColumn(row.value_json),
+                updatedByUserId: row.updated_by_user_id ?? null,
+                updatedAt: row.updated_at ?? null
+            }));
+        },
+
+        async upsertSiteSetting(settingKey, value, updatedByUserId, when) {
+            await pool.execute(
+                `INSERT INTO site_settings
+                    (setting_key, value_json, updated_by_user_id, updated_at)
+                 VALUES (?, ?, ?, ?)
+                 ON DUPLICATE KEY UPDATE
+                    value_json = VALUES(value_json),
+                    updated_by_user_id = VALUES(updated_by_user_id),
+                    updated_at = VALUES(updated_at)`,
+                [
+                    settingKey,
+                    value === undefined || value === null ? null : JSON.stringify(value),
+                    updatedByUserId ?? null,
+                    when || new Date()
+                ]
+            );
+        },
+
+        async getAdminUserInspector(userId, now = new Date()) {
+            const [assetRows] = await pool.execute(
+                `SELECT
+                    COALESCE(SUM(CASE WHEN source_type = 'uploaded_model' AND review_status = 'approved' THEN 1 ELSE 0 END), 0) AS approved_uploads,
+                    COALESCE(SUM(CASE WHEN source_type = 'uploaded_model' AND review_status = 'rejected' THEN 1 ELSE 0 END), 0) AS rejected_uploads,
+                    COALESCE(SUM(CASE WHEN source_type = 'uploaded_model' AND review_status = 'pending_review' THEN 1 ELSE 0 END), 0) AS pending_uploads,
+                    COALESCE(SUM(CASE WHEN moderation_status = 'hidden' THEN 1 ELSE 0 END), 0) AS hidden_assets,
+                    COUNT(*) AS total_assets
+                 FROM published_assets
+                 WHERE user_id = ?`,
+                [userId]
+            );
+            const [keyRows] = await pool.execute(
+                `SELECT
+                    COALESCE(SUM(CASE WHEN revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?) THEN 1 ELSE 0 END), 0) AS active_api_keys,
+                    COALESCE(SUM(CASE WHEN revoked_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS revoked_api_keys
+                 FROM user_api_keys
+                 WHERE user_id = ?`,
+                [now, userId]
+            );
+            const [[passkeyRow]] = await pool.execute(
+                "SELECT COUNT(*) AS n FROM user_passkeys WHERE user_id = ?",
+                [userId]
+            );
+            const [oauthRows] = await pool.execute(
+                "SELECT provider FROM oauth_accounts WHERE user_id = ? ORDER BY provider ASC",
+                [userId]
+            );
+            const assetRow = assetRows[0] || {};
+            const keyRow = keyRows[0] || {};
+            return {
+                approvedUploads: Number(assetRow.approved_uploads) || 0,
+                rejectedUploads: Number(assetRow.rejected_uploads) || 0,
+                pendingUploads: Number(assetRow.pending_uploads) || 0,
+                hiddenAssets: Number(assetRow.hidden_assets) || 0,
+                totalAssets: Number(assetRow.total_assets) || 0,
+                activeApiKeys: Number(keyRow.active_api_keys) || 0,
+                revokedApiKeys: Number(keyRow.revoked_api_keys) || 0,
+                passkeyCount: Number(passkeyRow && passkeyRow.n) || 0,
+                oauthProviders: oauthRows.map((row) => row.provider)
+            };
+        },
+
+        async countUsersByRole(role) {
+            const [[row]] = await pool.execute(
+                "SELECT COUNT(*) AS n FROM users WHERE role = ?",
+                [role]
+            );
+            return Number(row && row.n) || 0;
+        },
+
+        async deleteUserById(userId) {
+            const [result] = await pool.execute(
+                "DELETE FROM users WHERE id = ?",
+                [userId]
+            );
+            return Boolean(result && result.affectedRows > 0);
+        },
+
+        async purgeRevokedApiKeys(cutoff) {
+            const [result] = await pool.execute(
+                `DELETE FROM user_api_keys
+                 WHERE revoked_at IS NOT NULL AND revoked_at < ?`,
+                [cutoff]
+            );
+            return result && result.affectedRows ? result.affectedRows : 0;
+        },
+
+        async purgeExpiredSessions(now) {
+            const [result] = await pool.execute(
+                "DELETE FROM sessions WHERE expires_at < ?",
+                [now || new Date()]
+            );
+            return result && result.affectedRows ? result.affectedRows : 0;
+        },
+
         async updateUserAdmin(userId, changes, when) {
             await pool.execute(
                 "UPDATE users SET role = ?, status = ?, updated_at = ? WHERE id = ?",
@@ -668,9 +779,13 @@ function createMysqlRepository(pool) {
             };
         },
 
-        async listAdminApiKeys({ q = "", status = "", limit = 20, offset = 0, now = new Date() } = {}) {
+        async listAdminApiKeys({ q = "", status = "", userId = null, limit = 20, offset = 0, now = new Date() } = {}) {
             const where = [];
             const params = [];
+            if (userId !== null && userId !== undefined) {
+                where.push("k.user_id = ?");
+                params.push(userId);
+            }
             if (q) {
                 const like = `%${String(q).replace(/[\\%_]/g, "\\$&")}%`;
                 where.push("(k.name LIKE ? OR k.key_prefix LIKE ? OR k.public_id LIKE ? OR u.username LIKE ?)");
@@ -712,12 +827,18 @@ function createMysqlRepository(pool) {
             };
         },
 
-        async listAuditLogs({ action = "", limit = 20, offset = 0 } = {}) {
+        async listAuditLogs({ action = "", userId = null, userPublicId = null, limit = 20, offset = 0 } = {}) {
             const where = [];
             const params = [];
             if (action) {
                 where.push("a.action = ?");
                 params.push(action);
+            }
+            if (userId !== null && userId !== undefined) {
+                where.push(
+                    "(a.actor_user_id = ? OR a.target_id = ? OR (a.target_type = 'asset' AND a.target_id IN (SELECT public_id FROM published_assets WHERE user_id = ?)))"
+                );
+                params.push(userId, userPublicId || "", userId);
             }
             const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
             const [[countRow]] = await pool.execute(
@@ -1299,9 +1420,13 @@ function createMysqlRepository(pool) {
             }
         },
 
-        async listAdminAssets({ q = "", status = "", limit = 20, offset = 0 } = {}) {
+        async listAdminAssets({ q = "", status = "", userId = null, limit = 20, offset = 0 } = {}) {
             const where = [];
             const params = [];
+            if (userId !== null && userId !== undefined) {
+                where.push("a.user_id = ?");
+                params.push(userId);
+            }
             if (q) {
                 const like = `%${String(q).replace(/[\\%_]/g, "\\$&")}%`;
                 where.push(
@@ -1356,6 +1481,75 @@ function createMysqlRepository(pool) {
                 return null;
             }
             return repository.findPublishedAssetByPublicId(publicId, null);
+        },
+
+        async updatePublishedAssetAdmin(publicId, changes, when) {
+            const sets = [];
+            const params = [];
+            if (Object.prototype.hasOwnProperty.call(changes, "title")) {
+                sets.push("title = ?");
+                params.push(changes.title);
+            }
+            if (Object.prototype.hasOwnProperty.call(changes, "description")) {
+                sets.push("description = ?");
+                params.push(changes.description);
+            }
+            if (Object.prototype.hasOwnProperty.call(changes, "tags")) {
+                sets.push("tags_json = ?");
+                params.push(changes.tags === null ? null : JSON.stringify(changes.tags));
+            }
+            if (Object.prototype.hasOwnProperty.call(changes, "category")) {
+                sets.push("category = ?");
+                params.push(changes.category);
+            }
+            if (Object.prototype.hasOwnProperty.call(changes, "license")) {
+                sets.push("license = ?");
+                params.push(changes.license);
+            }
+            if (Object.prototype.hasOwnProperty.call(changes, "visibility")) {
+                sets.push("visibility = ?");
+                params.push(changes.visibility);
+            }
+            if (Object.prototype.hasOwnProperty.call(changes, "moderationStatus")) {
+                sets.push("moderation_status = ?");
+                params.push(changes.moderationStatus);
+            }
+            if (Object.prototype.hasOwnProperty.call(changes, "moderationReason")) {
+                sets.push("moderation_reason = ?");
+                params.push(changes.moderationReason ?? null);
+            }
+            sets.push("updated_at = ?");
+            params.push(when || new Date());
+            const [result] = await pool.execute(
+                `UPDATE published_assets SET ${sets.join(", ")}
+                 WHERE public_id = ?`,
+                [...params, publicId]
+            );
+            if (!result || !result.affectedRows) {
+                return null;
+            }
+            return repository.findPublishedAssetByPublicId(publicId, null);
+        },
+
+        async transferPublishedAsset(publicId, targetUserId, when) {
+            const [result] = await pool.execute(
+                `UPDATE published_assets
+                 SET user_id = ?, updated_at = ?
+                 WHERE public_id = ?`,
+                [targetUserId, when || new Date(), publicId]
+            );
+            if (!result || !result.affectedRows) {
+                return null;
+            }
+            return repository.findPublishedAssetByPublicId(publicId, null);
+        },
+
+        async deletePublishedAssetByPublicId(publicId) {
+            const [result] = await pool.execute(
+                "DELETE FROM published_assets WHERE public_id = ?",
+                [publicId]
+            );
+            return Boolean(result && result.affectedRows > 0);
         },
 
         async findPublishedAssetByFileSha256(fileSha256, excludePublicId = null) {

@@ -15,6 +15,7 @@ const express = require("express");
 const { getLang, t } = require("./i18n");
 const { parsePositiveNumber } = require("./config");
 const { createFixedWindowLimiter } = require("./rate-limit");
+const { getRoleLimits, getPublicLimits, scaleAccountRateLimit } = require("./roles");
 const {
     createPasskeyService,
     attachPasskeyAuthRoutes,
@@ -306,7 +307,8 @@ function toSelfUser(user) {
         avatarUrl: deriveAvatarUrl(user.avatarKey),
         createdAt: user.createdAt ?? null,
         lastLoginAt: user.lastLoginAt ?? null,
-        hasPassword: Boolean(user.passwordHash)
+        hasPassword: Boolean(user.passwordHash),
+        limits: getPublicLimits(user.role || "user")
     };
 }
 
@@ -477,6 +479,7 @@ function createAuthRouter(options = {}) {
         config = {},
         corsOrigins = [],
         production = false,
+        siteSettings = null,
         getClientIp,
         clientIdentityMode = "none",
         now = () => new Date(),
@@ -533,6 +536,7 @@ function createAuthRouter(options = {}) {
         fetch: options.fetch,
         oauthTimeoutMs: options.oauthTimeoutMs,
         frontendOrigin: options.frontendOrigin,
+        siteSettings,
         getClientIp,
         clientIdentityMode,
         sessionHelpers: { issueSession, setSessionCookie, toSelfUser, safeAudit }
@@ -541,6 +545,21 @@ function createAuthRouter(options = {}) {
 
     router.post("/register", async (req, res) => {
         const lang = getLang(req);
+        if (siteSettings && typeof siteSettings.getSnapshot === "function") {
+            try {
+                const snapshot = await siteSettings.getSnapshot();
+                if (snapshot && snapshot.registrationsPaused) {
+                    return res.status(503).json({
+                        success: false,
+                        code: "registrations_paused",
+                        message: t(lang, "site.registrations_paused")
+                    });
+                }
+            } catch {
+                // Fail open on cache/read errors; registration still has its
+                // own validation and database uniqueness guards.
+            }
+        }
         const body = req.body && typeof req.body === "object" ? req.body : {};
 
         const username = typeof body.username === "string"
@@ -960,6 +979,7 @@ function createAccountRouter(options = {}) {
         config = {},
         corsOrigins = [],
         production = false,
+        siteSettings = null,
         getClientIp,
         clientIdentityMode = "none",
         now = () => new Date(),
@@ -977,6 +997,10 @@ function createAccountRouter(options = {}) {
     const accountRateLimiter = createFixedWindowLimiter({
         max: accountRateLimitMax,
         windowMs: accountRateLimitWindowMs,
+        resolveMax(req) {
+            const role = req.auth && req.auth.user ? req.auth.user.role : "user";
+            return scaleAccountRateLimit(role, accountRateLimitMax);
+        },
         keyFn(req) {
             const accountId = req.auth && req.auth.user ? req.auth.user.id : null;
             if (accountId !== null && accountId !== undefined) {
@@ -1018,6 +1042,7 @@ function createAccountRouter(options = {}) {
             clientIdentityMode,
             now,
             log,
+            siteSettings,
             mediaService: options.mediaService,
             storage: options.storage,
             storageConfig: options.storageConfig,
@@ -1117,6 +1142,7 @@ function createAccountRouter(options = {}) {
         fetch: options.fetch,
         oauthTimeoutMs: options.oauthTimeoutMs,
         frontendOrigin: options.frontendOrigin,
+        siteSettings,
         getClientIp,
         clientIdentityMode,
         sessionHelpers: { issueSession, setSessionCookie, toSelfUser, safeAudit }
@@ -1538,11 +1564,12 @@ function createAccountRouter(options = {}) {
 
         try {
             const nowDate = now();
+            const roleLimits = getRoleLimits(req.auth.user.role);
             const activeCount = await repository.countActiveApiKeys(
                 req.auth.user.id,
                 nowDate
             );
-            if (activeCount >= MAX_ACTIVE_KEYS) {
+            if (activeCount >= roleLimits.maxApiKeys) {
                 return res.status(409).json({
                     success: false,
                     code: "api_key_limit",
@@ -1561,7 +1588,7 @@ function createAccountRouter(options = {}) {
                 keyPrefix: material.keyPrefix,
                 keyHash: material.keyHash,
                 scopes: [...DEFAULT_API_KEY_SCOPES],
-                rateLimitMax: DEFAULT_API_KEY_RATE_LIMIT,
+                rateLimitMax: roleLimits.apiKeyRateLimitMax,
                 requestCount: 0,
                 lastUsedAt: null,
                 expiresAt,
@@ -1591,7 +1618,7 @@ function createAccountRouter(options = {}) {
                     name: validation.name,
                     keyPrefix: material.keyPrefix,
                     scopes: [...DEFAULT_API_KEY_SCOPES],
-                    rateLimitMax: DEFAULT_API_KEY_RATE_LIMIT,
+                    rateLimitMax: roleLimits.apiKeyRateLimitMax,
                     requestCount: 0,
                     lastUsedAt: null,
                     expiresAt,

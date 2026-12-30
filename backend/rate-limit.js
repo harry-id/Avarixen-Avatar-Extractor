@@ -34,6 +34,9 @@ function createFixedWindowLimiter(options = {}) {
         ? options.keyFn
         : (req) => req.ip || "unknown";
     const skip = typeof options.skip === "function" ? options.skip : () => false;
+    const resolveMax = typeof options.resolveMax === "function"
+        ? options.resolveMax
+        : () => max;
     const onLimit = typeof options.onLimit === "function"
         ? options.onLimit
         : (req, retryAfter) => ({
@@ -62,6 +65,7 @@ function createFixedWindowLimiter(options = {}) {
         const now = Date.now();
         const key = String(keyFn(req));
         const bucket = buckets.get(key);
+        const limit = Math.max(1, Number(resolveMax(req)) || max);
 
         if (!bucket || now > bucket.resetAt) {
             buckets.set(key, { count: 1, resetAt: now + windowMs });
@@ -69,7 +73,7 @@ function createFixedWindowLimiter(options = {}) {
         }
 
         bucket.count += 1;
-        if (bucket.count > max) {
+        if (bucket.count > limit) {
             const retryAfter = Math.max(1, Math.ceil((bucket.resetAt - now) / 1000));
             const failure = onLimit(req, retryAfter);
             res.set("Retry-After", String(retryAfter));

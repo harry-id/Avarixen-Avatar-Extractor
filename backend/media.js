@@ -16,6 +16,7 @@ const Busboy = require("busboy");
 const JSZip = require("jszip");
 const { getLang, t } = require("./i18n");
 const { parsePositiveNumber } = require("./config");
+const { getRoleLimits } = require("./roles");
 const { createFixedWindowLimiter } = require("./rate-limit");
 const { createStorage, pathExists, directorySize, copyDirectory } = require("./storage");
 const { validateInWorker, ValidationError } = require("./upload-validator");
@@ -251,6 +252,26 @@ function createMediaService(options = {}) {
         return pool || getSharedPool();
     }
 
+    function effectiveUserQuotaBytes(role) {
+        const base = getRoleLimits("user");
+        const roleLimits = getRoleLimits(role);
+        const configured = Number(storageConfig.userStorageQuotaBytes) || base.storageQuotaBytes;
+        const ratio = base.storageQuotaBytes > 0
+            ? roleLimits.storageQuotaBytes / base.storageQuotaBytes
+            : 1;
+        return Math.max(1, Math.round(configured * ratio));
+    }
+
+    function effectivePendingUploads(role) {
+        const base = getRoleLimits("user");
+        const roleLimits = getRoleLimits(role);
+        const configured = Number(storageConfig.maxPendingUploadsPerUser) || base.maxPendingUploads;
+        const ratio = base.maxPendingUploads > 0
+            ? roleLimits.maxPendingUploads / base.maxPendingUploads
+            : 1;
+        return Math.max(1, Math.round(configured * ratio));
+    }
+
     async function countPendingUploads(userId) {
         if (typeof repository.listPublishedAssetsByUserId === "function") {
             const assets = await repository.listPublishedAssetsByUserId(userId);
@@ -288,7 +309,7 @@ function createMediaService(options = {}) {
             }
         }
         const maxGlobal = Number(storageConfig.storageMaxBytes) || 1073741824;
-        const maxUser = Number(storageConfig.userStorageQuotaBytes) || 52428800;
+        const maxUser = effectiveUserQuotaBytes(user.role);
         if (adjustedGlobal + newBytes > maxGlobal) {
             throw new UploadError(413, "storage_full", "upload.storage_full");
         }
@@ -670,7 +691,8 @@ function createMediaService(options = {}) {
                 throw new UploadError(413, "upload_too_large", "upload.too_large");
             }
 
-            const maxPending = Number(storageConfig.maxPendingUploadsPerUser) || 3;
+            const roleLimits = getRoleLimits(user.role);
+            const maxPending = effectivePendingUploads(user.role);
             const pendingCount = await countPendingUploads(user.id);
             if (pendingCount >= maxPending) {
                 throw new UploadError(409, "upload_pending_limit", "upload.pending_limit");
@@ -678,7 +700,7 @@ function createMediaService(options = {}) {
             const totalCount = typeof repository.countPublishedAssetsByUserId === "function"
                 ? await repository.countPublishedAssetsByUserId(user.id)
                 : 0;
-            if (totalCount >= 50) {
+            if (totalCount >= roleLimits.maxPublishedAssets) {
                 throw new UploadError(409, "asset_limit", "asset.limit");
             }
             await checkStorageBudget(user, file.size + (thumbnailFile ? thumbnailFile.size : 0));
@@ -734,7 +756,9 @@ function createMediaService(options = {}) {
             const wantsAutoApprove = ["1", "true", "yes", "on"].includes(
                 String(fields.autoApprove || "").trim().toLowerCase()
             );
-            const autoApprove = user.role === "admin" && wantsAutoApprove;
+            const autoApproveTrusted = user.role === "trusted";
+            const autoApproveAdmin = user.role === "admin" && wantsAutoApprove;
+            const autoApprove = autoApproveTrusted || autoApproveAdmin;
             const targetStatus = autoApprove ? "approved" : "pending";
             finalDir = storage.modelDir(targetStatus, publicId);
             await storage.moveDirectory(stagingDir, finalDir, { overwrite: true });
@@ -760,9 +784,11 @@ function createMediaService(options = {}) {
                 fileSha256: manifest.sha256,
                 fileSizeBytes: manifest.fileSizeBytes,
                 validation: manifest,
-                reviewedByUserId: autoApprove ? user.id : null,
+                reviewedByUserId: autoApproveAdmin ? user.id : null,
                 reviewedAt: autoApprove ? nowDate : null,
-                reviewNote: autoApprove ? "Auto-approved by admin upload" : null,
+                reviewNote: autoApproveTrusted
+                    ? "Auto-approved by trusted upload"
+                    : (autoApproveAdmin ? "Auto-approved by admin upload" : null),
                 thumbnailUrl: thumbnailUrl.value,
                 visibility: visibility.value,
                 moderationStatus: "active",
@@ -788,7 +814,7 @@ function createMediaService(options = {}) {
                 },
                 createdAt: nowDate
             });
-            if (autoApprove) {
+            if (autoApproveAdmin) {
                 await audit({
                     actorUserId: user.id,
                     targetType: "asset",
@@ -799,6 +825,21 @@ function createMediaService(options = {}) {
                         ownerUsername: user.username,
                         sourceFormat: manifest.sourceFormat,
                         reviewNote: "Auto-approved by admin upload"
+                    },
+                    createdAt: nowDate
+                });
+            }
+            if (autoApproveTrusted) {
+                await audit({
+                    actorUserId: user.id,
+                    targetType: "asset",
+                    targetId: publicId,
+                    action: "asset_auto_approved_trusted",
+                    metadata: {
+                        title: created.title,
+                        ownerUsername: user.username,
+                        sourceFormat: manifest.sourceFormat,
+                        reviewNote: "Auto-approved by trusted upload"
                     },
                     createdAt: nowDate
                 });
@@ -1481,6 +1522,7 @@ function createUploadRouter(options = {}) {
         config = {},
         corsOrigins = [],
         production = false,
+        siteSettings = null,
         getClientIp,
         clientIdentityMode = "none",
         now = () => new Date(),
@@ -1550,7 +1592,26 @@ function createUploadRouter(options = {}) {
         label: "upload"
     });
 
-    const chain = [availabilityGate, csrfGuard, sessionMiddleware, uploadLimiter];
+    async function uploadControlsGate(req, res, next) {
+        if (req.method !== "POST" || !siteSettings || typeof siteSettings.getSnapshot !== "function") {
+            return next();
+        }
+        try {
+            const snapshot = await siteSettings.getSnapshot();
+            if (snapshot && snapshot.uploadsPaused) {
+                return res.status(503).json({
+                    success: false,
+                    code: "uploads_paused",
+                    message: t(getLang(req), "site.uploads_paused")
+                });
+            }
+        } catch {
+            // Fail open on cache read errors.
+        }
+        return next();
+    }
+
+    const chain = [availabilityGate, csrfGuard, sessionMiddleware, uploadControlsGate, uploadLimiter];
     router.post("/avatar", ...chain, (req, res) => service.uploadAvatar(req, res));
     router.delete("/avatar", ...chain, (req, res) => service.removeAvatar(req, res));
     router.post("/assets/upload", ...chain, (req, res) => service.uploadModelAsset(req, res));

@@ -99,6 +99,7 @@ function resolveSessionHelpers(sessionHelpers) {
 function createOauthService(options = {}) {
     const repository = options.repository;
     const config = options.config || {};
+    const siteSettings = options.siteSettings || null;
     const now = typeof options.now === "function" ? options.now : () => new Date();
     const log = typeof options.log === "function" ? options.log : () => {};
     const sessionHelpers = resolveSessionHelpers(options.sessionHelpers);
@@ -457,6 +458,19 @@ function createOauthService(options = {}) {
             const emailOwner = await repository.findUserByEmail(email);
             if (emailOwner) {
                 return redirectError(res, "discord_email_in_use");
+            }
+        }
+
+        // Existing linked users above can still sign in; only NEW account
+        // creation is blocked while registrations are paused.
+        if (siteSettings && typeof siteSettings.getSnapshot === "function") {
+            try {
+                const snapshot = await siteSettings.getSnapshot();
+                if (snapshot && snapshot.registrationsPaused) {
+                    return fail(res, lang, 503, "registrations_paused", "site.registrations_paused");
+                }
+            } catch {
+                // Fail open on cache read errors.
             }
         }
 

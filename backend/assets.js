@@ -12,6 +12,7 @@ const crypto = require("crypto");
 const express = require("express");
 const { getLang, t } = require("./i18n");
 const { parsePositiveNumber } = require("./config");
+const { getRoleLimits, scaleAccountRateLimit } = require("./roles");
 const { createFixedWindowLimiter } = require("./rate-limit");
 const { isAllowedThumbnailUrl } = require("./user-profile");
 
@@ -602,7 +603,7 @@ function createAssetsService(options = {}) {
         try {
             const userId = req.auth.user.id;
             const existingCount = await repository.countPublishedAssetsByUserId(userId);
-            if (existingCount >= MAX_PUBLISHED_ASSETS) {
+            if (existingCount >= getRoleLimits(req.auth.user.role).maxPublishedAssets) {
                 return fail(res, lang, 409, "asset_limit", "asset.limit");
             }
             const nowDate = now();
@@ -932,6 +933,10 @@ function createCommunityAssetsRouter(options = {}) {
     const accountRateLimiter = createFixedWindowLimiter({
         max: accountRateLimitMax,
         windowMs: accountRateLimitWindowMs,
+        resolveMax(req) {
+            const role = req.auth && req.auth.user ? req.auth.user.role : "user";
+            return scaleAccountRateLimit(role, accountRateLimitMax);
+        },
         keyFn(req) {
             const accountId = req.auth && req.auth.user ? req.auth.user.id : null;
             if (accountId !== null && accountId !== undefined) {

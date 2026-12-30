@@ -54,7 +54,9 @@ const {
     createAuthRouter,
     createAccountRouter,
     createPublicUserHandler,
-    createProvidersHandler
+    createProvidersHandler,
+    parseCookies,
+    hashSessionToken
 } = require("./auth");
 const {
     createCommunityAssetsRouter,
@@ -170,6 +172,11 @@ if (authConfig.available || (dbConfig.configured && dbConfig.autoMigrate)) {
 }
 
 const { createStorage } = require("./storage");
+const { createSiteSettingsService, createMaintenanceMiddleware } = require("./site-settings");
+const siteSettings = createSiteSettingsService({
+    repository: authRepository,
+    log: (...args) => console.error(...args)
+});
 const { createMediaService, createMediaRouter } = require("./media");
 const mediaStorage = createStorage(storageConfig);
 const mediaService = createMediaService({
@@ -203,6 +210,58 @@ app.use((req, res, next) => {
 });
 
 app.use(express.json({ limit: "16kb" }));
+
+// Public site controls status (lightweight, no internal counts or secrets).
+app.get("/api/site/status", async (req, res) => {
+    try {
+        const snapshot = await siteSettings.getSnapshot();
+        return res.json(snapshot);
+    } catch {
+        return res.json({
+            registrationsPaused: false,
+            apiKeysFrozen: false,
+            uploadsPaused: false,
+            queuesPaused: false,
+            maintenanceMode: false,
+            announcement: { enabled: false, level: "info", message: "" }
+        });
+    }
+});
+
+// Resolve an optional session user for site-control middleware (maintenance
+// mode needs to let admins continue working without forcing auth on reads).
+app.use("/api", async (req, res, next) => {
+    if (!authRepository || !authConfig.available) {
+        return next();
+    }
+    try {
+        const cookies = parseCookies(req.headers.cookie);
+        const rawToken = cookies[authConfig.sessionCookieName || "aae_session"];
+        if (!rawToken) {
+            return next();
+        }
+        const sessionId = hashSessionToken(rawToken);
+        const found = await authRepository.findSessionWithUser(sessionId);
+        if (!found || !found.session || !found.user) {
+            return next();
+        }
+        const expiresAt = new Date(found.session.expiresAt).getTime();
+        if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+            return next();
+        }
+        if (found.user.status !== "active") {
+            return next();
+        }
+        req.siteUser = found.user;
+    } catch {
+        // Best-effort only; routers perform their own session validation.
+    }
+    return next();
+});
+
+// Maintenance mode blocks non-admin mutations while keeping health, site
+// status, login/logout, reads, and admin actions available.
+app.use("/api", createMaintenanceMiddleware(siteSettings));
 
 // Set TRUST_PROXY (e.g. "1", a proxy CIDR list, or "cloudflare") when the API
 // runs behind a reverse proxy. TRUST_PROXY=true is rejected in production and
@@ -405,6 +464,7 @@ const { createApiKeyAuth } = require("./api-keys");
 const apiKeyAuth = createApiKeyAuth({
     repository: authRepository,
     config: authConfig,
+    siteSettings,
     log: (...args) => console.error(...args)
 });
 app.use("/api/roblox", (req, res, next) => {
@@ -658,6 +718,7 @@ app.use(
         config: authConfig,
         corsOrigins,
         production: isProduction,
+        siteSettings,
         getClientIp,
         clientIdentityMode: clientIdentity.mode,
         log: (...args) => console.error(...args)
@@ -678,6 +739,7 @@ app.use(
         mediaService,
         storage: mediaStorage,
         storageConfig,
+        siteSettings,
         log: (...args) => console.error(...args)
     })
 );
@@ -740,6 +802,8 @@ app.use(
         mediaService,
         storage: mediaStorage,
         storageConfig,
+        siteSettings,
+        downloadsDir,
         log: (...args) => console.error(...args),
         runtime: {
             profileService,

@@ -8,6 +8,7 @@
 
 const crypto = require("crypto");
 const { getLang, t } = require("./i18n");
+const { getRoleLimits } = require("./roles");
 
 const API_KEY_PREFIX = "aae_live_";
 const API_KEY_PREFIX_LENGTH = 13; // e.g. aae_live_9f2a
@@ -107,6 +108,7 @@ function createApiKeyAuth(options = {}) {
     const {
         repository,
         config = {},
+        siteSettings = null,
         now = () => Date.now(),
         log = () => {}
     } = options;
@@ -158,6 +160,20 @@ function createApiKeyAuth(options = {}) {
         }
 
         try {
+            // Freeze only affects real aae_live_ keys; malformed tokens keep
+            // returning the usual 401 invalid_api_key response.
+            if (siteSettings && typeof siteSettings.getSnapshot === "function") {
+                const snapshot = await siteSettings.getSnapshot();
+                if (snapshot && snapshot.apiKeysFrozen) {
+                    req.apiKeyError = {
+                        status: 503,
+                        code: "api_keys_frozen",
+                        message: t(getLang(req), "site.api_keys_frozen")
+                    };
+                    return next();
+                }
+            }
+
             const key = await repository.findApiKeyByHash(hashApiKey(extracted.raw));
             const nowMs = now();
             if (
@@ -177,9 +193,14 @@ function createApiKeyAuth(options = {}) {
                 return next();
             }
 
+            const storedLimit = Number(key.rateLimitMax) || DEFAULT_API_KEY_RATE_LIMIT;
+            const baselineLimit = getRoleLimits("user").apiKeyRateLimitMax;
+            const roleLimit = getRoleLimits(owner.role).apiKeyRateLimitMax;
+            // Baseline-limit keys follow the owner's current role; explicit
+            // lower/higher per-key overrides are preserved but capped to role.
             const limit = Math.max(
                 1,
-                Number(key.rateLimitMax) || DEFAULT_API_KEY_RATE_LIMIT
+                storedLimit === baselineLimit ? roleLimit : Math.min(storedLimit, roleLimit)
             );
             let bucket = buckets.get(key.id);
             if (!bucket || nowMs > bucket.resetAt) {
