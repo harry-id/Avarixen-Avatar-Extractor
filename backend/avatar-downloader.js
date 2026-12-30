@@ -11,7 +11,7 @@ const {
 } = require("./fetch-utils");
 const { withUserLock, isUserLocked } = require("./user-lock");
 const { createAdmissionLimiter } = require("./admission-limiter");
-const { parseNonNegativeNumber, parsePositiveNumber } = require("./config");
+const { parseNonNegativeNumber, parsePositiveNumber, resolveDownloadsDir } = require("./config");
 const { sweepDownloads, entrySize, getAvailableBytes, isOldBackupOfMissingOutput, touchEntry } = require("./downloads-cleanup");
 const { getSharedPool } = require("./worker/shared-pool");
 const { getRigSummary, renameBodyParts } = require("./worker/parts-client");
@@ -933,7 +933,7 @@ module.exports = function (app, options = {}) {
         : parseNonNegativeNumber(process.env.MIN_FREE_DISK_BYTES, 512 * 1024 * 1024);
     const getFreeDiskBytes = options.getFreeDiskBytes || getAvailableBytes;
     const pool = options.pool || getSharedPool();
-    const downloadsRoot = options.downloadsRoot || path.join(__dirname, "../downloads");
+    const downloadsRoot = options.downloadsRoot || resolveDownloadsDir(process.env);
     const downloadLimiter = options.downloadLimiter || createAdmissionLimiter({
         maxConcurrent: parsePositiveNumber(process.env.MAX_CONCURRENT_DOWNLOADS, DEFAULT_MAX_CONCURRENT_DOWNLOADS),
         maxQueue: parseNonNegativeNumber(process.env.MAX_DOWNLOAD_QUEUE, DEFAULT_MAX_DOWNLOAD_QUEUE),

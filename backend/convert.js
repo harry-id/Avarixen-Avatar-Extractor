@@ -8,7 +8,7 @@ const { readCachedAvatarMeta } = require("./auto-rig");
 const { deriveHasLayeredClothing } = require("./avatar-assets");
 const { createConversionLimiter } = require("./conversion-limiter");
 const { createAdmissionLimiter } = require("./admission-limiter");
-const { parseNonNegativeNumber, parsePositiveNumber } = require("./config");
+const { parseNonNegativeNumber, parsePositiveNumber, resolveDownloadsDir } = require("./config");
 const { isUserLocked, tryWithUserLock } = require("./user-lock");
 const { touchEntry } = require("./downloads-cleanup");
 const { getSharedPool } = require("./worker/shared-pool");
@@ -228,6 +228,7 @@ module.exports = function (app, options = {}) {
     const conversionLimiter = options.conversionLimiter || defaultConversionLimiter;
     const pool = getPool(options);
     const deadlineMs = options.conversionDeadlineMs || conversionDeadlineMs;
+    const downloadsDir = options.downloadsDir || resolveDownloadsDir(process.env);
 
     if (app && app.locals) {
         app.locals.aaeQueues = {
@@ -257,7 +258,7 @@ module.exports = function (app, options = {}) {
             });
         }
 
-        const assetDir = path.join(__dirname, "../downloads", userId);
+        const assetDir = path.join(downloadsDir, userId);
 
         try {
             await fs.access(path.join(assetDir, "avatar.obj"));
@@ -405,7 +406,7 @@ module.exports = function (app, options = {}) {
                 ? false
                 : parseBool(req.query.bendAccessories);
 
-        const assetDir = path.join(__dirname, "../downloads", userId);
+        const assetDir = path.join(downloadsDir, userId);
         const objPath = path.join(assetDir, "avatar.obj");
 
         // Fail fast when this user's cache is already locked (a download or

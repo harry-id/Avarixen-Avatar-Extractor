@@ -134,6 +134,13 @@ function createPasskeyService(options = {}) {
                 userName: user.username,
                 userID: new TextEncoder().encode(user.publicId),
                 userDisplayName: user.displayName || user.username,
+                // Keep options and verification aligned: user verification is
+                // preferred (requested when available), not mandatory, so
+                // authenticators without PIN/biometrics can still register.
+                authenticatorSelection: {
+                    residentKey: "preferred",
+                    userVerification: "preferred"
+                },
                 excludeCredentials: (existing || [])
                     .filter((passkey) => passkey && passkey.credentialId)
                     .map((passkey) => ({
@@ -210,7 +217,11 @@ function createPasskeyService(options = {}) {
                     response,
                     expectedChallenge: payload.challenge,
                     expectedOrigin: config.webauthnOrigin,
-                    expectedRPID: config.webauthnRpId
+                    expectedRPID: config.webauthnRpId,
+                    // Match generateRegistrationOptions' "preferred" UV policy.
+                    // SimpleWebAuthn v14 defaults this to true, which rejects
+                    // otherwise valid authenticators that do not perform UV.
+                    requireUserVerification: false
                 });
             } catch (error) {
                 log("[passkeys] registration verification failed:", error && error.message);
@@ -407,6 +418,9 @@ function createPasskeyService(options = {}) {
                     expectedChallenge: payload.challenge,
                     expectedOrigin: config.webauthnOrigin,
                     expectedRPID: config.webauthnRpId,
+                    // generateAuthenticationOptions asks for "preferred" UV;
+                    // keep verification consistent so non-UV authenticators work.
+                    requireUserVerification: false,
                     credential: {
                         id: passkey.credentialId,
                         publicKey: new Uint8Array(passkey.publicKey),

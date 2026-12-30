@@ -30,7 +30,6 @@ if (logTarget.enabled) {
 
 const express = require("express");
 const cors = require("cors");
-const path = require("path");
 const { getLang, t } = require("./i18n");
 const { fetchAvatar3D } = require("./avatar-metadata");
 const { version: APP_VERSION } = require("./package.json");
@@ -46,7 +45,8 @@ const {
     resolveCorsOrigins,
     resolveDbConfig,
     resolveAuthConfig,
-    resolveStorageConfig
+    resolveStorageConfig,
+    resolveDownloadsDir
 } = require("./config");
 const { getClientIp } = require("./client-identity");
 const { createFixedWindowLimiter, isStrictAuthRequest } = require("./rate-limit");
@@ -319,7 +319,7 @@ if (logRequests) {
 // Serve cached avatar files (OBJ/MTL/textures) for the 3D preview and the
 // client-side OBJ download. In production this lets the GitHub Pages frontend
 // load assets from the API origin (api.harrycore.web.id).
-const downloadsDir = path.join(__dirname, "../downloads");
+const downloadsDir = resolveDownloadsDir(process.env);
 
 // Revalidate assets (no-cache) so re-downloaded avatars aren't served stale;
 // short max-age keeps repeat loads fast.
@@ -586,10 +586,11 @@ require("./avatar-downloader")(app, {
     downloadsMaxBytes,
     downloadsMinAgeMs,
     minFreeDiskBytes,
+    downloadsRoot: downloadsDir,
     pool: conversionPool
 });
 
-require("./convert")(app, { pool: conversionPool });
+require("./convert")(app, { pool: conversionPool, downloadsDir });
 
 app.get("/", (req, res) => {
     res.json({

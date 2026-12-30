@@ -297,6 +297,18 @@ function resolveStorageConfig(env = process.env) {
     };
 }
 
+/**
+ * Resolve the avatar download/convert cache directory. Defaults to the
+ * repository-level ../downloads layout used by local development and tests;
+ * flattened deployments (where backend files live in their own directory) can
+ * point DOWNLOADS_DIR at the writable cache directory instead of trying to
+ * write next to the application root.
+ */
+function resolveDownloadsDir(env = process.env) {
+    const raw = String(env.DOWNLOADS_DIR || "").trim();
+    return raw ? path.resolve(raw) : path.resolve(__dirname, "../downloads");
+}
+
 module.exports = {
     parsePositiveNumber,
     parseNonNegativeNumber,
@@ -308,5 +320,6 @@ module.exports = {
     resolveCorsOrigins,
     resolveDbConfig,
     resolveAuthConfig,
-    resolveStorageConfig
+    resolveStorageConfig,
+    resolveDownloadsDir
 };
