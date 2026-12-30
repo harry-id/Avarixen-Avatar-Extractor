@@ -16,7 +16,8 @@ const { version: APP_VERSION } = require("./package.json");
 const {
     toPublicAsset,
     validateModerationReason,
-    MODERATION_STATUSES
+    MODERATION_STATUSES,
+    deriveAvatarUrl
 } = require("./assets");
 
 const ROLES = ["user", "admin"];
@@ -48,6 +49,7 @@ function toAdminUser(user) {
         role: user.role || "user",
         status: user.status || "active",
         robloxUserId: user.robloxUserId ?? null,
+        avatarUrl: deriveAvatarUrl(user.avatarKey),
         createdAt: user.createdAt ?? null,
         lastLoginAt: user.lastLoginAt ?? null,
         activeKeyCount: Number(user.activeKeyCount) || 0,
@@ -89,6 +91,38 @@ function createAdminRouter(options = {}) {
     } = options;
 
     const router = express.Router();
+
+    const getMediaService = () => {
+        if (options.mediaService) {
+            return options.mediaService;
+        }
+        if (!options._mediaService) {
+            const { createMediaService } = require("./media");
+            options._mediaService = createMediaService({
+                repository,
+                config,
+                now,
+                log,
+                storage: options.storage,
+                storageConfig: options.storageConfig,
+                pool: options.pool
+            });
+        }
+        return options._mediaService;
+    };
+
+    function uploadErrorResponse(res, lang, error) {
+        if (error && error.name === "UploadError") {
+            const key = error.messageKey || "upload.failed";
+            const message = t(lang, key);
+            return res.status(error.status || 400).json({
+                success: false,
+                code: error.code || "upload_failed",
+                message: message === key ? t(lang, "upload.failed") : message
+            });
+        }
+        throw error;
+    }
 
     // Availability gate: 503 when AUTH_ENABLED=false or DB is unconfigured.
     router.use((req, res, next) => {
@@ -533,6 +567,114 @@ function createAdminRouter(options = {}) {
             });
         } catch (error) {
             log("[admin] asset moderation failed:", error && error.message);
+            return res.status(500).json({
+                success: false,
+                message: t(lang, "error.internal")
+            });
+        }
+    });
+
+    router.get("/review-queue", async (req, res) => {
+        const lang = getLang(req);
+        try {
+            const { page, limit, offset } = parsePageLimit(req.query);
+            const q = typeof req.query.q === "string" ? req.query.q.trim().slice(0, 100) : "";
+            const status = typeof req.query.status === "string" && req.query.status.trim()
+                ? req.query.status.trim().toLowerCase()
+                : "pending_review";
+            const { REVIEW_STATUSES } = require("./media");
+            if (!REVIEW_STATUSES.includes(status)) {
+                return res.status(400).json({
+                    success: false,
+                    code: "review_invalid_status",
+                    message: t(lang, "review.invalid_status")
+                });
+            }
+            const result = await getMediaService().listReviewQueue({
+                status,
+                q,
+                limit,
+                offset
+            });
+            return res.json({
+                success: true,
+                assets: result.assets,
+                total: result.total,
+                pendingCount: result.pendingCount,
+                page,
+                limit
+            });
+        } catch (error) {
+            if (error && error.name === "UploadError") {
+                return uploadErrorResponse(res, lang, error);
+            }
+            log("[admin] review queue list failed:", error && error.message);
+            return res.status(500).json({
+                success: false,
+                message: t(lang, "error.internal")
+            });
+        }
+    });
+
+    router.post("/review-queue/:publicId/approve", async (req, res) => {
+        const lang = getLang(req);
+        const publicId = typeof req.params.publicId === "string"
+            ? req.params.publicId.trim()
+            : "";
+        const body = isPlainObject(req.body) ? req.body : {};
+        const noteRaw = Object.prototype.hasOwnProperty.call(body, "reviewNote")
+            ? body.reviewNote
+            : body.review_note;
+        try {
+            const updated = await getMediaService().approveAsset(
+                publicId,
+                req.auth.user,
+                noteRaw
+            );
+            return res.json({
+                success: true,
+                message: t(lang, "admin.asset_approved"),
+                asset: getMediaService().toAdminReviewAsset(updated)
+            });
+        } catch (error) {
+            if (error && error.name === "UploadError") {
+                return uploadErrorResponse(res, lang, error);
+            }
+            log("[admin] asset approve failed:", error && error.message);
+            return res.status(500).json({
+                success: false,
+                message: t(lang, "error.internal")
+            });
+        }
+    });
+
+    router.post("/review-queue/:publicId/reject", async (req, res) => {
+        const lang = getLang(req);
+        const publicId = typeof req.params.publicId === "string"
+            ? req.params.publicId.trim()
+            : "";
+        const body = isPlainObject(req.body) ? req.body : {};
+        const reasonRaw = Object.prototype.hasOwnProperty.call(body, "reason")
+            ? body.reason
+            : (Object.prototype.hasOwnProperty.call(body, "reviewNote")
+                ? body.reviewNote
+                : body.review_note);
+        try {
+            const updated = await getMediaService().rejectAsset(
+                publicId,
+                req.auth.user,
+                reasonRaw
+            );
+            return res.json({
+                success: true,
+                message: t(lang, "admin.asset_rejected"),
+                asset: getMediaService().toAdminReviewAsset(updated)
+            });
+        } catch (error) {
+            if (error && error.name === "UploadError") {
+                return uploadErrorResponse(res, lang, error);
+            }
+            log("[admin] asset reject failed:", error && error.message);
             return res.status(500).json({
                 success: false,
                 message: t(lang, "error.internal")

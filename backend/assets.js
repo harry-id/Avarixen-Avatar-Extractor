@@ -37,6 +37,29 @@ const FORMATS = Object.freeze(["glb", "obj", "gltf", "fbx"]);
 const SUBDIVISIONS = Object.freeze(["0", "1", "2", "3", "4"]);
 const RIG_VERSIONS = Object.freeze(["classic", "standard"]);
 const PRESET_KEYS = Object.freeze(["format", "subdivision", "rigVersion", "bendAll", "autoRig"]);
+const CATEGORIES = Object.freeze(["avatar", "accessory", "rig", "clothing", "other"]);
+const LICENSE_RE = /^[a-z0-9_-]{1,32}$/;
+
+function deriveAvatarUrl(avatarKey) {
+    if (typeof avatarKey !== "string" || !avatarKey) {
+        return null;
+    }
+    const match = /^([A-Za-z0-9_-]{8,24})\/([a-f0-9]{16}\.webp)$/.exec(avatarKey);
+    return match ? `/api/media/avatars/${match[1]}/${match[2]}` : null;
+}
+
+function deriveAssetMediaThumbnailUrl(asset) {
+    if (!asset || !asset.thumbKey || !asset.publicId) {
+        return null;
+    }
+    if (!/^[A-Za-z0-9_-]{8,64}$/.test(String(asset.publicId))) {
+        return null;
+    }
+    const status = asset.reviewStatus === "approved" && asset.moderationStatus === "active"
+        ? "approved"
+        : "pending";
+    return `/api/media/models/${status}/${asset.publicId}/thumb.webp`;
+}
 
 function isPlainObject(value) {
     return Boolean(value) && typeof value === "object" && !Array.isArray(value);
@@ -253,6 +276,30 @@ function validateVisibility(raw, { allowDefault = true } = {}) {
     return { ok: true, value: raw };
 }
 
+function validateCategory(raw, { allowDefault = true } = {}) {
+    if ((raw === undefined || raw === null || raw === "") && allowDefault) {
+        return { ok: true, value: "avatar" };
+    }
+    if (typeof raw !== "string" || !CATEGORIES.includes(raw.trim().toLowerCase())) {
+        return { ok: false };
+    }
+    return { ok: true, value: raw.trim().toLowerCase() };
+}
+
+function validateLicense(raw, { allowDefault = true } = {}) {
+    if ((raw === undefined || raw === null || raw === "") && allowDefault) {
+        return { ok: true, value: "personal_use" };
+    }
+    if (typeof raw !== "string") {
+        return { ok: false };
+    }
+    const value = raw.trim().toLowerCase();
+    if (!LICENSE_RE.test(value)) {
+        return { ok: false };
+    }
+    return { ok: true, value };
+}
+
 function validateModerationReason(raw) {
     if (raw === undefined || raw === null) {
         return { ok: true, value: null };
@@ -288,12 +335,19 @@ function toPublicAsset(asset, { includeModeration = false } = {}) {
         tags: Array.isArray(asset.tags) ? [...asset.tags] : [],
         preset: asset.preset && typeof asset.preset === "object" ? { ...asset.preset } : null,
         thumbnailUrl: asset.thumbnailUrl ?? null,
+        thumbnailMediaUrl: deriveAssetMediaThumbnailUrl(asset),
         robloxUserId: asset.robloxUserId === null || asset.robloxUserId === undefined
             ? null
             : String(asset.robloxUserId),
         robloxUsername: asset.robloxUsername || "",
         visibility: asset.visibility || "public",
         moderationStatus: asset.moderationStatus || "active",
+        sourceType: asset.sourceType || "roblox_preset",
+        reviewStatus: asset.reviewStatus || "approved",
+        category: asset.category || "avatar",
+        license: asset.license || "personal_use",
+        sourceFormat: asset.sourceFormat || "roblox",
+        fileSizeBytes: Number(asset.fileSizeBytes) || 0,
         likeCount: Number(asset.likeCount) || 0,
         likedByMe: Boolean(asset.likedByMe),
         createdAt: asset.createdAt ?? null,
@@ -302,12 +356,17 @@ function toPublicAsset(asset, { includeModeration = false } = {}) {
             ? {
                 publicId: asset.author.publicId,
                 username: asset.author.username,
-                displayName: asset.author.displayName
+                displayName: asset.author.displayName,
+                avatarUrl: deriveAvatarUrl(asset.author.avatarKey)
             }
             : null
     };
     if (includeModeration) {
         result.moderationReason = asset.moderationReason ?? null;
+        result.reviewNote = asset.reviewNote ?? null;
+        result.reviewedAt = asset.reviewedAt ?? null;
+        result.validation = asset.validation ?? null;
+        result.reviewedByUserId = asset.reviewedByUserId ?? null;
     }
     return result;
 }
@@ -404,16 +463,29 @@ function createAssetsService(options = {}) {
         }
         try {
             const viewer = await resolveOptionalUser(req, repository, config, now);
-            const asset = await repository.findPublishedAssetByPublicId(
-                publicId,
-                viewer ? viewer.id : null
-            );
+            let asset;
+            if (!viewer && typeof repository.findPublicPublishedAssetByPublicId === "function") {
+                asset = await repository.findPublicPublishedAssetByPublicId(publicId, null);
+            } else {
+                asset = await repository.findPublishedAssetByPublicId(
+                    publicId,
+                    viewer ? viewer.id : null
+                );
+            }
             if (!asset) {
                 return fail(res, lang, 404, "asset_not_found", "asset.not_found");
             }
             const isOwner = Boolean(viewer && Number(viewer.id) === Number(asset.userId));
             const isAdmin = Boolean(viewer && viewer.role === "admin");
-            if (asset.moderationStatus === "hidden" && !isOwner && !isAdmin) {
+            if (
+                !isOwner &&
+                !isAdmin &&
+                (
+                    asset.visibility !== "public" ||
+                    asset.moderationStatus !== "active" ||
+                    asset.reviewStatus !== "approved"
+                )
+            ) {
                 return fail(res, lang, 404, "asset_not_found", "asset.not_found");
             }
             return res.json({
@@ -518,6 +590,14 @@ function createAssetsService(options = {}) {
         if (!visibility.ok) {
             return fail(res, lang, 400, "asset_invalid_visibility", "asset.invalid_visibility");
         }
+        const category = validateCategory(body.category);
+        if (!category.ok) {
+            return fail(res, lang, 400, "asset_invalid_category", "upload.invalid_category");
+        }
+        const license = validateLicense(body.license);
+        if (!license.ok) {
+            return fail(res, lang, 400, "asset_invalid_license", "upload.invalid_license");
+        }
 
         try {
             const userId = req.auth.user.id;
@@ -535,6 +615,19 @@ function createAssetsService(options = {}) {
                 description: description.value,
                 tags: tags.value,
                 preset: preset.value,
+                sourceType: "roblox_preset",
+                reviewStatus: "approved",
+                category: category.value,
+                license: license.value,
+                sourceFormat: "roblox",
+                storageKey: null,
+                thumbKey: null,
+                fileSha256: null,
+                fileSizeBytes: 0,
+                validation: null,
+                reviewedByUserId: null,
+                reviewedAt: null,
+                reviewNote: null,
                 thumbnailUrl: thumbnail.value,
                 visibility: visibility.value,
                 moderationStatus: "active",
@@ -627,6 +720,24 @@ function createAssetsService(options = {}) {
             changes.visibility = visibility.value;
             fields.push("visibility");
         }
+        if (Object.prototype.hasOwnProperty.call(body, "category")) {
+            const category = validateCategory(body.category, { allowDefault: false });
+            if (!category.ok) {
+                return fail(res, lang, 400, "asset_invalid_category", "upload.invalid_category");
+            }
+            changes.category = category.value;
+            fields.push("category");
+        }
+        if (Object.prototype.hasOwnProperty.call(body, "license")) {
+            const license = validateLicense(body.license, { allowDefault: false });
+            if (!license.ok) {
+                return fail(res, lang, 400, "asset_invalid_license", "upload.invalid_license");
+            }
+            changes.license = license.value;
+            fields.push("license");
+        }
+        // Owners can never change review_status or moderation_status; those
+        // fields are intentionally ignored (no_changes when only those are sent).
 
         if (!fields.length) {
             return fail(res, lang, 400, "asset_no_changes", "asset.no_changes");
@@ -692,6 +803,17 @@ function createAssetsService(options = {}) {
             if (!deleted) {
                 return fail(res, lang, 404, "asset_not_found", "asset.not_found");
             }
+            if (existing.sourceType === "uploaded_model") {
+                try {
+                    const storage = options.storage || (options.mediaService && options.mediaService.storage);
+                    if (storage && /^[A-Za-z0-9_-]{8,64}$/.test(publicId)) {
+                        await storage.removeModelDir(publicId).catch(() => {});
+                        await storage.removeDownloads(publicId).catch(() => {});
+                    }
+                } catch (error) {
+                    log("[assets] storage cleanup failed:", error && error.message);
+                }
+            }
             const nowDate = now();
             await audit({
                 actorUserId: req.auth.user.id,
@@ -722,7 +844,12 @@ function createAssetsService(options = {}) {
         try {
             const viewer = req.auth.user;
             const asset = await repository.findPublishedAssetByPublicId(publicId, viewer.id);
-            if (!asset || asset.moderationStatus !== "active") {
+            if (
+                !asset ||
+                asset.moderationStatus !== "active" ||
+                asset.reviewStatus !== "approved" ||
+                asset.visibility !== "public"
+            ) {
                 return fail(res, lang, 404, "asset_not_found", "asset.not_found");
             }
             const result = await repository.togglePublishedAssetLike(
@@ -893,7 +1020,27 @@ function createCommunityAssetsRouter(options = {}) {
         label: "assets"
     });
 
+    let mediaService = options.mediaService || null;
+    const getMediaService = () => {
+        if (!mediaService) {
+            const { createMediaService } = require("./media");
+            mediaService = createMediaService({
+                repository,
+                config,
+                now,
+                log,
+                storage: options.storage,
+                storageConfig: options.storageConfig,
+                pool: options.pool
+            });
+        }
+        return mediaService;
+    };
+
     router.get("/assets", (req, res) => service.listCommunityAssets(req, res));
+    router.get("/assets/:publicId/download/:format", (req, res) => {
+        return getMediaService().downloadCommunityAsset(req, res);
+    });
     router.get("/assets/:publicId", (req, res) => service.getCommunityAsset(req, res));
     router.post(
         "/assets/:publicId/like",
@@ -918,6 +1065,7 @@ module.exports = {
     VISIBILITIES,
     MODERATION_STATUSES,
     PRESET_KEYS,
+    CATEGORIES,
     validateTitle,
     validateDescription,
     validateRobloxUserId,
@@ -926,7 +1074,11 @@ module.exports = {
     validatePreset,
     validateThumbnailUrl,
     validateVisibility,
+    validateCategory,
+    validateLicense,
     validateModerationReason,
+    deriveAvatarUrl,
+    deriveAssetMediaThumbnailUrl,
     parsePageLimit,
     toPublicAsset,
     createAssetsService,

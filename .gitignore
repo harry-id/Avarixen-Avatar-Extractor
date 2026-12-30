@@ -35,3 +35,8 @@ backend/backend.tar.gz
 # Test and local harness artifacts
 test-results/
 .harness/
+
+# User uploads and media storage
+storage/
+backend/storage/
+backend/storage/tmp/

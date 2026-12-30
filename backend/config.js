@@ -1,5 +1,7 @@
 "use strict";
 
+const path = require("path");
+
 // Small, dependency-free configuration parsers. Keeping these pure makes the
 // edge cases (notably TRUST_PROXY=false) testable without starting a server.
 
@@ -272,6 +274,29 @@ function resolveAuthConfig(env = process.env, options = {}) {
     };
 }
 
+/**
+ * Resolve media storage & upload limits. All paths resolve relative to this
+ * file so a flattened deploy/backend layout keeps working. Byte limits are
+ * strictly positive integers; 0 is only meaningful for pruning/TTL-style
+ * settings (not used here).
+ */
+function resolveStorageConfig(env = process.env) {
+    const rawDir = String(env.STORAGE_DIR || "").trim();
+    return {
+        storageDir: rawDir ? path.resolve(rawDir) : path.resolve(__dirname, "storage"),
+        storageMaxBytes: parsePositiveInteger(env.STORAGE_MAX_BYTES, 1073741824),
+        userStorageQuotaBytes: parsePositiveInteger(env.USER_STORAGE_QUOTA_BYTES, 52428800),
+        avatarUploadMaxBytes: parsePositiveInteger(env.AVATAR_UPLOAD_MAX_BYTES, 2097152),
+        modelUploadMaxBytes: parsePositiveInteger(env.MODEL_UPLOAD_MAX_BYTES, 15728640),
+        modelUncompressedMaxBytes: parsePositiveInteger(env.MODEL_UNCOMPRESSED_MAX_BYTES, 52428800),
+        modelMaxTriangles: parsePositiveInteger(env.MODEL_MAX_TRIANGLES, 100000),
+        maxPendingUploadsPerUser: parsePositiveInteger(env.MAX_PENDING_UPLOADS_PER_USER, 3),
+        rejectedUploadTtlDays: parsePositiveNumber(env.REJECTED_UPLOAD_TTL_DAYS, 7),
+        uploadRateLimitMax: parsePositiveNumber(env.UPLOAD_RATE_LIMIT_MAX, 10),
+        uploadRateLimitWindowMs: parsePositiveNumber(env.UPLOAD_RATE_LIMIT_WINDOW_MS, 900000)
+    };
+}
+
 module.exports = {
     parsePositiveNumber,
     parseNonNegativeNumber,
@@ -282,5 +307,6 @@ module.exports = {
     resolveHost,
     resolveCorsOrigins,
     resolveDbConfig,
-    resolveAuthConfig
+    resolveAuthConfig,
+    resolveStorageConfig
 };

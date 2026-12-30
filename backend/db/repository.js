@@ -52,6 +52,7 @@ function mapUser(row) {
         status: row.status,
         robloxUserId: row.roblox_user_id,
         bio: row.bio,
+        avatarKey: row.avatar_key ?? null,
         prefsJson: parseJsonColumn(row.prefs_json),
         createdAt: row.created_at,
         updatedAt: row.updated_at,
@@ -114,6 +115,7 @@ function mapAdminUser(row) {
         role: row.role,
         status: row.status,
         robloxUserId: row.roblox_user_id,
+        avatarKey: row.avatar_key ?? null,
         createdAt: row.created_at,
         lastLoginAt: row.last_login_at,
         activeKeyCount: Number(row.active_key_count) || 0,
@@ -217,13 +219,28 @@ function mapPublishedAsset(row) {
         visibility: row.visibility || "public",
         moderationStatus: row.moderation_status || "active",
         moderationReason: row.moderation_reason ?? null,
+        sourceType: row.source_type || "roblox_preset",
+        reviewStatus: row.review_status || "approved",
+        category: row.category || "avatar",
+        license: row.license || "personal_use",
+        sourceFormat: row.source_format || "roblox",
+        storageKey: row.storage_key ?? null,
+        thumbKey: row.thumb_key ?? null,
+        fileSha256: row.file_sha256 ?? null,
+        fileSizeBytes: Number(row.file_size_bytes) || 0,
+        validation: parseJsonColumn(row.validation_json),
+        reviewedByUserId: row.reviewed_by_user_id ?? null,
+        reviewedAt: row.reviewed_at ?? null,
+        reviewNote: row.review_note ?? null,
         likeCount: Number(row.like_count) || 0,
         likedByMe: row.liked_by_me === true || Number(row.liked_by_me) === 1,
         author: row.author_username
             ? {
                 publicId: row.author_public_id,
                 username: row.author_username,
-                displayName: row.author_display_name || row.author_username
+                displayName: row.author_display_name || row.author_username,
+                avatarKey: row.author_avatar_key ?? null,
+                ...(row.author_email !== undefined ? { email: row.author_email ?? null } : {})
             }
             : null,
         createdAt: row.created_at ?? null,
@@ -285,9 +302,9 @@ function createMysqlRepository(pool) {
             const [result] = await pool.execute(
                 `INSERT INTO users
                     (public_id, username, display_name, email, email_verified_at,
-                     password_hash, role, status, roblox_user_id, bio, prefs_json,
+                     password_hash, role, status, roblox_user_id, bio, avatar_key, prefs_json,
                      created_at, updated_at, last_login_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                 [
                     user.publicId,
                     user.username,
@@ -299,6 +316,7 @@ function createMysqlRepository(pool) {
                     user.status || "active",
                     user.robloxUserId ?? null,
                     user.bio || "",
+                    user.avatarKey ?? null,
                     user.prefsJson === undefined || user.prefsJson === null
                         ? null
                         : JSON.stringify(user.prefsJson),
@@ -347,6 +365,18 @@ function createMysqlRepository(pool) {
                     prefsJson === undefined || prefsJson === null
                         ? null
                         : JSON.stringify(parseJsonColumn(prefsJson) ?? prefsJson),
+                    when || new Date(),
+                    userId
+                ]
+            );
+            return repository.findUserById(userId);
+        },
+
+        async updateUserAvatarKey(userId, avatarKey, when) {
+            await pool.execute(
+                "UPDATE users SET avatar_key = ?, updated_at = ? WHERE id = ?",
+                [
+                    avatarKey === undefined ? null : avatarKey,
                     when || new Date(),
                     userId
                 ]
@@ -620,7 +650,7 @@ function createMysqlRepository(pool) {
             );
             const [rows] = await pool.execute(
                 `SELECT u.id, u.public_id, u.username, u.display_name, u.email, u.role,
-                        u.status, u.roblox_user_id, u.created_at, u.last_login_at,
+                        u.status, u.roblox_user_id, u.avatar_key, u.created_at, u.last_login_at,
                         (SELECT COUNT(*) FROM user_api_keys k
                           WHERE k.user_id = u.id AND k.revoked_at IS NULL
                             AND (k.expires_at IS NULL OR k.expires_at > ?)) AS active_key_count,
@@ -942,13 +972,16 @@ function createMysqlRepository(pool) {
             const [result] = await pool.execute(
                 `INSERT INTO published_assets
                     (public_id, user_id, roblox_user_id, roblox_username, title,
-                     description, tags_json, preset_json, thumbnail_url, visibility,
+                     description, tags_json, preset_json, source_type, review_status,
+                     category, license, source_format, storage_key, thumb_key,
+                     file_sha256, file_size_bytes, validation_json, reviewed_by_user_id,
+                     reviewed_at, review_note, thumbnail_url, visibility,
                      moderation_status, moderation_reason, like_count, created_at, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                 [
                     asset.publicId,
                     asset.userId,
-                    asset.robloxUserId,
+                    asset.robloxUserId ?? null,
                     asset.robloxUsername || "",
                     asset.title,
                     asset.description || "",
@@ -958,6 +991,21 @@ function createMysqlRepository(pool) {
                     asset.preset === undefined || asset.preset === null
                         ? null
                         : JSON.stringify(asset.preset),
+                    asset.sourceType || "roblox_preset",
+                    asset.reviewStatus || "approved",
+                    asset.category || "avatar",
+                    asset.license || "personal_use",
+                    asset.sourceFormat || "roblox",
+                    asset.storageKey ?? null,
+                    asset.thumbKey ?? null,
+                    asset.fileSha256 ?? null,
+                    Number(asset.fileSizeBytes) || 0,
+                    asset.validation === undefined || asset.validation === null
+                        ? null
+                        : JSON.stringify(asset.validation),
+                    asset.reviewedByUserId ?? null,
+                    asset.reviewedAt ?? null,
+                    asset.reviewNote ?? null,
                     asset.thumbnailUrl ?? null,
                     asset.visibility || "public",
                     asset.moderationStatus || "active",
@@ -975,6 +1023,7 @@ function createMysqlRepository(pool) {
                 `SELECT a.*, u.public_id AS author_public_id,
                         u.username AS author_username,
                         u.display_name AS author_display_name,
+                        u.avatar_key AS author_avatar_key,
                         0 AS liked_by_me
                  FROM published_assets a
                  JOIN users u ON u.id = a.user_id
@@ -990,6 +1039,7 @@ function createMysqlRepository(pool) {
                 `SELECT a.*, u.public_id AS author_public_id,
                         u.username AS author_username,
                         u.display_name AS author_display_name,
+                        u.avatar_key AS author_avatar_key,
                         (SELECT COUNT(*) FROM published_asset_likes l
                           WHERE l.asset_id = a.id AND l.user_id = ?) AS liked_by_me
                  FROM published_assets a
@@ -1001,11 +1051,33 @@ function createMysqlRepository(pool) {
             return mapPublishedAsset(rows[0]);
         },
 
+        async findPublicPublishedAssetByPublicId(publicId, viewerUserId = null) {
+            const [rows] = await pool.execute(
+                `SELECT a.*, u.public_id AS author_public_id,
+                        u.username AS author_username,
+                        u.display_name AS author_display_name,
+                        u.avatar_key AS author_avatar_key,
+                        (SELECT COUNT(*) FROM published_asset_likes l
+                          WHERE l.asset_id = a.id AND l.user_id = ?) AS liked_by_me
+                 FROM published_assets a
+                 JOIN users u ON u.id = a.user_id
+                 WHERE a.public_id = ?
+                   AND a.visibility = 'public'
+                   AND a.moderation_status = 'active'
+                   AND a.review_status = 'approved'
+                   AND u.status = 'active'
+                 LIMIT 1`,
+                [viewerUserId ?? null, publicId]
+            );
+            return mapPublishedAsset(rows[0]);
+        },
+
         async findPublishedAssetByPublicIdForUser(publicId, userId) {
             const [rows] = await pool.execute(
                 `SELECT a.*, u.public_id AS author_public_id,
                         u.username AS author_username,
                         u.display_name AS author_display_name,
+                        u.avatar_key AS author_avatar_key,
                         (SELECT COUNT(*) FROM published_asset_likes l
                           WHERE l.asset_id = a.id AND l.user_id = ?) AS liked_by_me
                  FROM published_assets a
@@ -1029,6 +1101,7 @@ function createMysqlRepository(pool) {
             const where = [
                 "a.visibility = 'public'",
                 "a.moderation_status = 'active'",
+                "a.review_status = 'approved'",
                 "u.status = 'active'"
             ];
             const params = [];
@@ -1062,6 +1135,7 @@ function createMysqlRepository(pool) {
                 `SELECT a.*, u.public_id AS author_public_id,
                         u.username AS author_username,
                         u.display_name AS author_display_name,
+                        u.avatar_key AS author_avatar_key,
                         (SELECT COUNT(*) FROM published_asset_likes l
                           WHERE l.asset_id = a.id AND l.user_id = ?) AS liked_by_me
                  FROM published_assets a
@@ -1082,6 +1156,7 @@ function createMysqlRepository(pool) {
                 `SELECT a.*, u.public_id AS author_public_id,
                         u.username AS author_username,
                         u.display_name AS author_display_name,
+                        u.avatar_key AS author_avatar_key,
                         (SELECT COUNT(*) FROM published_asset_likes l
                           WHERE l.asset_id = a.id AND l.user_id = ?) AS liked_by_me
                  FROM published_assets a
@@ -1090,6 +1165,7 @@ function createMysqlRepository(pool) {
                    AND u.status = 'active'
                    AND a.visibility = 'public'
                    AND a.moderation_status = 'active'
+                   AND a.review_status = 'approved'
                  ORDER BY a.created_at DESC, a.id DESC`,
                 [viewerUserId ?? null, username]
             );
@@ -1101,6 +1177,7 @@ function createMysqlRepository(pool) {
                 `SELECT a.*, u.public_id AS author_public_id,
                         u.username AS author_username,
                         u.display_name AS author_display_name,
+                        u.avatar_key AS author_avatar_key,
                         (SELECT COUNT(*) FROM published_asset_likes l
                           WHERE l.asset_id = a.id AND l.user_id = ?) AS liked_by_me
                  FROM published_assets a
@@ -1146,6 +1223,14 @@ function createMysqlRepository(pool) {
             if (Object.prototype.hasOwnProperty.call(changes, "visibility")) {
                 sets.push("visibility = ?");
                 params.push(changes.visibility);
+            }
+            if (Object.prototype.hasOwnProperty.call(changes, "category")) {
+                sets.push("category = ?");
+                params.push(changes.category);
+            }
+            if (Object.prototype.hasOwnProperty.call(changes, "license")) {
+                sets.push("license = ?");
+                params.push(changes.license);
             }
             sets.push("updated_at = ?");
             params.push(when || new Date());
@@ -1240,6 +1325,7 @@ function createMysqlRepository(pool) {
                 `SELECT a.*, u.public_id AS author_public_id,
                         u.username AS author_username,
                         u.display_name AS author_display_name,
+                        u.avatar_key AS author_avatar_key,
                         0 AS liked_by_me
                  FROM published_assets a
                  JOIN users u ON u.id = a.user_id
@@ -1270,6 +1356,162 @@ function createMysqlRepository(pool) {
                 return null;
             }
             return repository.findPublishedAssetByPublicId(publicId, null);
+        },
+
+        async findPublishedAssetByFileSha256(fileSha256, excludePublicId = null) {
+            if (!fileSha256) {
+                return null;
+            }
+            const params = [fileSha256];
+            let extra = "";
+            if (excludePublicId) {
+                extra = " AND a.public_id <> ?";
+                params.push(excludePublicId);
+            }
+            const [rows] = await pool.execute(
+                `SELECT a.*, u.public_id AS author_public_id,
+                        u.username AS author_username,
+                        u.display_name AS author_display_name,
+                        u.avatar_key AS author_avatar_key,
+                        0 AS liked_by_me
+                 FROM published_assets a
+                 JOIN users u ON u.id = a.user_id
+                 WHERE a.file_sha256 = ?${extra}
+                 LIMIT 1`,
+                params
+            );
+            return mapPublishedAsset(rows[0]);
+        },
+
+        async countPendingReview() {
+            const [[row]] = await pool.execute(
+                "SELECT COUNT(*) AS n FROM published_assets WHERE review_status = 'pending_review'"
+            );
+            return Number(row && row.n) || 0;
+        },
+
+        async listReviewQueue({ status = "pending_review", q = "", limit = 20, offset = 0 } = {}) {
+            const where = [];
+            const params = [];
+            if (status === "pending_review") {
+                where.push("a.review_status = 'pending_review'");
+            } else if (status === "approved") {
+                where.push("a.review_status = 'approved' AND a.moderation_status = 'active'");
+            } else if (status === "rejected") {
+                where.push("a.review_status = 'rejected'");
+            } else if (status === "hidden") {
+                where.push("a.moderation_status = 'hidden'");
+            } else if (status === "all") {
+                // no filter
+            } else if (status) {
+                where.push("a.review_status = ?");
+                params.push(status);
+            }
+            if (q) {
+                const like = `%${String(q).replace(/[\\%_]/g, "\\$&")}%`;
+                where.push(
+                    "(a.title LIKE ? OR a.description LIKE ? OR a.roblox_username LIKE ? OR u.username LIKE ? OR a.public_id LIKE ? OR a.tags_json LIKE ?)"
+                );
+                params.push(like, like, like, like, like, like);
+            }
+            const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
+            const [[countRow]] = await pool.execute(
+                `SELECT COUNT(*) AS n
+                 FROM published_assets a
+                 JOIN users u ON u.id = a.user_id
+                 ${whereSql}`,
+                params
+            );
+            const [rows] = await pool.execute(
+                `SELECT a.*, u.public_id AS author_public_id,
+                        u.username AS author_username,
+                        u.display_name AS author_display_name,
+                        u.avatar_key AS author_avatar_key,
+                        u.email AS author_email,
+                        0 AS liked_by_me
+                 FROM published_assets a
+                 JOIN users u ON u.id = a.user_id
+                 ${whereSql}
+                 ORDER BY a.created_at DESC, a.id DESC
+                 LIMIT ? OFFSET ?`,
+                [...params, limit, offset]
+            );
+            const [[pendingRow]] = await pool.execute(
+                "SELECT COUNT(*) AS n FROM published_assets WHERE review_status = 'pending_review'"
+            );
+            return {
+                assets: rows.map(mapPublishedAsset),
+                total: Number(countRow && countRow.n) || 0,
+                pendingCount: Number(pendingRow && pendingRow.n) || 0
+            };
+        },
+
+        async approvePublishedAsset(publicId, { reviewedByUserId, reviewedAt, reviewNote = null } = {}, when) {
+            const stamp = reviewedAt || when || new Date();
+            const [result] = await pool.execute(
+                `UPDATE published_assets
+                 SET review_status = 'approved',
+                     moderation_status = 'active',
+                     moderation_reason = NULL,
+                     reviewed_by_user_id = ?,
+                     reviewed_at = ?,
+                     review_note = ?,
+                     updated_at = ?
+                 WHERE public_id = ?
+                   AND source_type = 'uploaded_model'
+                   AND review_status = 'pending_review'`,
+                [reviewedByUserId ?? null, stamp, reviewNote ?? null, stamp, publicId]
+            );
+            if (!result || !result.affectedRows) {
+                return null;
+            }
+            return repository.findPublishedAssetByPublicId(publicId, null);
+        },
+
+        async rejectPublishedAsset(publicId, { reviewedByUserId, reviewedAt, reviewNote = null } = {}, when) {
+            const stamp = reviewedAt || when || new Date();
+            const [result] = await pool.execute(
+                `UPDATE published_assets
+                 SET review_status = 'rejected',
+                     reviewed_by_user_id = ?,
+                     reviewed_at = ?,
+                     review_note = ?,
+                     updated_at = ?
+                 WHERE public_id = ?
+                   AND source_type = 'uploaded_model'
+                   AND review_status = 'pending_review'`,
+                [reviewedByUserId ?? null, stamp, reviewNote ?? null, stamp, publicId]
+            );
+            if (!result || !result.affectedRows) {
+                return null;
+            }
+            return repository.findPublishedAssetByPublicId(publicId, null);
+        },
+
+        async clearPublishedAssetStorage(publicId, when) {
+            await pool.execute(
+                `UPDATE published_assets
+                 SET storage_key = NULL, thumb_key = NULL, updated_at = ?
+                 WHERE public_id = ?`,
+                [when || new Date(), publicId]
+            );
+        },
+
+        async listRejectedAssetsOlderThan(cutoff) {
+            const [rows] = await pool.execute(
+                `SELECT a.*, u.public_id AS author_public_id,
+                        u.username AS author_username,
+                        u.display_name AS author_display_name,
+                        u.avatar_key AS author_avatar_key,
+                        0 AS liked_by_me
+                 FROM published_assets a
+                 JOIN users u ON u.id = a.user_id
+                 WHERE a.review_status = 'rejected'
+                   AND COALESCE(a.reviewed_at, a.updated_at) <= ?
+                 ORDER BY a.updated_at ASC`,
+                [cutoff]
+            );
+            return rows.map(mapPublishedAsset);
         },
 
         async ping() {

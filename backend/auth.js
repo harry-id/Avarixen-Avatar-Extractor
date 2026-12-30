@@ -25,7 +25,7 @@ const {
     attachDiscordAuthRoutes,
     attachOauthAccountRoutes
 } = require("./oauth");
-const { attachAccountAssetRoutes } = require("./assets");
+const { attachAccountAssetRoutes, deriveAvatarUrl } = require("./assets");
 const {
     MAX_ACTIVE_KEYS,
     DEFAULT_API_KEY_SCOPES,
@@ -303,6 +303,7 @@ function toSelfUser(user) {
         status: user.status || "active",
         robloxUserId: user.robloxUserId ?? null,
         bio: user.bio || "",
+        avatarUrl: deriveAvatarUrl(user.avatarKey),
         createdAt: user.createdAt ?? null,
         lastLoginAt: user.lastLoginAt ?? null,
         hasPassword: Boolean(user.passwordHash)
@@ -320,6 +321,7 @@ function toPublicUser(user) {
         username: user.username,
         displayName: user.displayName,
         bio: user.bio || "",
+        avatarUrl: deriveAvatarUrl(user.avatarKey),
         robloxUserId: user.robloxUserId ?? null,
         createdAt: user.createdAt ?? null,
         role: user.role || "user"
@@ -1003,6 +1005,27 @@ function createAccountRouter(options = {}) {
 
     const router = express.Router();
 
+    // Multipart upload routes (/avatar, /assets/upload) carry their own
+    // availability + CSRF + session + upload-rate-limit chain and must be
+    // mounted before the JSON content-type guard below.
+    if (options.uploadRouter !== false) {
+        const uploadRouter = options.uploadRouter || require("./media").createUploadRouter({
+            repository,
+            config,
+            corsOrigins,
+            production,
+            getClientIp,
+            clientIdentityMode,
+            now,
+            log,
+            mediaService: options.mediaService,
+            storage: options.storage,
+            storageConfig: options.storageConfig,
+            pool: options.pool
+        });
+        router.use(uploadRouter);
+    }
+
     // Availability gate: 503 when AUTH_ENABLED=false or DB is unconfigured.
     router.use((req, res, next) => {
         if (!config.available) {
@@ -1105,7 +1128,10 @@ function createAccountRouter(options = {}) {
         repository,
         config,
         now,
-        log
+        log,
+        storage: options.storage,
+        mediaService: options.mediaService,
+        storageConfig: options.storageConfig
     });
     attachAccountAssetRoutes(router, { service: assetService });
 

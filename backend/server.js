@@ -45,7 +45,8 @@ const {
     resolveHost,
     resolveCorsOrigins,
     resolveDbConfig,
-    resolveAuthConfig
+    resolveAuthConfig,
+    resolveStorageConfig
 } = require("./config");
 const { getClientIp } = require("./client-identity");
 const { createFixedWindowLimiter, isStrictAuthRequest } = require("./rate-limit");
@@ -138,6 +139,7 @@ const authConfig = resolveAuthConfig(process.env, {
     production: isProduction,
     dbConfig
 });
+const storageConfig = resolveStorageConfig(process.env);
 
 console.log(
     `[config] auth: enabled=${authConfig.enabled} available=${authConfig.available} ` +
@@ -165,6 +167,20 @@ if (authConfig.available || (dbConfig.configured && dbConfig.autoMigrate)) {
         const { createMysqlRepository } = require("./db/repository");
         authRepository = createMysqlRepository(authPool);
     }
+}
+
+const { createStorage } = require("./storage");
+const { createMediaService, createMediaRouter } = require("./media");
+const mediaStorage = createStorage(storageConfig);
+const mediaService = createMediaService({
+    repository: authRepository,
+    config: authConfig,
+    storageConfig,
+    storage: mediaStorage,
+    log: (...args) => console.error(...args)
+});
+if (authRepository) {
+    mediaService.startMaintenance();
 }
 
 if (authRepository && typeof authRepository.deleteExpiredChallenges === "function") {
@@ -628,6 +644,12 @@ app.use(strictAuthRateLimiter);
 // hide unavailable login options without throwing.
 app.get("/api/auth/providers", createProvidersHandler({ config: authConfig }));
 
+// Media serving (avatars + approved/pending models). Never uses express.static.
+app.use(
+    "/api/media",
+    createMediaRouter({ service: mediaService })
+);
+
 app.use(
     "/api/auth",
     createAuthRouter({
@@ -652,6 +674,9 @@ app.use(
         clientIdentityMode: clientIdentity.mode,
         accountRateLimitMax: accountRateMax,
         accountRateLimitWindowMs: accountRateWindowMs,
+        mediaService,
+        storage: mediaStorage,
+        storageConfig,
         log: (...args) => console.error(...args)
     })
 );
@@ -668,6 +693,9 @@ app.use(
         clientIdentityMode: clientIdentity.mode,
         accountRateLimitMax: accountRateMax,
         accountRateLimitWindowMs: accountRateWindowMs,
+        mediaService,
+        storage: mediaStorage,
+        storageConfig,
         log: (...args) => console.error(...args)
     })
 );
@@ -708,6 +736,9 @@ app.use(
         config: authConfig,
         corsOrigins,
         production: isProduction,
+        mediaService,
+        storage: mediaStorage,
+        storageConfig,
         log: (...args) => console.error(...args),
         runtime: {
             profileService,
