@@ -41,6 +41,10 @@ import {
     normalizeWebAuthnRequestOptions,
     serializeRegistrationCredential,
     serializeAuthenticationCredential,
+    isAllowedAssetThumbnailUrl,
+    parseTagInput,
+    presetFromPrefs,
+    buildCommunityQuery,
     escapeHTML,
     explorerNode,
     disposeMaterial,
@@ -442,6 +446,62 @@ test("WebAuthn option normalization and credential serialization use base64url",
     assert.equal(assertion.response.authenticatorData, "CQo");
     assert.equal(assertion.response.signature, "Cww");
     assert.equal(assertion.response.userHandle, "DQ");
+});
+
+test("published asset helpers validate thumbnails, parse tags, and build queries", () => {
+    assert.equal(isAllowedAssetThumbnailUrl("https://tr.rbxcdn.com/180x180/a.png"), true);
+    assert.equal(isAllowedAssetThumbnailUrl("https://rbxcdn.com/a.png"), true);
+    assert.equal(isAllowedAssetThumbnailUrl("http://tr.rbxcdn.com/a.png"), false);
+    assert.equal(isAllowedAssetThumbnailUrl("javascript:alert(1)"), false);
+    assert.equal(isAllowedAssetThumbnailUrl("https://evilrbxcdn.com/a.png"), false);
+    assert.equal(isAllowedAssetThumbnailUrl("https://rbxcdn.com.evil.test/a.png"), false);
+    assert.equal(isAllowedAssetThumbnailUrl("https://user:pass@tr.rbxcdn.com/a.png"), false);
+    assert.equal(isAllowedAssetThumbnailUrl(""), false);
+    assert.equal(isAllowedAssetThumbnailUrl(null), false);
+
+    assert.deepEqual(parseTagInput(" R15, Blue , r15, , classic "), ["r15", "blue", "classic"]);
+    assert.deepEqual(parseTagInput(""), []);
+    assert.deepEqual(parseTagInput(null), []);
+
+    assert.deepEqual(presetFromPrefs({
+        format: "fbx",
+        subdivision: 2,
+        rigVersion: "standard",
+        bendAllByDefault: "true",
+        autoRigByDefault: false
+    }), {
+        format: "fbx",
+        subdivision: "2",
+        rigVersion: "standard",
+        bendAll: true,
+        autoRig: false
+    });
+    assert.deepEqual(presetFromPrefs({ format: "bad", subdivision: "9", rigVersion: "bad" }), {
+        format: "glb",
+        subdivision: "0",
+        rigVersion: "classic",
+        bendAll: false,
+        autoRig: false
+    });
+
+    const query = new URLSearchParams(buildCommunityQuery({
+        q: " blue ",
+        tag: "R15",
+        rig: "Standard",
+        sort: "popular",
+        page: 2,
+        limit: 999
+    }));
+    assert.equal(query.get("q"), "blue");
+    assert.equal(query.get("tag"), "r15");
+    assert.equal(query.get("rig"), "standard");
+    assert.equal(query.get("sort"), "popular");
+    assert.equal(query.get("page"), "2");
+    assert.equal(query.get("limit"), "50");
+    const defaults = new URLSearchParams(buildCommunityQuery({}));
+    assert.equal(defaults.get("sort"), "newest");
+    assert.equal(defaults.get("page"), "1");
+    assert.equal(defaults.has("q"), false);
 });
 
 test("API key status and admin display helpers format safely", () => {

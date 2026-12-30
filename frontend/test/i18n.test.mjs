@@ -94,6 +94,26 @@ test("Passkey and Discord OAuth strings are localized in English and Indonesian"
     setLang("en");
 });
 
+test("Published Assets and Community strings are localized in English and Indonesian", () => {
+    setLang("en");
+    assert.equal(t("communityTitle"), "Community Assets");
+    assert.equal(t("communityPublish"), "Publish Avatar");
+    assert.equal(t("accountAssetStatusHidden"), "Hidden by Admin");
+    assert.equal(t("adminAssetsTab"), "Assets");
+    setLang("id");
+    for (const key of [
+        "communityTitle",
+        "communityPublish",
+        "accountAssetStatusHidden",
+        "accountPublishedAssetsHint",
+        "adminAssetsTab",
+        "assetModalTitleCreate"
+    ]) {
+        assert.notEqual(t(key), key, `expected Indonesian translation for ${key}`);
+    }
+    setLang("en");
+});
+
 test("missing translation keys fall back to the key itself", () => {
     assert.equal(t("definitelyMissingKey"), "definitelyMissingKey");
 });

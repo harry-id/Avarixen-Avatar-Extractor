@@ -153,7 +153,7 @@ test.describe("frontend refactor verification", () => {
             expect(frontendErrors).toEqual([]);
         }, 30000);
 
-        test("sidebar shows Community Assets WIP + About Website; zero Developer Mode", async ({ page }) => {
+        test("sidebar shows Community Assets without WIP + About Website; zero Developer Mode", async ({ page }) => {
             const frontendErrors = [];
             page.on("console", (msg) => {
                 if (msg.type() === "error" && !isApiError(msg.text())) {
@@ -165,7 +165,7 @@ test.describe("frontend refactor verification", () => {
 
             const communityNav = page.locator('button.nav-item[data-view="community"]');
             await expect(communityNav).toBeVisible();
-            await expect(communityNav.locator(".nav-badge")).toHaveText("WIP");
+            await expect(communityNav.locator(".nav-badge")).toHaveCount(0);
 
             const aboutNav = page.locator('button.nav-item[data-view="about"]');
             await expect(aboutNav).toBeVisible();
@@ -176,6 +176,8 @@ test.describe("frontend refactor verification", () => {
 
             await communityNav.click();
             await page.waitForTimeout(300);
+            await expect(page.locator("#view-community")).toBeVisible();
+            await expect(page.locator("#communityPublishBtn")).toBeVisible();
             const locked = page.locator("#communityLocked");
             await expect(locked).toHaveCount(0);
 
@@ -607,6 +609,13 @@ async function installMockApi(page, {
                 passkeys: false,
                 discord: false
             })
+        });
+    });
+    await page.route(/\/api\/community\/assets(?:\/[^?]*)?(?:\?.*)?$/, async (route) => {
+        await route.fulfill({
+            status: 200,
+            contentType: "application/json",
+            body: JSON.stringify({ success: true, assets: [], total: 0, page: 1, limit: 12 })
         });
     });
     await page.route("**/api/roblox/user", async (route) => {
@@ -1842,6 +1851,106 @@ function installAuthMocks(page, {
     const oauthUnlinks = [];
     let nextPasskeyIndex = 1;
 
+    const assets = [];
+    const assetCreates = [];
+    const assetUpdates = [];
+    const assetDeletes = [];
+    const assetModerations = [];
+    const assetLikes = [];
+    let nextAssetIndex = 1;
+    for (const account of accounts) {
+        for (const entry of account.assets || []) {
+            const ownerUsername = account.username.toLowerCase();
+            assets.push({
+                publicId: entry.publicId || `assetseed${String(nextAssetIndex).padStart(6, "0")}`,
+                ownerUsername,
+                title: entry.title || "Untitled",
+                description: entry.description || "",
+                tags: Array.isArray(entry.tags) ? [...entry.tags] : [],
+                preset: entry.preset && typeof entry.preset === "object"
+                    ? { ...entry.preset }
+                    : { format: "glb", subdivision: "0", rigVersion: "classic", bendAll: false, autoRig: false },
+                thumbnailUrl: entry.thumbnailUrl ?? null,
+                robloxUserId: entry.robloxUserId !== undefined && entry.robloxUserId !== null
+                    ? String(entry.robloxUserId)
+                    : (account.robloxUserId ? String(account.robloxUserId) : "4437958744"),
+                robloxUsername: entry.robloxUsername || account.username,
+                visibility: entry.visibility || "public",
+                moderationStatus: entry.moderationStatus || "active",
+                moderationReason: entry.moderationReason ?? null,
+                likeCount: Number(entry.likeCount) || 0,
+                likedBy: new Set((entry.likedByUsers || []).map((value) => String(value).toLowerCase())),
+                createdAt: entry.createdAt || "2026-01-02T00:00:00.000Z",
+                updatedAt: entry.updatedAt || entry.createdAt || "2026-01-02T00:00:00.000Z"
+            });
+            nextAssetIndex += 1;
+        }
+    }
+    const assetOwner = (asset) => accounts.find(
+        (account) => account.username.toLowerCase() === asset.ownerUsername
+    );
+    const assetShape = (asset, viewer = session.user, includeModeration = false) => {
+        const owner = assetOwner(asset);
+        const viewerKey = viewer && viewer.username ? viewer.username.toLowerCase() : "";
+        const shape = {
+            publicId: asset.publicId,
+            title: asset.title,
+            description: asset.description || "",
+            tags: [...(asset.tags || [])],
+            preset: asset.preset ? { ...asset.preset } : null,
+            thumbnailUrl: asset.thumbnailUrl ?? null,
+            robloxUserId: String(asset.robloxUserId),
+            robloxUsername: asset.robloxUsername || "",
+            visibility: asset.visibility,
+            moderationStatus: asset.moderationStatus,
+            likeCount: Number(asset.likeCount) || 0,
+            likedByMe: Boolean(viewerKey && asset.likedBy && asset.likedBy.has(viewerKey)),
+            createdAt: asset.createdAt,
+            updatedAt: asset.updatedAt,
+            author: owner
+                ? {
+                    publicId: owner.publicId,
+                    username: owner.username,
+                    displayName: owner.displayName || owner.username
+                }
+                : null
+        };
+        if (includeModeration) {
+            shape.moderationReason = asset.moderationReason ?? null;
+        }
+        return shape;
+    };
+    const normalizeTags = (raw) => {
+        if (!Array.isArray(raw)) return [];
+        const out = [];
+        for (const entry of raw) {
+            const tag = String(entry).trim().toLowerCase();
+            if (tag && !out.includes(tag)) out.push(tag);
+        }
+        return out;
+    };
+    const assetQueryMatches = (asset, q) => {
+        if (!q) return true;
+        const owner = assetOwner(asset);
+        const haystack = [
+            asset.title,
+            asset.description,
+            asset.robloxUsername,
+            asset.publicId,
+            (asset.tags || []).join(" "),
+            owner ? owner.username : ""
+        ].filter(Boolean).join(" ").toLowerCase();
+        return haystack.includes(q.toLowerCase());
+    };
+    const sortAssetList = (list, sort = "newest") => list.slice().sort((a, b) => {
+        if (sort === "popular" && b.likeCount !== a.likeCount) {
+            return b.likeCount - a.likeCount;
+        }
+        const diff = new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime();
+        if (diff !== 0) return diff;
+        return b.publicId.localeCompare(a.publicId);
+    });
+
     const defaultSessions = () => [
         {
             ref: "aaaaaaaaaaaaaaaa",
@@ -2156,6 +2265,311 @@ function installAuthMocks(page, {
                 status: 200,
                 contentType: "application/json",
                 body: JSON.stringify({ success: true, message: "Discord account unlinked." })
+            });
+            return;
+        }
+        await route.fulfill({ status: 404, body: "" });
+    });
+
+    page.route(/\/api\/community\/assets(?:\/[^?]*)?(?:\?.*)?$/, async (route) => {
+        const request = route.request();
+        const url = new URL(request.url());
+        if (request.method() === "POST" && url.pathname.endsWith("/like")) {
+            if (!session.user) {
+                await route.fulfill({
+                    status: 401,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, code: "auth_required", message: "You must be signed in." })
+                });
+                return;
+            }
+            const publicId = decodeURIComponent(url.pathname.split("/")[4] || "");
+            const asset = assets.find((entry) => entry.publicId === publicId);
+            if (!asset || asset.moderationStatus !== "active") {
+                await route.fulfill({
+                    status: 404,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, message: "Asset not found." })
+                });
+                return;
+            }
+            const key = session.user.username.toLowerCase();
+            let liked;
+            if (asset.likedBy.has(key)) {
+                asset.likedBy.delete(key);
+                asset.likeCount = Math.max(0, (Number(asset.likeCount) || 0) - 1);
+                liked = false;
+            } else {
+                asset.likedBy.add(key);
+                asset.likeCount = (Number(asset.likeCount) || 0) + 1;
+                liked = true;
+            }
+            assetLikes.push({ publicId, liked, likeCount: asset.likeCount });
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({
+                    success: true,
+                    liked,
+                    likeCount: asset.likeCount,
+                    message: liked ? "Like added." : "Like removed."
+                })
+            });
+            return;
+        }
+        if (request.method() === "GET" && url.pathname === "/api/community/assets") {
+            const q = (url.searchParams.get("q") || "").trim();
+            const tag = (url.searchParams.get("tag") || "").trim().toLowerCase();
+            const rig = (url.searchParams.get("rig") || "").trim().toLowerCase();
+            const sort = url.searchParams.get("sort") || "newest";
+            const page = Math.max(1, Number.parseInt(url.searchParams.get("page") || "1", 10) || 1);
+            const limit = Math.min(50, Math.max(1, Number.parseInt(url.searchParams.get("limit") || "12", 10) || 12));
+            const filtered = assets.filter((asset) => {
+                const owner = assetOwner(asset);
+                if (!owner || (owner.status && owner.status !== "active")) return false;
+                if (asset.visibility !== "public" || asset.moderationStatus !== "active") return false;
+                if (!assetQueryMatches(asset, q)) return false;
+                if (tag && !(asset.tags || []).includes(tag)) return false;
+                if (rig && (!asset.preset || asset.preset.rigVersion !== rig)) return false;
+                return true;
+            });
+            const ordered = sortAssetList(filtered, sort);
+            const slice = ordered.slice((page - 1) * limit, (page - 1) * limit + limit);
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({
+                    success: true,
+                    assets: slice.map((asset) => assetShape(asset, session.user, false)),
+                    total: ordered.length,
+                    page,
+                    limit
+                })
+            });
+            return;
+        }
+        await route.fulfill({ status: 404, body: "" });
+    });
+
+    page.route(/\/api\/account\/assets(?:\/[^?]*)?(?:\?.*)?$/, async (route) => {
+        if (!session.user) {
+            await route.fulfill({
+                status: 401,
+                contentType: "application/json",
+                body: JSON.stringify({ success: false, code: "auth_required", message: "You must be signed in." })
+            });
+            return;
+        }
+        const request = route.request();
+        const url = new URL(request.url());
+        const account = findAccount(session.user.username);
+        const ownerUsername = account.username.toLowerCase();
+        if (request.method() === "GET" && url.pathname === "/api/account/assets") {
+            const mine = sortAssetList(assets.filter((asset) => asset.ownerUsername === ownerUsername));
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({
+                    success: true,
+                    assets: mine.map((asset) => assetShape(asset, session.user, true))
+                })
+            });
+            return;
+        }
+        if (request.method() === "POST" && url.pathname === "/api/account/assets") {
+            const body = request.postDataJSON() || {};
+            if (assets.filter((asset) => asset.ownerUsername === ownerUsername).length >= 50) {
+                await route.fulfill({
+                    status: 409,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, code: "asset_limit", message: "You can have at most 50 published assets." })
+                });
+                return;
+            }
+            const nowIso = new Date().toISOString();
+            const asset = {
+                publicId: `assetpub${String(nextAssetIndex).padStart(8, "0")}`,
+                ownerUsername,
+                title: String(body.title || "").trim(),
+                description: String(body.description || "").trim(),
+                tags: normalizeTags(body.tags),
+                preset: body.preset && typeof body.preset === "object" ? { ...body.preset } : null,
+                thumbnailUrl: body.thumbnailUrl || null,
+                robloxUserId: String(body.robloxUserId || ""),
+                robloxUsername: String(body.robloxUsername || ""),
+                visibility: body.visibility === "unlisted" ? "unlisted" : "public",
+                moderationStatus: "active",
+                moderationReason: null,
+                likeCount: 0,
+                likedBy: new Set(),
+                createdAt: nowIso,
+                updatedAt: nowIso
+            };
+            nextAssetIndex += 1;
+            assets.unshift(asset);
+            assetCreates.push(body);
+            addAudit("asset_published", "asset", asset.publicId, {
+                title: asset.title,
+                robloxUserId: asset.robloxUserId,
+                visibility: asset.visibility
+            });
+            await route.fulfill({
+                status: 201,
+                contentType: "application/json",
+                body: JSON.stringify({
+                    success: true,
+                    message: "Asset published.",
+                    asset: assetShape(asset, session.user, true)
+                })
+            });
+            return;
+        }
+        if (request.method() === "PATCH" && url.pathname.startsWith("/api/account/assets/")) {
+            const publicId = decodeURIComponent(url.pathname.split("/").pop());
+            const asset = assets.find((entry) => entry.publicId === publicId && entry.ownerUsername === ownerUsername);
+            if (!asset) {
+                await route.fulfill({
+                    status: 404,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, message: "Asset not found." })
+                });
+                return;
+            }
+            const body = request.postDataJSON() || {};
+            for (const key of ["title", "description", "thumbnailUrl", "visibility"]) {
+                if (Object.prototype.hasOwnProperty.call(body, key)) {
+                    asset[key] = key === "thumbnailUrl" ? (body[key] || null) : String(body[key]);
+                }
+            }
+            if (Object.prototype.hasOwnProperty.call(body, "tags")) {
+                asset.tags = normalizeTags(body.tags);
+            }
+            if (Object.prototype.hasOwnProperty.call(body, "preset")) {
+                asset.preset = body.preset && typeof body.preset === "object" ? { ...body.preset } : null;
+            }
+            asset.updatedAt = new Date().toISOString();
+            assetUpdates.push({ publicId, body });
+            addAudit("asset_updated", "asset", publicId, { fields: Object.keys(body) });
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({
+                    success: true,
+                    message: "Asset updated.",
+                    asset: assetShape(asset, session.user, true)
+                })
+            });
+            return;
+        }
+        if (request.method() === "DELETE" && url.pathname.startsWith("/api/account/assets/")) {
+            const publicId = decodeURIComponent(url.pathname.split("/").pop());
+            const index = assets.findIndex((entry) => entry.publicId === publicId && entry.ownerUsername === ownerUsername);
+            if (index === -1) {
+                await route.fulfill({
+                    status: 404,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, message: "Asset not found." })
+                });
+                return;
+            }
+            assets.splice(index, 1);
+            assetDeletes.push(publicId);
+            addAudit("asset_deleted", "asset", publicId, {});
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({ success: true, message: "Asset deleted." })
+            });
+            return;
+        }
+        await route.fulfill({ status: 404, body: "" });
+    });
+
+    page.route(/\/api\/admin\/assets(?:\/[^?]*)?(?:\?.*)?$/, async (route) => {
+        if (!session.user) {
+            await route.fulfill({
+                status: 401,
+                contentType: "application/json",
+                body: JSON.stringify({ success: false, message: "Authentication required." })
+            });
+            return;
+        }
+        if (session.user.role !== "admin") {
+            await route.fulfill({
+                status: 403,
+                contentType: "application/json",
+                body: JSON.stringify({ success: false, code: "admin_forbidden", message: "Administrator access required." })
+            });
+            return;
+        }
+        const request = route.request();
+        const url = new URL(request.url());
+        if (request.method() === "GET" && url.pathname === "/api/admin/assets") {
+            const q = (url.searchParams.get("q") || "").trim();
+            const status = url.searchParams.get("status") || "";
+            const filtered = assets.filter((asset) => {
+                if (status && asset.moderationStatus !== status) return false;
+                return assetQueryMatches(asset, q);
+            });
+            const ordered = sortAssetList(filtered);
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({
+                    success: true,
+                    assets: ordered.map((asset) => assetShape(asset, session.user, true)),
+                    total: ordered.length,
+                    page: 1,
+                    limit: 50
+                })
+            });
+            return;
+        }
+        if (request.method() === "PATCH" && url.pathname.startsWith("/api/admin/assets/")) {
+            const publicId = decodeURIComponent(url.pathname.split("/").pop());
+            const asset = assets.find((entry) => entry.publicId === publicId);
+            if (!asset) {
+                await route.fulfill({
+                    status: 404,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, message: "Asset not found." })
+                });
+                return;
+            }
+            const body = request.postDataJSON() || {};
+            const status = body.moderationStatus;
+            if (status !== "active" && status !== "hidden") {
+                await route.fulfill({
+                    status: 400,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, message: "Invalid status." })
+                });
+                return;
+            }
+            asset.moderationStatus = status;
+            if (status === "active") {
+                asset.moderationReason = Object.prototype.hasOwnProperty.call(body, "moderationReason")
+                    ? (String(body.moderationReason || "").trim() || null)
+                    : null;
+            } else if (Object.prototype.hasOwnProperty.call(body, "moderationReason")) {
+                asset.moderationReason = String(body.moderationReason || "").trim() || null;
+            }
+            asset.updatedAt = new Date().toISOString();
+            assetModerations.push({ publicId, status, reason: asset.moderationReason });
+            addAudit("admin_asset_moderated", "asset", publicId, {
+                title: asset.title,
+                moderationStatus: status,
+                moderationReason: asset.moderationReason,
+                ownerUsername: asset.ownerUsername
+            });
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({
+                    success: true,
+                    message: "Asset moderation status updated.",
+                    asset: assetShape(asset, session.user, true)
+                })
             });
             return;
         }
@@ -2847,7 +3261,35 @@ function installAuthMocks(page, {
     });
 
     page.route("**/api/users/**", async (route) => {
-        const username = decodeURIComponent(route.request().url().split("/api/users/")[1].split(/[?#]/)[0]);
+        const pathname = new URL(route.request().url()).pathname;
+        const assetsMatch = /^\/api\/users\/([^/]+)\/assets$/.exec(pathname);
+        if (assetsMatch) {
+            const username = decodeURIComponent(assetsMatch[1]).toLowerCase();
+            const account = findAccount(username);
+            if (!account || (account.status && account.status !== "active")) {
+                await route.fulfill({
+                    status: 404,
+                    contentType: "application/json",
+                    body: JSON.stringify({ success: false, message: "User not found." })
+                });
+                return;
+            }
+            const list = sortAssetList(assets.filter((asset) => {
+                return asset.ownerUsername === username
+                    && asset.visibility === "public"
+                    && asset.moderationStatus === "active";
+            }));
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({
+                    success: true,
+                    assets: list.map((asset) => assetShape(asset, session.user, false))
+                })
+            });
+            return;
+        }
+        const username = decodeURIComponent(pathname.split("/api/users/")[1].split(/[?#]/)[0]);
         const account = findAccount(username);
         if (!account) {
             await route.fulfill({
@@ -2885,7 +3327,13 @@ function installAuthMocks(page, {
         passkeyAdds,
         passkeyRenames,
         passkeyRemoves,
-        oauthUnlinks
+        oauthUnlinks,
+        assets,
+        assetCreates,
+        assetUpdates,
+        assetDeletes,
+        assetModerations,
+        assetLikes
     };
 }
 
@@ -2927,8 +3375,8 @@ test.describe("v1.4.0-beta.1 accounts", () => {
         await expect(page.locator("#accountPanel")).toContainText("@demo");
         await expect(page.locator("#accountPanel")).toContainText("Public Profile");
         await expect(page.locator("#accountPanel")).toContainText("Public bio text");
-        // Visitor viewing another user sees only the public profile overview.
-        await expect(page.locator("#accountPanel")).not.toContainText("Published Assets");
+        // Visitor viewing another user sees public profile + published assets tab.
+        await expect(page.locator('[data-account-tab="published-assets"]')).toBeVisible();
         await expect(page.locator("#accountPanel")).not.toContainText("API Keys");
         await expect(page.locator("#accountPanel")).not.toContainText("Admin");
         await expect(page.locator("#accountPanel")).not.toContainText("Sign Out");
@@ -3126,11 +3574,11 @@ test.describe("v1.4.0-beta.2 account security and sync", () => {
         await expect(page).toHaveURL(`${BASE}/u/demo`);
         await expect(page.locator("#accountPanel")).toContainText("This is your account");
 
-        // Owner tabs: Security + Preferences + API Keys present, admin absent for role user.
-        for (const tab of ["overview", "security", "preferences", "api-keys"]) {
+        // Owner tabs: Security + Preferences + API Keys + Published Assets present, admin absent for role user.
+        for (const tab of ["overview", "security", "preferences", "api-keys", "published-assets"]) {
             await expect(page.locator(`[data-account-tab="${tab}"]`)).toBeVisible();
         }
-        await expect(page.locator("[data-account-tab]")).toHaveCount(4);
+        await expect(page.locator("[data-account-tab]")).toHaveCount(5);
         await expect(page.locator("#accountPanel")).toContainText("Published Assets");
         await expect(page.locator("#accountPanel")).toContainText("API Keys");
         await expect(page.locator("#accountPanel")).not.toContainText("Admin");
@@ -3570,7 +4018,7 @@ test.describe("user lookup", () => {
 
             const lookupNav = page.locator('button.nav-item[data-view="lookup"]');
             await expect(lookupNav.locator(".nav-badge")).toHaveCount(0);
-            await expect(page.locator('button.nav-item[data-view="community"] .nav-badge')).toHaveText("WIP");
+            await expect(page.locator('button.nav-item[data-view="community"] .nav-badge')).toHaveCount(0);
 
             await openLookupView(page);
             await expect(page.locator(".lookup-empty")).toContainText("Search a Roblox username or user ID");
@@ -5238,5 +5686,575 @@ test.describe("v1.4.0-beta.4 passkeys and Discord OAuth", () => {
             expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
             expect(consoleErrors).toEqual([]);
         }, 60000);
+    });
+});
+
+// ---- v1.4.0-beta.5: Published Assets, Community, and Admin moderation ----
+
+test.describe("v1.4.0-beta.5 published assets and community", () => {
+    async function signInWithModal(page, identifier, password) {
+        await page.locator("#openAuthModalBtn").click();
+        await expect(page.locator("#authModal")).toBeVisible();
+        await page.locator("#authIdentifier").fill(identifier);
+        await page.locator("#authPassword").fill(password);
+        await page.locator("#authSubmit").click();
+        await expect(page.locator("#authModal")).toBeHidden();
+        await expect(page.locator("#sidebarAccountUser")).toBeVisible();
+    }
+
+    const XSS_TITLE = 'XSS <img src=x onerror="window.__xss=1">';
+    const XSS_DESC = '<script>window.__xss=2</script> Description';
+
+    test("community filters, like toggle, and XSS escaping work with zero CSP errors", async ({ page }) => {
+        await trackCspViolations(page);
+        const consoleErrors = [];
+        page.on("console", (msg) => {
+            if (msg.type() === "error" && !isApiError(msg.text())) {
+                consoleErrors.push(msg.text());
+            }
+        });
+        page.on("pageerror", (err) => consoleErrors.push(err.message));
+        await page.route(/^https:\/\/[^/]+\.rbxcdn\.com\//, async (route) => {
+            await route.fulfill({ status: 200, contentType: "image/png", body: MOCK_PNG });
+        });
+
+        const mocks = installAuthMocks(page, {
+            users: [{
+                publicId: "pubdemo000000000",
+                username: "demo",
+                displayName: "Demo User",
+                email: "demo@example.com",
+                password: "demo-password",
+                role: "user",
+                assets: [
+                    {
+                        publicId: "assetxss00000001",
+                        title: XSS_TITLE,
+                        description: XSS_DESC,
+                        tags: ["blue", "r15"],
+                        preset: { format: "glb", subdivision: "1", rigVersion: "classic", bendAll: false, autoRig: false },
+                        thumbnailUrl: "https://tr.rbxcdn.com/180x180/blue.png",
+                        robloxUserId: "111",
+                        robloxUsername: "layered",
+                        visibility: "public",
+                        moderationStatus: "active",
+                        likeCount: 0
+                    },
+                    {
+                        publicId: "assetstd00000002",
+                        title: "Standard Red",
+                        description: "A standard rig preset",
+                        tags: ["red"],
+                        preset: { format: "fbx", subdivision: "2", rigVersion: "standard", bendAll: true, autoRig: true },
+                        thumbnailUrl: null,
+                        robloxUserId: "222",
+                        robloxUsername: "classic",
+                        visibility: "public",
+                        moderationStatus: "active",
+                        likeCount: 2
+                    },
+                    {
+                        publicId: "assetunl00000003",
+                        title: "Unlisted Secret",
+                        tags: [],
+                        visibility: "unlisted",
+                        moderationStatus: "active"
+                    },
+                    {
+                        publicId: "assethid00000004",
+                        title: "Hidden Asset",
+                        tags: [],
+                        visibility: "public",
+                        moderationStatus: "hidden",
+                        moderationReason: "Moderated"
+                    }
+                ]
+            }]
+        });
+
+        await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        await dismissChangelog(page);
+        const communityNav = page.locator('button.nav-item[data-view="community"]');
+        await expect(communityNav.locator(".nav-badge")).toHaveCount(0);
+        await communityNav.click();
+        await expect(page.locator("#view-community")).toBeVisible();
+        await expect(page.locator(".community-card")).toHaveCount(2);
+        await expect(page.locator("#communityGrid")).not.toContainText("Unlisted Secret");
+        await expect(page.locator("#communityGrid")).not.toContainText("Hidden Asset");
+
+        // Malicious strings render as text, never as live HTML/script.
+        expect(await page.evaluate(() => window.__xss)).toBeUndefined();
+        await expect(page.locator("#communityGrid script")).toHaveCount(0);
+        await expect(page.locator('#communityGrid img[src="x"]')).toHaveCount(0);
+        const xssCard = page.locator('[data-community-card="assetxss00000001"]');
+        await expect(xssCard.locator(".community-card-title")).toHaveText(XSS_TITLE);
+        await expect(xssCard.locator(".community-card-desc")).toHaveText(XSS_DESC);
+        await expect(xssCard.locator(".community-card-thumb img")).toBeVisible();
+
+        // Search, tag, rig, and sort filters.
+        await page.locator("#communitySearch").fill("Standard");
+        await page.locator("#communityFilters button[type=submit]").click();
+        await expect(page.locator(".community-card")).toHaveCount(1);
+        await expect(page.locator(".community-card-title")).toHaveText("Standard Red");
+        await page.locator("#communitySearch").fill("");
+        await page.locator("#communityFilters button[type=submit]").click();
+        await expect(page.locator(".community-card")).toHaveCount(2);
+
+        await page.locator('[data-community-tag="blue"]').click();
+        await expect(page.locator(".community-card")).toHaveCount(1);
+        await expect(page.locator(".community-card-title")).toHaveText(XSS_TITLE);
+        await page.locator('[data-community-tag=""]').click();
+        await expect(page.locator(".community-card")).toHaveCount(2);
+
+        await page.locator("#communityRigFilter").selectOption("standard");
+        await expect(page.locator(".community-card")).toHaveCount(1);
+        await expect(page.locator(".community-card-title")).toHaveText("Standard Red");
+        await page.locator("#communityRigFilter").selectOption("");
+        await expect(page.locator(".community-card")).toHaveCount(2);
+
+        await page.locator("#communitySort").selectOption("popular");
+        await expect(page.locator(".community-card-title").first()).toHaveText("Standard Red");
+
+        // Guest like prompts sign-in.
+        const standardCard = page.locator('[data-community-card="assetstd00000002"]');
+        await standardCard.locator(".community-like-btn").click();
+        await expect(page.locator("#authModal")).toBeVisible();
+        await page.locator("#authIdentifier").fill("demo");
+        await page.locator("#authPassword").fill("demo-password");
+        await page.locator("#authSubmit").click();
+        await expect(page.locator("#authModal")).toBeHidden();
+
+        // Signed-in like toggles count and liked state accurately.
+        await standardCard.locator(".community-like-btn").click();
+        await expect(standardCard.locator(".community-like-btn")).toHaveText("♥ 3");
+        await expect(standardCard.locator(".community-like-btn")).toHaveClass(/is-liked/);
+        await standardCard.locator(".community-like-btn").click();
+        await expect(standardCard.locator(".community-like-btn")).toHaveText("♥ 2");
+        await expect(standardCard.locator(".community-like-btn")).not.toHaveClass(/is-liked/);
+        expect(mocks.assetLikes.length).toBe(2);
+        expect(mocks.assetLikes[0].liked).toBe(true);
+        expect(mocks.assetLikes[1].liked).toBe(false);
+
+        await page.waitForTimeout(300);
+        expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
+        expect(consoleErrors).toEqual([]);
+    }, 60000);
+
+    test("Open in Exporter applies presets, Publish Preset prefills, and User Lookup hands off", async ({ page }) => {
+        await trackCspViolations(page);
+        const consoleErrors = [];
+        page.on("console", (msg) => {
+            if (msg.type() === "error" && !isApiError(msg.text())) {
+                consoleErrors.push(msg.text());
+            }
+        });
+        page.on("pageerror", (err) => consoleErrors.push(err.message));
+        await page.route(/^https:\/\/[^/]+\.rbxcdn\.com\//, async (route) => {
+            await route.fulfill({ status: 200, contentType: "image/png", body: MOCK_PNG });
+        });
+        await page.route("**/api/roblox/profile/**", async (route) => {
+            await route.fulfill({
+                status: 200,
+                contentType: "application/json",
+                body: JSON.stringify({
+                    success: true,
+                    profile: {
+                        id: 333,
+                        name: "model",
+                        displayName: "Model",
+                        description: "",
+                        created: null,
+                        isBanned: false,
+                        hasVerifiedBadge: false,
+                        headshotUrl: "https://tr.rbxcdn.com/180x180/model-headshot.png",
+                        avatarType: "R15",
+                        counts: { friends: 1, followers: 2, following: 3 },
+                        equipped: [],
+                        groups: [],
+                        partialFailures: []
+                    }
+                })
+            });
+        });
+
+        await installMockApi(page);
+        installAuthMocks(page, {
+            users: [{
+                publicId: "pubdemo000000000",
+                username: "demo",
+                displayName: "Demo User",
+                email: "demo@example.com",
+                password: "demo-password",
+                role: "user",
+                assets: [{
+                    publicId: "assetopen0000001",
+                    title: "Open Me",
+                    description: "Preset handoff",
+                    tags: ["handoff"],
+                    preset: { format: "fbx", subdivision: "3", rigVersion: "standard", bendAll: true, autoRig: true },
+                    robloxUserId: "333",
+                    robloxUsername: "model",
+                    visibility: "public",
+                    moderationStatus: "active"
+                }]
+            }]
+        });
+
+        await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        await dismissChangelog(page);
+        await page.locator('button.nav-item[data-view="community"]').click();
+        await expect(page.locator(".community-card")).toHaveCount(1);
+
+        await page.locator('[data-community-open="assetopen0000001"]').click();
+        await expect(page.locator("#view-exporter")).toBeVisible();
+        await expect(page.locator("#searchInput")).toHaveValue("333");
+        await expect(page.locator("#meshQuality")).toHaveValue("3");
+        await expect(page.locator("#rigVersion")).toHaveValue("standard");
+        await expect(page.locator("#autoRig")).toBeChecked();
+        await expect(page.locator("#bendAccessories")).toBeChecked();
+        await expect(page.locator("#downloadButton")).toContainText("FBX");
+        await expect(page.locator("#accountInfo")).toContainText("Model");
+        await expect(page.locator("#publishPresetBtn")).toBeVisible();
+
+        // Signed-out Publish Preset prompts Sign In, then prefills after sign-in.
+        await page.locator("#publishPresetBtn").click();
+        await expect(page.locator("#authModal")).toBeVisible();
+        await page.locator("#authIdentifier").fill("demo");
+        await page.locator("#authPassword").fill("demo-password");
+        await page.locator("#authSubmit").click();
+        await expect(page.locator("#authModal")).toBeHidden();
+        await page.locator("#publishPresetBtn").click();
+        await expect(page.locator("#assetModal")).toBeVisible();
+        await expect(page.locator("#assetRobloxUserId")).toHaveValue("333");
+        await expect(page.locator("#assetRobloxUsername")).toHaveValue("model");
+        await expect(page.locator("#assetPresetFormat")).toHaveValue("fbx");
+        await expect(page.locator("#assetPresetSubdivision")).toHaveValue("3");
+        await expect(page.locator("#assetPresetRigVersion")).toHaveValue("standard");
+        await expect(page.locator("#assetPresetBendAll")).toBeChecked();
+        await expect(page.locator("#assetPresetAutoRig")).toBeChecked();
+        await expect(page.locator("#assetTitle")).toHaveValue("Model Avatar");
+        await expect(page.locator("#assetThumbnailUrl")).toHaveValue("https://tr.rbxcdn.com/180x180/model-headshot.png");
+        await page.locator("#assetModalClose").click();
+        await expect(page.locator("#assetModal")).toBeHidden();
+
+        // User Lookup handoff opens the lookup view with the asset's Roblox username.
+        await page.locator('button.nav-item[data-view="community"]').click();
+        await expect(page.locator(".community-card")).toHaveCount(1);
+        await page.locator('[data-community-lookup="assetopen0000001"]').click();
+        await expect(page.locator("#view-lookup")).toBeVisible();
+        await expect(page.locator("#lookupInput")).toHaveValue("model");
+        await expect(page.locator("#lookupProfile")).toBeVisible();
+        await expect(page.locator("#lookupProfile")).toContainText("Model");
+
+        await page.waitForTimeout(300);
+        expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
+        expect(consoleErrors).toEqual([]);
+    }, 60000);
+
+    test("/u/:username Published Assets owner create/edit/delete and public visitor read-only", async ({ page }) => {
+        await trackCspViolations(page);
+        const consoleErrors = [];
+        page.on("console", (msg) => {
+            if (msg.type() === "error" && !isApiError(msg.text())) {
+                consoleErrors.push(msg.text());
+            }
+        });
+        page.on("pageerror", (err) => consoleErrors.push(err.message));
+
+        const mocks = installAuthMocks(page, {
+            users: [{
+                publicId: "pubdemo000000000",
+                username: "demo",
+                displayName: "Demo User",
+                email: "demo@example.com",
+                password: "demo-password",
+                role: "user",
+                assets: [
+                    {
+                        publicId: "assetpubseed0001",
+                        title: "Existing Public",
+                        description: "Visible to visitors",
+                        tags: ["public"],
+                        preset: { format: "glb", subdivision: "0", rigVersion: "classic", bendAll: false, autoRig: false },
+                        robloxUserId: "444",
+                        robloxUsername: "demo",
+                        visibility: "public",
+                        moderationStatus: "active"
+                    },
+                    {
+                        publicId: "assetunlseed0002",
+                        title: "Existing Unlisted",
+                        tags: ["unlisted"],
+                        visibility: "unlisted",
+                        moderationStatus: "active"
+                    },
+                    {
+                        publicId: "assethidseed0003",
+                        title: "Existing Hidden",
+                        tags: [],
+                        visibility: "public",
+                        moderationStatus: "hidden",
+                        moderationReason: "Spam"
+                    }
+                ]
+            }]
+        });
+
+        await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        await dismissChangelog(page);
+        await signInWithModal(page, "demo", "demo-password");
+        await page.locator("#sidebarAccountLink").click();
+        await expect(page).toHaveURL(`${BASE}/u/demo`);
+        await expect(page.locator("#accountPanel")).toContainText("This is your account");
+        await page.locator('[data-account-tab="published-assets"]').click();
+        await expect(page.locator(".published-asset-card")).toHaveCount(3);
+        await expect(page.locator("#accountAssetsList")).toContainText("Existing Public");
+        await expect(page.locator("#accountAssetsList")).toContainText("Existing Unlisted");
+        await expect(page.locator("#accountAssetsList")).toContainText("Hidden by Admin");
+        await expect(page.locator("#accountAssetsList")).toContainText("Reason: Spam");
+        await expect(page.locator('[data-account-action="new-asset"]')).toBeVisible();
+
+        // Owner create.
+        await page.locator('[data-account-action="new-asset"]').click();
+        await expect(page.locator("#assetModal")).toBeVisible();
+        await page.locator("#assetTitle").fill("Brand New");
+        await page.locator("#assetDescription").fill("Fresh description");
+        await page.locator("#assetTags").fill("Alpha, Beta");
+        await page.locator("#assetRobloxUserId").fill("12345");
+        await page.locator("#assetRobloxUsername").fill("demo");
+        await page.locator("#assetVisibility").selectOption("unlisted");
+        await page.locator("#assetPresetFormat").selectOption("fbx");
+        await page.locator("#assetPresetSubdivision").selectOption("2");
+        await page.locator("#assetPresetRigVersion").selectOption("standard");
+        await page.locator("#assetPresetBendAll").check();
+        await page.locator("#assetSubmit").click();
+        await expect(page.locator("#assetModal")).toBeHidden();
+        await expect(page.locator(".published-asset-card")).toHaveCount(4);
+        const newCard = page.locator(".published-asset-card", { hasText: "Brand New" });
+        await expect(newCard).toContainText("Unlisted");
+        expect(mocks.assetCreates.length).toBe(1);
+        expect(mocks.assetCreates[0].title).toBe("Brand New");
+        expect(mocks.assetCreates[0].tags).toEqual(["alpha", "beta"]);
+        expect(mocks.assetCreates[0].visibility).toBe("unlisted");
+        expect(mocks.assetCreates[0].preset).toEqual({
+            format: "fbx",
+            subdivision: "2",
+            rigVersion: "standard",
+            bendAll: true,
+            autoRig: false
+        });
+
+        // Owner edit.
+        await newCard.locator("[data-asset-edit]").click();
+        await expect(page.locator("#assetModal")).toBeVisible();
+        await expect(page.locator("#assetModalTitle")).toHaveText("Edit Asset");
+        await expect(page.locator("#assetTitle")).toHaveValue("Brand New");
+        await page.locator("#assetTitle").fill("Edited Asset");
+        await page.locator("#assetTags").fill("gamma");
+        await page.locator("#assetVisibility").selectOption("public");
+        await page.locator("#assetSubmit").click();
+        await expect(page.locator("#assetModal")).toBeHidden();
+        const editedCard = page.locator(".published-asset-card", { hasText: "Edited Asset" });
+        await expect(editedCard).toContainText("Public");
+        expect(mocks.assetUpdates.length).toBe(1);
+        expect(mocks.assetUpdates[0].body.title).toBe("Edited Asset");
+        expect(mocks.assetUpdates[0].body.tags).toEqual(["gamma"]);
+        expect(mocks.assetUpdates[0].body.visibility).toBe("public");
+
+        // Owner delete.
+        const editedPublicId = await editedCard.getAttribute("data-owner-asset");
+        await editedCard.locator("[data-asset-delete]").click();
+        await expect(page.locator(".published-asset-card", { hasText: "Edited Asset" })).toHaveCount(0);
+        expect(mocks.assetDeletes).toEqual([editedPublicId]);
+
+        // Public visitor: read-only public list (hidden/unlisted excluded).
+        await page.locator("#sidebarSignOutBtn").click();
+        await expect(page.locator("#accountPanel")).toContainText("Public Profile");
+        await page.locator('[data-account-tab="published-assets"]').click();
+        await expect(page.locator(".published-asset-card")).toHaveCount(1);
+        await expect(page.locator("#accountAssetsList")).toContainText("Existing Public");
+        await expect(page.locator("#accountAssetsList")).not.toContainText("Existing Unlisted");
+        await expect(page.locator("#accountAssetsList")).not.toContainText("Existing Hidden");
+        await expect(page.locator('[data-account-action="new-asset"]')).toHaveCount(0);
+        await expect(page.locator("[data-asset-edit]")).toHaveCount(0);
+        await expect(page.locator("[data-asset-delete]")).toHaveCount(0);
+
+        await page.waitForTimeout(300);
+        expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
+        expect(consoleErrors).toEqual([]);
+    }, 60000);
+
+    test("/admin Assets tab hides and restores assets with optional reason", async ({ page }) => {
+        await trackCspViolations(page);
+        const consoleErrors = [];
+        page.on("console", (msg) => {
+            if (msg.type() === "error" && !isApiError(msg.text())) {
+                consoleErrors.push(msg.text());
+            }
+        });
+        page.on("pageerror", (err) => consoleErrors.push(err.message));
+
+        const mocks = installAuthMocks(page, {
+            users: [
+                {
+                    publicId: "pubadmin00000000",
+                    username: "admin",
+                    displayName: "Site Admin",
+                    email: "admin@example.com",
+                    password: "admin-password",
+                    role: "admin"
+                },
+                {
+                    publicId: "pubdemo000000000",
+                    username: "demo",
+                    displayName: "Demo User",
+                    email: "demo@example.com",
+                    password: "demo-password",
+                    role: "user",
+                    assets: [{
+                        publicId: "assetmod00000001",
+                        title: "Moderate Me",
+                        description: "Needs moderation",
+                        tags: ["mod"],
+                        preset: { format: "glb", subdivision: "0", rigVersion: "classic", bendAll: false, autoRig: false },
+                        robloxUserId: "555",
+                        robloxUsername: "demo",
+                        visibility: "public",
+                        moderationStatus: "active",
+                        likeCount: 1
+                    }]
+                }
+            ]
+        });
+
+        await page.goto(BASE, { waitUntil: "domcontentloaded" });
+        await dismissChangelog(page);
+        await signInWithModal(page, "admin", "admin-password");
+        await page.goto(`${BASE}/admin`, { waitUntil: "domcontentloaded" });
+        await expect(page.locator("#accountPanel")).toContainText("Site Admin");
+        await page.locator('[data-admin-tab="assets"]').click();
+        await expect(page.locator(".admin-assets-table")).toContainText("Moderate Me");
+        await expect(page.locator(".admin-assets-table")).toContainText("@demo");
+        const row = page.locator('[data-admin-asset="assetmod00000001"]');
+        await expect(row).toContainText("Active");
+        await page.locator("#adminAssetReason_assetmod00000001").fill("Spam / low effort");
+        await row.locator('[data-admin-action="moderate-asset"]').click();
+        await expect(row).toContainText("Hidden");
+        await expect(row).toContainText("Reason: Spam / low effort");
+        expect(mocks.assetModerations.length).toBe(1);
+        expect(mocks.assetModerations[0]).toEqual({
+            publicId: "assetmod00000001",
+            status: "hidden",
+            reason: "Spam / low effort"
+        });
+        expect(mocks.adminAuditLogs.some((entry) => entry.action === "admin_asset_moderated")).toBe(true);
+
+        await row.locator('[data-admin-action="moderate-asset"]').click();
+        await expect(row).toContainText("Active");
+        expect(mocks.assetModerations.length).toBe(2);
+        expect(mocks.assetModerations[1].status).toBe("active");
+        expect(mocks.assetModerations[1].reason).toBeNull();
+
+        await page.waitForTimeout(300);
+        expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
+        expect(consoleErrors).toEqual([]);
+    }, 60000);
+
+    test.describe("mobile 360px", () => {
+        test.use({ viewport: { width: 360, height: 740 } });
+
+        test("community, publish modal, published assets, and admin assets fit at 360px across themes", async ({ page }) => {
+            await trackCspViolations(page);
+            const consoleErrors = [];
+            page.on("console", (msg) => {
+                if (msg.type() === "error" && !isApiError(msg.text())) {
+                    consoleErrors.push(msg.text());
+                }
+            });
+            page.on("pageerror", (err) => consoleErrors.push(err.message));
+            await page.route(/^https:\/\/[^/]+\.rbxcdn\.com\//, async (route) => {
+                await route.fulfill({ status: 200, contentType: "image/png", body: MOCK_PNG });
+            });
+
+            installAuthMocks(page, {
+                users: [{
+                    publicId: "pubadmin00000000",
+                    username: "admin",
+                    displayName: "Site Admin",
+                    email: "admin@example.com",
+                    password: "admin-password",
+                    role: "admin",
+                    assets: [{
+                        publicId: "assetmobile000001",
+                        title: "VeryLongCommunityTitleWithoutSpaces".repeat(2),
+                        description: "A long description that should wrap cleanly on a 360px viewport. ".repeat(4),
+                        tags: ["verylongtagname1234567", "r15", "blue"],
+                        preset: { format: "glb", subdivision: "2", rigVersion: "standard", bendAll: true, autoRig: true },
+                        thumbnailUrl: "https://tr.rbxcdn.com/180x180/mobile.png",
+                        robloxUserId: "777",
+                        robloxUsername: "very_long_roblox_username",
+                        visibility: "public",
+                        moderationStatus: "active",
+                        likeCount: 12
+                    }]
+                }]
+            });
+
+            const assertNoOverflow = async (label) => {
+                const metrics = await page.evaluate(() => ({
+                    scrollWidth: document.documentElement.scrollWidth,
+                    bodyScrollWidth: document.body.scrollWidth,
+                    innerWidth: window.innerWidth
+                }));
+                expect(metrics.scrollWidth, `${label} document scrollWidth`).toBeLessThanOrEqual(metrics.innerWidth);
+                expect(metrics.bodyScrollWidth, `${label} body scrollWidth`).toBeLessThanOrEqual(metrics.innerWidth);
+            };
+            const checkThemes = async (label) => {
+                for (const theme of ["dark", "light", "blue"]) {
+                    await page.evaluate((value) => {
+                        document.documentElement.setAttribute("data-theme", value);
+                    }, theme);
+                    await assertNoOverflow(`${label} ${theme}`);
+                }
+            };
+            const openMobileSidebar = async () => {
+                const openBtn = page.locator("#sidebarOpenBtn");
+                if (await openBtn.isVisible()) {
+                    await openBtn.click();
+                    await page.waitForTimeout(200);
+                }
+            };
+
+            await page.goto(BASE, { waitUntil: "domcontentloaded" });
+            await dismissChangelog(page);
+            await openMobileSidebar();
+            await signInWithModal(page, "admin", "admin-password");
+            await openMobileSidebar();
+            await page.locator('button.nav-item[data-view="community"]').click();
+            await expect(page.locator("#view-community")).toBeVisible();
+            await expect(page.locator(".community-card")).toHaveCount(1);
+            await checkThemes("community");
+
+            await page.locator("#communityPublishBtn").click();
+            await expect(page.locator("#assetModal")).toBeVisible();
+            await checkThemes("asset modal");
+            await page.locator("#assetModalClose").click();
+
+            await page.goto(`${BASE}/u/admin`, { waitUntil: "domcontentloaded" });
+            await expect(page.locator("#accountPanel")).toContainText("Site Admin");
+            await page.locator('[data-account-tab="published-assets"]').click();
+            await expect(page.locator(".published-asset-card")).toHaveCount(1);
+            await checkThemes("published assets");
+
+            await page.goto(`${BASE}/admin`, { waitUntil: "domcontentloaded" });
+            await expect(page.locator("#accountPanel")).toContainText("Site Admin");
+            await page.locator('[data-admin-tab="assets"]').click();
+            await expect(page.locator(".admin-assets-table")).toContainText("VeryLongCommunityTitle");
+            await checkThemes("admin assets");
+
+            await page.waitForTimeout(300);
+            expect(await page.evaluate(() => window.__cspViolations || [])).toEqual([]);
+            expect(consoleErrors).toEqual([]);
+        }, 90000);
     });
 });
