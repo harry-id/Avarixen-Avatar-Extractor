@@ -64,7 +64,7 @@ const {
 } = require("./assets");
 
 const app = express();
-const PORT = process.env.PORT || 3000;
+const PORT = process.env.PORT || process.env.SERVER_PORT || 1194;
 const HOST = resolveHost(process.env.HOST);
 const isProduction = process.env.NODE_ENV === "production";
 
